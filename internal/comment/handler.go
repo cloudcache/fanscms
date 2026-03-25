@@ -1,0 +1,152 @@
+package comment
+
+import (
+	"net/http"
+	"strconv"
+
+	"cms/pkg/middleware"
+	"cms/pkg/response"
+
+	"github.com/gin-gonic/gin"
+)
+
+// CommentHandler holds HTTP handlers for comment endpoints.
+type CommentHandler struct {
+	svc *CommentService
+}
+
+// NewCommentHandler creates a new CommentHandler.
+func NewCommentHandler(svc *CommentService) *CommentHandler {
+	return &CommentHandler{svc: svc}
+}
+
+// RegisterPublicRoutes registers public comment routes.
+func (h *CommentHandler) RegisterPublicRoutes(rg *gin.RouterGroup) {
+	rg.GET("/contents/:slug/comments", h.ListPublicComments)
+	rg.POST("/contents/:slug/comments", h.CreateComment)
+}
+
+// RegisterAdminRoutes registers admin comment routes.
+// Assumes auth and role middleware are already applied to the group.
+func (h *CommentHandler) RegisterAdminRoutes(rg *gin.RouterGroup) {
+	rg.GET("/comments", h.ListAdminComments)
+	rg.PUT("/comments/:id/status", h.UpdateCommentStatus)
+	rg.DELETE("/comments/:id", h.DeleteComment)
+}
+
+// ListPublicComments handles GET /contents/:slug/comments.
+func (h *CommentHandler) ListPublicComments(c *gin.Context) {
+	slug := c.Param("slug")
+
+	contentID, err := h.svc.GetContentIDBySlug(slug)
+	if err != nil {
+		response.NotFound(c, "内容不存在")
+		return
+	}
+
+	comments, err := h.svc.ListPublicComments(contentID)
+	if err != nil {
+		response.InternalError(c, "获取评论列表失败")
+		return
+	}
+
+	response.Success(c, comments)
+}
+
+// CreateComment handles POST /contents/:slug/comments.
+func (h *CommentHandler) CreateComment(c *gin.Context) {
+	slug := c.Param("slug")
+
+	contentID, err := h.svc.GetContentIDBySlug(slug)
+	if err != nil {
+		response.NotFound(c, "内容不存在")
+		return
+	}
+
+	var req CreateCommentRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "参数校验失败: "+err.Error())
+		return
+	}
+
+	// Try to get authenticated user ID; nil for guests
+	var userID *uint64
+	if uid, ok := middleware.GetUserID(c); ok {
+		userID = &uid
+	}
+
+	ipAddress := c.ClientIP()
+
+	comment, err := h.svc.CreateComment(contentID, userID, &req, ipAddress)
+	if err != nil {
+		response.InternalError(c, "创建评论失败")
+		return
+	}
+
+	c.JSON(http.StatusCreated, response.Response{
+		Code:    0,
+		Message: "success",
+		Data:    comment,
+	})
+}
+
+// ListAdminComments handles GET /admin/comments.
+func (h *CommentHandler) ListAdminComments(c *gin.Context) {
+	var params CommentListParams
+	if err := c.ShouldBindQuery(&params); err != nil {
+		response.BadRequest(c, "参数校验失败: "+err.Error())
+		return
+	}
+
+	comments, total, err := h.svc.ListAdminComments(&params)
+	if err != nil {
+		response.InternalError(c, "获取评论列表失败")
+		return
+	}
+
+	response.SuccessWithMeta(c, comments, &response.Meta{
+		Page:    params.Page,
+		PerPage: params.PerPage,
+		Total:   total,
+	})
+}
+
+// UpdateCommentStatus handles PUT /admin/comments/:id/status.
+func (h *CommentHandler) UpdateCommentStatus(c *gin.Context) {
+	idParam := c.Param("id")
+	id, err := strconv.ParseUint(idParam, 10, 64)
+	if err != nil {
+		response.BadRequest(c, "无效的评论ID")
+		return
+	}
+
+	var req UpdateStatusRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "参数校验失败: "+err.Error())
+		return
+	}
+
+	if err := h.svc.UpdateCommentStatus(id, req.Status); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+
+	response.Success(c, nil)
+}
+
+// DeleteComment handles DELETE /admin/comments/:id.
+func (h *CommentHandler) DeleteComment(c *gin.Context) {
+	idParam := c.Param("id")
+	id, err := strconv.ParseUint(idParam, 10, 64)
+	if err != nil {
+		response.BadRequest(c, "无效的评论ID")
+		return
+	}
+
+	if err := h.svc.DeleteComment(id); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+
+	response.Success(c, nil)
+}

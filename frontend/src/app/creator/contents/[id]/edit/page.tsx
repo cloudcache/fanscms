@@ -1,0 +1,555 @@
+'use client';
+
+import { useState, useEffect, useCallback, useRef } from 'react';
+import { useParams, useRouter } from 'next/navigation';
+import Link from 'next/link';
+import ReactMarkdown from 'react-markdown';
+import { api } from '@/lib/api';
+import type { Content, Category, Tag, ContentVersion, ApiResponse } from '@/types';
+import MarkdownEditor from '@/app/admin/contents/[id]/edit/MarkdownEditor';
+import {
+  ArrowLeft,
+  Save,
+  Eye,
+  Pencil,
+  Clock,
+  ChevronDown,
+  ChevronUp,
+  RotateCcw,
+} from 'lucide-react';
+
+const STATUS_LABELS: Record<string, string> = {
+  draft: '草稿',
+  review: '审核中',
+  published: '已发布',
+  hidden: '已隐藏',
+};
+
+const STATUS_COLORS: Record<string, string> = {
+  draft: 'bg-gray-100 text-gray-600',
+  review: 'bg-amber-100 text-amber-700',
+  published: 'bg-green-100 text-green-700',
+  hidden: 'bg-red-100 text-red-600',
+};
+
+const VISIBILITY_LABELS: Record<string, string> = {
+  public: '公开',
+  login_required: '需登录',
+  subscription_required: '需订阅',
+  hidden: '隐藏',
+};
+
+// Creator status transitions: draft→review→published
+const STATUS_TRANSITIONS: Record<string, { status: string; label: string }[]> = {
+  draft: [{ status: 'review', label: '提交审核' }],
+  review: [{ status: 'draft', label: '撤回草稿' }],
+  published: [{ status: 'hidden', label: '隐藏' }, { status: 'draft', label: '撤回草稿' }],
+  hidden: [{ status: 'draft', label: '撤回草稿' }],
+};
+
+function CategoryCheckboxTree({
+  categories,
+  selected,
+  onChange,
+  depth = 0,
+}: {
+  categories: Category[];
+  selected: number[];
+  onChange: (ids: number[]) => void;
+  depth?: number;
+}) {
+  const toggle = (id: number) => {
+    if (selected.includes(id)) {
+      onChange(selected.filter((s) => s !== id));
+    } else {
+      onChange([...selected, id]);
+    }
+  };
+
+  return (
+    <div className={depth > 0 ? 'ml-5' : ''}>
+      {categories.map((cat) => (
+        <div key={cat.id}>
+          <label className="flex items-center gap-2 py-1 cursor-pointer text-sm text-text hover:text-primary transition-colors">
+            <input
+              type="checkbox"
+              checked={selected.includes(cat.id)}
+              onChange={() => toggle(cat.id)}
+              className="rounded border-border text-primary focus:ring-primary"
+            />
+            {cat.name}
+          </label>
+          {cat.children && cat.children.length > 0 && (
+            <CategoryCheckboxTree
+              categories={cat.children}
+              selected={selected}
+              onChange={onChange}
+              depth={depth + 1}
+            />
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export default function CreatorEditContentPage() {
+  const params = useParams();
+  const router = useRouter();
+  const id = params.id as string;
+
+  const [content, setContent] = useState<Content | null>(null);
+  const [markdown, setMarkdown] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [previewMode, setPreviewMode] = useState(false);
+
+  // Metadata form state
+  const [title, setTitle] = useState('');
+  const [excerpt, setExcerpt] = useState('');
+  const [coverImageUrl, setCoverImageUrl] = useState('');
+  const [visibility, setVisibility] = useState('public');
+  const [language, setLanguage] = useState('zh-CN');
+  const [categoryIds, setCategoryIds] = useState<number[]>([]);
+  const [tagIds, setTagIds] = useState<number[]>([]);
+
+  // Reference data
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [tags, setTags] = useState<Tag[]>([]);
+
+  // Versions
+  const [versions, setVersions] = useState<ContentVersion[]>([]);
+  const [showVersions, setShowVersions] = useState(false);
+
+  // Save status
+  const [saveStatus, setSaveStatus] = useState<'saved' | 'unsaved' | 'saving'>('saved');
+  const [metaSaving, setMetaSaving] = useState(false);
+  const autoSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastSavedMarkdown = useRef('');
+
+  // Load content
+  useEffect(() => {
+    let cancelled = false;
+    async function loadContent() {
+      try {
+        const [contentRes, markdownRes, catRes, tagRes] = await Promise.all([
+          api.creatorGetContent(id) as Promise<ApiResponse<Content>>,
+          api.creatorGetMarkdown(id) as Promise<ApiResponse<{ content: string }>>,
+          api.getCategories() as Promise<ApiResponse<Category[]>>,
+          api.getTags() as Promise<ApiResponse<Tag[]>>,
+        ]);
+
+        if (cancelled) return;
+
+        const c = contentRes.data;
+        setContent(c);
+        setTitle(c.title || '');
+        setExcerpt(c.excerpt || '');
+        setCoverImageUrl(c.cover_image_url || '');
+        setVisibility(c.visibility || 'public');
+        setLanguage(c.language || 'zh-CN');
+        setCategoryIds(c.categories?.map((cat) => cat.id) || []);
+        setTagIds(c.tags?.map((tag) => tag.id) || []);
+
+        const md = markdownRes.data?.content || '';
+        setMarkdown(md);
+        lastSavedMarkdown.current = md;
+
+        setCategories(catRes.data || []);
+        setTags(tagRes.data || []);
+      } catch (err) {
+        console.error('Failed to load content:', err);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    loadContent();
+    return () => { cancelled = true; };
+  }, [id]);
+
+  // Load versions
+  const loadVersions = useCallback(async () => {
+    try {
+      const res = (await api.creatorGetVersions(id)) as ApiResponse<ContentVersion[]>;
+      setVersions(res.data || []);
+    } catch (err) {
+      console.error('Failed to load versions:', err);
+    }
+  }, [id]);
+
+  useEffect(() => {
+    if (showVersions) loadVersions();
+  }, [showVersions, loadVersions]);
+
+  // Auto-save markdown every 30 seconds
+  useEffect(() => {
+    if (markdown !== lastSavedMarkdown.current) {
+      setSaveStatus('unsaved');
+      if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
+      autoSaveTimer.current = setTimeout(async () => {
+        setSaveStatus('saving');
+        try {
+          await api.creatorSaveMarkdown(id, markdown, true);
+          lastSavedMarkdown.current = markdown;
+          setSaveStatus('saved');
+        } catch {
+          setSaveStatus('unsaved');
+        }
+      }, 30000);
+    }
+    return () => {
+      if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
+    };
+  }, [markdown, id]);
+
+  // Manual save (creates version)
+  const handleManualSave = useCallback(async () => {
+    setSaveStatus('saving');
+    try {
+      await api.creatorSaveMarkdown(id, markdown, false);
+      lastSavedMarkdown.current = markdown;
+      setSaveStatus('saved');
+      if (showVersions) loadVersions();
+    } catch {
+      setSaveStatus('unsaved');
+    }
+  }, [id, markdown, showVersions, loadVersions]);
+
+  // Save metadata
+  const handleSaveMeta = async () => {
+    setMetaSaving(true);
+    try {
+      await api.creatorUpdateContent(id, {
+        title: title.trim(),
+        excerpt: excerpt.trim() || undefined,
+        cover_image_url: coverImageUrl.trim() || undefined,
+        visibility,
+        language,
+        category_ids: categoryIds,
+        tag_ids: tagIds,
+      });
+      const res = (await api.creatorGetContent(id)) as ApiResponse<Content>;
+      setContent(res.data);
+    } catch (err) {
+      console.error('Failed to update metadata:', err);
+    } finally {
+      setMetaSaving(false);
+    }
+  };
+
+  // Status change
+  const handleStatusChange = async (newStatus: string) => {
+    try {
+      await api.creatorUpdateContentStatus(id, newStatus);
+      const res = (await api.creatorGetContent(id)) as ApiResponse<Content>;
+      setContent(res.data);
+    } catch (err) {
+      console.error('Failed to change status:', err);
+    }
+  };
+
+  // Rollback
+  const handleRollback = async (version: number) => {
+    if (!window.confirm(`确定要回滚到版本 ${version} 吗？当前未保存的内容将丢失。`)) return;
+    try {
+      await api.creatorRollbackVersion(id, version);
+      const res = (await api.creatorGetMarkdown(id)) as ApiResponse<{ content: string }>;
+      const md = res.data?.content || '';
+      setMarkdown(md);
+      lastSavedMarkdown.current = md;
+      setSaveStatus('saved');
+      loadVersions();
+    } catch (err) {
+      console.error('Failed to rollback:', err);
+    }
+  };
+
+  const toggleTag = (tagId: number) => {
+    setTagIds((prev) =>
+      prev.includes(tagId) ? prev.filter((t) => t !== tagId) : [...prev, tagId]
+    );
+  };
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center py-20">
+        <div className="w-8 h-8 border-2 border-primary border-t-transparent rounded-full animate-spin" />
+      </div>
+    );
+  }
+
+  if (!content) {
+    return (
+      <div className="text-center py-20 text-text-muted">
+        内容不存在或已被删除
+      </div>
+    );
+  }
+
+  const transitions = STATUS_TRANSITIONS[content.status] || [];
+
+  return (
+    <div className="max-w-full">
+      {/* Header */}
+      <div className="flex items-center justify-between mb-4">
+        <div className="flex items-center gap-3">
+          <Link
+            href="/creator/contents"
+            className="inline-flex items-center gap-1 text-sm text-text-secondary hover:text-text transition-colors"
+          >
+            <ArrowLeft size={16} />
+            返回
+          </Link>
+          <h1 className="text-lg font-bold text-text truncate max-w-md">
+            {content.title}
+          </h1>
+          <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-medium ${STATUS_COLORS[content.status] || 'bg-gray-100 text-gray-600'}`}>
+            {STATUS_LABELS[content.status] || content.status}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {transitions.map((t) => (
+            <button
+              key={t.status}
+              onClick={() => handleStatusChange(t.status)}
+              className="px-3 py-1.5 text-xs font-medium border border-border rounded-lg text-text-secondary hover:bg-bg-secondary hover:text-text transition-colors"
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Two-panel layout */}
+      <div className="flex gap-4" style={{ height: 'calc(100vh - 180px)' }}>
+        {/* Left panel: Metadata */}
+        <div className="w-80 shrink-0 overflow-y-auto">
+          <div className="bg-white rounded-xl border border-border p-4 space-y-4">
+            <h2 className="text-sm font-semibold text-text">内容属性</h2>
+
+            <div>
+              <label className="block text-xs font-medium text-text-secondary mb-1">标题</label>
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                className="w-full h-9 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary transition-colors"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-text-secondary mb-1">可见性</label>
+                <select
+                  value={visibility}
+                  onChange={(e) => setVisibility(e.target.value)}
+                  className="w-full h-9 px-2 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary"
+                >
+                  <option value="public">公开</option>
+                  <option value="login_required">需登录</option>
+                  <option value="subscription_required">需订阅</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-text-secondary mb-1">语言</label>
+                <select
+                  value={language}
+                  onChange={(e) => setLanguage(e.target.value)}
+                  className="w-full h-9 px-2 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary"
+                >
+                  <option value="zh-CN">中文</option>
+                  <option value="en">English</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-text-secondary mb-1">摘要</label>
+              <textarea
+                value={excerpt}
+                onChange={(e) => setExcerpt(e.target.value)}
+                rows={2}
+                className="w-full px-3 py-2 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary resize-none transition-colors"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-text-secondary mb-1">封面图片 URL</label>
+              <input
+                type="text"
+                value={coverImageUrl}
+                onChange={(e) => setCoverImageUrl(e.target.value)}
+                placeholder="https://..."
+                className="w-full h-9 px-3 rounded-lg border border-border bg-white text-sm text-text placeholder:text-text-muted focus:outline-none focus:border-primary transition-colors"
+              />
+            </div>
+
+            {/* Categories */}
+            <div>
+              <label className="block text-xs font-medium text-text-secondary mb-1">分类</label>
+              <div className="border border-border rounded-lg p-2 max-h-32 overflow-y-auto">
+                {categories.length === 0 ? (
+                  <p className="text-xs text-text-muted">暂无分类</p>
+                ) : (
+                  <CategoryCheckboxTree
+                    categories={categories}
+                    selected={categoryIds}
+                    onChange={setCategoryIds}
+                  />
+                )}
+              </div>
+            </div>
+
+            {/* Tags */}
+            <div>
+              <label className="block text-xs font-medium text-text-secondary mb-1">标签</label>
+              <div className="flex flex-wrap gap-1.5">
+                {tags.length === 0 ? (
+                  <p className="text-xs text-text-muted">暂无标签</p>
+                ) : (
+                  tags.map((tag) => (
+                    <button
+                      key={tag.id}
+                      onClick={() => toggleTag(tag.id)}
+                      className={`px-2 py-0.5 rounded-full text-xs font-medium border transition-colors ${
+                        tagIds.includes(tag.id)
+                          ? 'bg-primary text-white border-primary'
+                          : 'bg-white text-text-secondary border-border hover:border-primary hover:text-primary'
+                      }`}
+                    >
+                      {tag.name}
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <button
+              onClick={handleSaveMeta}
+              disabled={metaSaving}
+              className="w-full py-2 bg-primary text-white text-sm font-medium rounded-lg hover:bg-primary-hover disabled:opacity-50 transition-colors"
+            >
+              {metaSaving ? '保存中...' : '保存属性'}
+            </button>
+          </div>
+
+          {/* Version history */}
+          <div className="bg-white rounded-xl border border-border mt-4">
+            <button
+              onClick={() => setShowVersions(!showVersions)}
+              className="w-full flex items-center justify-between px-4 py-3 text-sm font-semibold text-text hover:bg-bg-secondary transition-colors rounded-xl"
+            >
+              <span className="flex items-center gap-2">
+                <Clock size={14} />
+                版本历史
+              </span>
+              {showVersions ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            </button>
+            {showVersions && (
+              <div className="border-t border-border max-h-64 overflow-y-auto">
+                {versions.length === 0 ? (
+                  <p className="px-4 py-3 text-xs text-text-muted">暂无版本记录</p>
+                ) : (
+                  versions.map((v) => (
+                    <div
+                      key={v.id}
+                      className="px-4 py-2.5 border-b border-border-light last:border-0 flex items-center justify-between hover:bg-bg-secondary transition-colors"
+                    >
+                      <div>
+                        <span className="text-xs font-medium text-text">v{v.version}</span>
+                        <p className="text-xs text-text-muted">
+                          {new Date(v.created_at).toLocaleString('zh-CN')}
+                        </p>
+                        {v.change_note && (
+                          <p className="text-xs text-text-secondary mt-0.5">{v.change_note}</p>
+                        )}
+                      </div>
+                      <button
+                        onClick={() => handleRollback(v.version)}
+                        title="回滚到此版本"
+                        className="p-1 rounded hover:bg-bg-tertiary text-text-muted hover:text-text transition-colors"
+                      >
+                        <RotateCcw size={13} />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Right panel: Editor */}
+        <div className="flex-1 flex flex-col min-w-0">
+          {/* Editor toolbar */}
+          <div className="flex items-center justify-between mb-2">
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setPreviewMode(false)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors ${
+                  !previewMode
+                    ? 'bg-primary text-white'
+                    : 'text-text-secondary hover:bg-bg-secondary'
+                }`}
+              >
+                <Pencil size={13} />
+                编辑
+              </button>
+              <button
+                onClick={() => setPreviewMode(true)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors ${
+                  previewMode
+                    ? 'bg-primary text-white'
+                    : 'text-text-secondary hover:bg-bg-secondary'
+                }`}
+              >
+                <Eye size={13} />
+                预览
+              </button>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <span className={`text-xs ${
+                saveStatus === 'saved'
+                  ? 'text-green-600'
+                  : saveStatus === 'saving'
+                  ? 'text-amber-600'
+                  : 'text-text-muted'
+              }`}>
+                {saveStatus === 'saved' && '已保存'}
+                {saveStatus === 'saving' && '保存中...'}
+                {saveStatus === 'unsaved' && '未保存更改'}
+              </span>
+
+              <button
+                onClick={handleManualSave}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-primary text-white text-xs font-medium rounded-lg hover:bg-primary-hover transition-colors"
+              >
+                <Save size={13} />
+                保存
+              </button>
+            </div>
+          </div>
+
+          {/* Editor / Preview */}
+          {previewMode ? (
+            <div className="flex-1 bg-white rounded-xl border border-border p-8 overflow-y-auto">
+              <div className="article-content max-w-3xl mx-auto">
+                <ReactMarkdown>{markdown}</ReactMarkdown>
+              </div>
+            </div>
+          ) : (
+            <div className="flex-1">
+              <MarkdownEditor
+                value={markdown}
+                onChange={setMarkdown}
+                onSave={handleManualSave}
+                contentId={id}
+              />
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

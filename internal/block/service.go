@@ -1,0 +1,274 @@
+package block
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"cms/pkg/storage"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+)
+
+// allowedImageMIME is the whitelist of MIME types accepted for image upload.
+var allowedImageMIME = map[string]bool{
+	"image/jpeg":    true,
+	"image/png":     true,
+	"image/gif":     true,
+	"image/webp":    true,
+	"image/svg+xml": true,
+}
+
+// Content mirrors the columns the markdown service needs from the contents table.
+// It is NOT the canonical content model; it exists only to avoid a circular import.
+type Content struct {
+	ID            uint64 `gorm:"primaryKey"`
+	UUID          string `gorm:"type:varchar(36)"`
+	Title         string `gorm:"type:varchar(512)"`
+	Slug          string `gorm:"type:varchar(512)"`
+	BlockFilePath string `gorm:"type:varchar(512)"`
+	ContentHash   string `gorm:"type:varchar(64)"`
+}
+
+func (Content) TableName() string { return "contents" }
+
+// ContentVersion stores a snapshot of content for versioning.
+type ContentVersion struct {
+	ID            uint64    `gorm:"primaryKey;autoIncrement"`
+	ContentID     uint64    `gorm:"index"`
+	EditorID      uint64    `gorm:"index"`
+	Version       uint      `gorm:"index"`
+	Title         string    `gorm:"type:varchar(512)"`
+	BlockFilePath string    `gorm:"type:varchar(512)"`
+	ContentHash   string    `gorm:"type:varchar(64)"`
+	ChangeNote    string    `gorm:"type:varchar(256)"`
+	CreatedAt     time.Time
+}
+
+func (ContentVersion) TableName() string { return "content_versions" }
+
+// MarkdownService contains the business logic for markdown content operations.
+type MarkdownService struct {
+	db              *gorm.DB
+	contentFilePath string
+	mediaStorage    storage.Storage
+}
+
+// NewMarkdownService creates a new MarkdownService.
+func NewMarkdownService(db *gorm.DB, contentFilePath string, mediaStorage storage.Storage) *MarkdownService {
+	return &MarkdownService{
+		db:              db,
+		contentFilePath: contentFilePath,
+		mediaStorage:    mediaStorage,
+	}
+}
+
+// GetMarkdown reads the raw markdown from the file for the given content.
+func (s *MarkdownService) GetMarkdown(ctx context.Context, contentID uint64) (string, error) {
+	var content Content
+	if err := s.db.WithContext(ctx).Select("id", "block_file_path").First(&content, contentID).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return "", fmt.Errorf("content not found")
+		}
+		return "", fmt.Errorf("query content: %w", err)
+	}
+
+	if content.BlockFilePath == "" {
+		return "", nil
+	}
+
+	md, err := ReadMarkdownFile(s.contentFilePath, content.BlockFilePath)
+	if err != nil {
+		return "", fmt.Errorf("read markdown: %w", err)
+	}
+	return md, nil
+}
+
+// GetParsedMarkdown reads the markdown file and parses it into sections with access tags.
+func (s *MarkdownService) GetParsedMarkdown(ctx context.Context, contentID uint64) (*ParsedMarkdown, error) {
+	md, err := s.GetMarkdown(ctx, contentID)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAccessTags(md), nil
+}
+
+// SaveMarkdown validates, persists, and checksums markdown data for a content item.
+// When autoSave is false a new content_version row is created.
+func (s *MarkdownService) SaveMarkdown(ctx context.Context, contentID, editorID uint64, markdown string, autoSave bool) error {
+	var content Content
+	if err := s.db.WithContext(ctx).Select("id", "uuid", "title").First(&content, contentID).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return fmt.Errorf("content not found")
+		}
+		return fmt.Errorf("query content: %w", err)
+	}
+
+	// Determine next version number.
+	var maxVersion uint
+	s.db.WithContext(ctx).
+		Model(&ContentVersion{}).
+		Where("content_id = ?", contentID).
+		Select("COALESCE(MAX(version), 0)").
+		Scan(&maxVersion)
+	nextVersion := maxVersion + 1
+
+	filePath := GenerateMarkdownFilePath(content.UUID, nextVersion)
+
+	// Compute SHA256 hash of the markdown content.
+	hash := sha256.Sum256([]byte(markdown))
+	contentHash := hex.EncodeToString(hash[:])
+
+	// Write markdown file to disk.
+	if err := WriteMarkdownFile(s.contentFilePath, filePath, markdown); err != nil {
+		return fmt.Errorf("write markdown file: %w", err)
+	}
+
+	// Update content record and optionally create a version inside a transaction.
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&Content{}).Where("id = ?", contentID).Updates(map[string]interface{}{
+			"block_file_path": filePath,
+			"content_hash":    contentHash,
+		}).Error; err != nil {
+			return fmt.Errorf("update content: %w", err)
+		}
+
+		if !autoSave {
+			cv := ContentVersion{
+				ContentID:     contentID,
+				EditorID:      editorID,
+				Version:       nextVersion,
+				Title:         content.Title,
+				BlockFilePath: filePath,
+				ContentHash:   contentHash,
+				CreatedAt:     time.Now(),
+			}
+			if err := tx.Create(&cv).Error; err != nil {
+				return fmt.Errorf("create content version: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+// GetFilteredContent reads markdown for a content item and filters it by the user's access level.
+// Gated sections the user cannot access are replaced with a placeholder.
+func (s *MarkdownService) GetFilteredContent(ctx context.Context, contentID uint64, userAccess *UserAccessInfo) (string, error) {
+	parsed, err := s.GetParsedMarkdown(ctx, contentID)
+	if err != nil {
+		return "", err
+	}
+	return FilterByAccess(parsed, userAccess), nil
+}
+
+// MediaRecord mirrors the media table for inserting image records.
+type MediaRecord struct {
+	ID          uint64    `gorm:"primaryKey;autoIncrement"`
+	UUID        string    `gorm:"type:varchar(36);uniqueIndex"`
+	UploaderID  uint64    `gorm:"column:uploader_id"`
+	Filename    string    `gorm:"type:varchar(255)"`
+	StoragePath string    `gorm:"type:varchar(512)"`
+	PublicURL   *string   `gorm:"type:varchar(512);column:public_url"`
+	MimeType    string    `gorm:"type:varchar(128)"`
+	FileSize    int64     `gorm:"column:file_size"`
+	AccessLevel string    `gorm:"type:varchar(20);default:public"`
+	CreatedAt   time.Time `gorm:"autoCreateTime"`
+}
+
+func (MediaRecord) TableName() string { return "media" }
+
+// UploadImage validates and stores an image uploaded from the markdown editor.
+// It also creates a media record so the image can be served via /api/v1/media/:id/file.
+func (s *MarkdownService) UploadImage(ctx context.Context, contentID uint64, file multipart.File, header *multipart.FileHeader) (string, error) {
+	// Read first 512 bytes to detect MIME type from magic bytes.
+	buf := make([]byte, 512)
+	n, err := file.Read(buf)
+	if err != nil && err != io.EOF {
+		return "", fmt.Errorf("read file header: %w", err)
+	}
+	mimeType := http.DetectContentType(buf[:n])
+
+	if !allowedImageMIME[mimeType] {
+		return "", fmt.Errorf("unsupported image type: %s", mimeType)
+	}
+
+	// Seek back to start so the full file can be saved.
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return "", fmt.Errorf("seek file: %w", err)
+	}
+
+	ext := filepath.Ext(header.Filename)
+	if ext == "" {
+		ext = mimeExtension(mimeType)
+	}
+
+	now := time.Now()
+	fileUUID := uuid.New().String()
+	storagePath := fmt.Sprintf("markdown/%d/images/%s/%s/%s%s",
+		contentID,
+		now.Format("2006"),
+		now.Format("01"),
+		fileUUID,
+		ext,
+	)
+
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return "", fmt.Errorf("read file: %w", err)
+	}
+
+	if err := s.mediaStorage.Save(storagePath, data); err != nil {
+		return "", fmt.Errorf("save image: %w", err)
+	}
+
+	// Build the public URL based on the UUID (not the storage path).
+	publicURL := fmt.Sprintf("/api/v1/media/%s/file", fileUUID)
+
+	// Get editor's user ID from the content record.
+	var uploaderID uint64
+	s.db.Table("contents").Where("id = ?", contentID).Pluck("author_id", &uploaderID)
+
+	// Create a media record so the image can be served via /api/v1/media/:id/file.
+	record := &MediaRecord{
+		UUID:        fileUUID,
+		UploaderID:  uploaderID,
+		Filename:    header.Filename,
+		StoragePath: storagePath,
+		PublicURL:   &publicURL,
+		MimeType:    mimeType,
+		FileSize:    int64(len(data)),
+		AccessLevel: "public",
+		CreatedAt:   now,
+	}
+	if err := s.db.Create(record).Error; err != nil {
+		return "", fmt.Errorf("create media record: %w", err)
+	}
+
+	return publicURL, nil
+}
+
+// mimeExtension returns a file extension for common image MIME types.
+func mimeExtension(mime string) string {
+	switch {
+	case strings.Contains(mime, "jpeg"):
+		return ".jpg"
+	case strings.Contains(mime, "png"):
+		return ".png"
+	case strings.Contains(mime, "gif"):
+		return ".gif"
+	case strings.Contains(mime, "webp"):
+		return ".webp"
+	case strings.Contains(mime, "svg"):
+		return ".svg"
+	default:
+		return ".bin"
+	}
+}

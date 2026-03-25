@@ -1,0 +1,219 @@
+'use client';
+
+import { useEffect, useState, useRef } from 'react';
+import { useRouter, usePathname } from 'next/navigation';
+import Link from 'next/link';
+import { useAuth } from '@/lib/auth-context';
+import Avatar from '@/components/Avatar';
+import {
+  LayoutDashboard,
+  FileText,
+  FolderTree,
+  Tags,
+  MessageSquare,
+  Users,
+  Image,
+  CreditCard,
+  ShoppingCart,
+  Settings,
+  Shield,
+  Bell,
+  Search,
+  LogOut,
+  ExternalLink,
+  User,
+  ChevronDown,
+  Palette,
+  Code2,
+  Hammer,
+  ClipboardList,
+  Ticket,
+} from 'lucide-react';
+
+const ALLOWED_ROLES = ['admin', 'editor', 'super_admin'];
+
+type NavItem =
+  | { type?: undefined; href: string; label: string; icon: React.ComponentType<{ size?: number; strokeWidth?: number }> }
+  | { type: 'divider'; label: string };
+
+const NAV_ITEMS: NavItem[] = [
+  { href: '/admin', label: 'Dashboard', icon: LayoutDashboard },
+  { href: '/admin/contents', label: '内容管理', icon: FileText },
+  { href: '/admin/categories', label: '分类管理', icon: FolderTree },
+  { href: '/admin/tags', label: '标签管理', icon: Tags },
+  { href: '/admin/comments', label: '评论审核', icon: MessageSquare },
+  { href: '/admin/users', label: '用户管理', icon: Users },
+  { type: 'divider', label: '创作者管理' },
+  { href: '/admin/creator-applications', label: '申请审批', icon: ClipboardList },
+  { href: '/admin/creator-invitations', label: '邀请码', icon: Ticket },
+  { href: '/admin/media', label: '媒体库', icon: Image },
+  { href: '/admin/products', label: '订阅产品', icon: CreditCard },
+  { href: '/admin/orders', label: '订单管理', icon: ShoppingCart },
+  { href: '/admin/configs', label: '站点配置', icon: Settings },
+  { type: 'divider', label: '外观与构建' },
+  { href: '/admin/themes', label: '主题管理', icon: Palette },
+  { href: '/admin/templates', label: '模板编辑', icon: Code2 },
+  { href: '/admin/build', label: '静态构建', icon: Hammer },
+  { href: '/admin/audit-logs', label: '审计日志', icon: Shield },
+];
+
+export default function AdminLayout({ children }: { children: React.ReactNode }) {
+  const { user, isLoading, isLoggedIn, logout } = useAuth();
+  const router = useRouter();
+  const pathname = usePathname();
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isLoading && !isLoggedIn) {
+      router.replace('/login');
+    }
+  }, [isLoading, isLoggedIn, router]);
+
+  useEffect(() => {
+    if (!isLoading && user && !user.roles?.some((r) => ALLOWED_ROLES.includes(r))) {
+      router.replace('/');
+    }
+  }, [isLoading, user, router]);
+
+  useEffect(() => {
+    function handleClickOutside(e: MouseEvent) {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        setDropdownOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  if (isLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <div className="w-8 h-8 border-2 border-primary border-t-transparent rounded-full animate-spin" />
+      </div>
+    );
+  }
+
+  if (!isLoggedIn || !user?.roles?.some((r) => ALLOWED_ROLES.includes(r))) {
+    return null;
+  }
+
+  function isActive(href: string) {
+    if (href === '/admin') return pathname === '/admin';
+    return pathname.startsWith(href);
+  }
+
+  const handleLogout = async () => {
+    await logout();
+    router.replace('/login');
+  };
+
+  return (
+    <div className="min-h-screen bg-bg-secondary">
+      {/* Sidebar */}
+      <aside className="fixed top-0 left-0 bottom-0 w-64 bg-white border-r border-border flex flex-col z-30">
+        <div className="h-14 flex items-center px-5 border-b border-border shrink-0">
+          <Link href="/admin" className="text-lg font-bold text-text tracking-tight">
+            LookingGlass
+          </Link>
+        </div>
+
+        <nav className="flex-1 overflow-y-auto py-3 px-3">
+          {NAV_ITEMS.map((item, idx) => {
+            if (item.type === 'divider') {
+              return (
+                <div key={`divider-${item.label}`} className="mt-3 mb-2">
+                  <div className="border-t border-border" />
+                  <span className="block px-3 pt-2 text-xs font-semibold text-text-muted uppercase tracking-wider">
+                    {item.label}
+                  </span>
+                </div>
+              );
+            }
+            const Icon = item.icon;
+            const active = isActive(item.href);
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                className={`flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors mb-0.5 ${
+                  active
+                    ? 'bg-bg-secondary text-primary border-l-2 border-primary -ml-0.5'
+                    : 'text-text-secondary hover:bg-bg-secondary hover:text-text'
+                }`}
+              >
+                <Icon size={18} strokeWidth={active ? 2 : 1.5} />
+                <span>{item.label}</span>
+              </Link>
+            );
+          })}
+        </nav>
+      </aside>
+
+      {/* Top bar */}
+      <header className="fixed top-0 left-64 right-0 h-14 bg-white border-b border-border flex items-center justify-between px-6 z-20">
+        <div className="relative w-72">
+          <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-text-muted" />
+          <input
+            type="text"
+            placeholder="搜索..."
+            className="w-full h-9 pl-9 pr-4 rounded-lg bg-bg-secondary border border-border-light text-sm text-text placeholder:text-text-muted focus:outline-none focus:border-primary transition-colors"
+          />
+        </div>
+
+        <div className="flex items-center gap-4">
+          <button className="relative p-2 rounded-lg hover:bg-bg-secondary transition-colors text-text-secondary">
+            <Bell size={18} />
+          </button>
+
+          <div className="relative" ref={dropdownRef}>
+            <button
+              onClick={() => setDropdownOpen(!dropdownOpen)}
+              className="flex items-center gap-2 p-1.5 rounded-lg hover:bg-bg-secondary transition-colors"
+            >
+              <Avatar src={user.avatar_url} name={user.display_name || user.username} size="sm" />
+              <span className="text-sm font-medium text-text max-w-[120px] truncate">
+                {user.display_name || user.username}
+              </span>
+              <ChevronDown size={14} className="text-text-muted" />
+            </button>
+
+            {dropdownOpen && (
+              <div className="absolute right-0 top-full mt-1 w-48 bg-white rounded-lg shadow-lg border border-border py-1 z-50">
+                <Link
+                  href={`/u/${user.username}`}
+                  onClick={() => setDropdownOpen(false)}
+                  className="flex items-center gap-2 px-4 py-2 text-sm text-text-secondary hover:bg-bg-secondary transition-colors"
+                >
+                  <User size={16} />
+                  个人资料
+                </Link>
+                <Link
+                  href="/"
+                  onClick={() => setDropdownOpen(false)}
+                  className="flex items-center gap-2 px-4 py-2 text-sm text-text-secondary hover:bg-bg-secondary transition-colors"
+                >
+                  <ExternalLink size={16} />
+                  返回前台
+                </Link>
+                <div className="border-t border-border my-1" />
+                <button
+                  onClick={handleLogout}
+                  className="flex items-center gap-2 px-4 py-2 text-sm text-red-600 hover:bg-bg-secondary transition-colors w-full text-left"
+                >
+                  <LogOut size={16} />
+                  退出登录
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Main content */}
+      <main className="pl-64 pt-14 min-h-screen">
+        <div className="p-6">{children}</div>
+      </main>
+    </div>
+  );
+}

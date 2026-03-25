@@ -1,0 +1,87 @@
+package middleware
+
+import (
+	"strings"
+
+	"cms/pkg/response"
+	"cms/pkg/utils"
+
+	"github.com/gin-gonic/gin"
+)
+
+const (
+	CtxKeyUserID = "user_id"
+	CtxKeyRole   = "role"
+	CtxKeyJTI    = "jti"
+)
+
+// Auth is a JWT authentication middleware.
+// It extracts and validates the Bearer token from the Authorization header.
+func Auth(jwtSecret string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		header := c.GetHeader("Authorization")
+		if header == "" {
+			response.Unauthorized(c, "缺少认证令牌")
+			c.Abort()
+			return
+		}
+
+		parts := strings.SplitN(header, " ", 2)
+		if len(parts) != 2 || parts[0] != "Bearer" {
+			response.Unauthorized(c, "认证令牌格式无效")
+			c.Abort()
+			return
+		}
+
+		claims, err := utils.ParseAccessToken(jwtSecret, parts[1])
+		if err != nil {
+			response.Error(c, 401, 40102, "认证令牌已过期或无效")
+			c.Abort()
+			return
+		}
+
+		c.Set(CtxKeyUserID, claims.UserID)
+		c.Set(CtxKeyRole, claims.Role)
+		c.Set(CtxKeyJTI, claims.ID)
+		c.Next()
+	}
+}
+
+// OptionalAuth tries to parse JWT but does not abort if missing.
+func OptionalAuth(jwtSecret string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		header := c.GetHeader("Authorization")
+		if header == "" {
+			c.Next()
+			return
+		}
+
+		parts := strings.SplitN(header, " ", 2)
+		if len(parts) == 2 && parts[0] == "Bearer" {
+			claims, err := utils.ParseAccessToken(jwtSecret, parts[1])
+			if err == nil {
+				c.Set(CtxKeyUserID, claims.UserID)
+				c.Set(CtxKeyRole, claims.Role)
+				c.Set(CtxKeyJTI, claims.ID)
+			}
+		}
+		c.Next()
+	}
+}
+
+// GetUserID retrieves the authenticated user ID from context.
+func GetUserID(c *gin.Context) (uint64, bool) {
+	val, exists := c.Get(CtxKeyUserID)
+	if !exists {
+		return 0, false
+	}
+	id, ok := val.(uint64)
+	return id, ok
+}
+
+// GetRole retrieves the authenticated user's role from context.
+func GetRole(c *gin.Context) string {
+	val, _ := c.Get(CtxKeyRole)
+	role, _ := val.(string)
+	return role
+}

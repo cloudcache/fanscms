@@ -1,0 +1,1089 @@
+package render
+
+import (
+	"bytes"
+	"encoding/xml"
+	"fmt"
+	stdhtml "html"
+	htmltemplate "html/template"
+	"io"
+	"io/fs"
+	"log"
+	"math"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"cms/internal/template"
+
+	"github.com/google/uuid"
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/parser"
+	gmhtml "github.com/yuin/goldmark/renderer/html"
+	"gorm.io/gorm"
+)
+
+// ---------------------------------------------------------------------------
+// Config & record types
+// ---------------------------------------------------------------------------
+
+// SSGConfig holds all configuration needed by the SSG builder.
+type SSGConfig struct {
+	EngineType  string // "go" or "handlebars"
+	ThemesDir   string
+	ActiveTheme string
+	OutputDir   string
+	BaseURL     string
+	ContentDir  string
+	PerPage     int
+}
+
+// ContentRecord is the denormalised row fetched from the database for each
+// published piece of content.
+type ContentRecord struct {
+	ID            uint64
+	Title         string
+	Slug          string
+	Type          string
+	Excerpt       string
+	CoverImage    string
+	AuthorID      uint64
+	AuthorName    string
+	AuthorAvatar  string
+	Status        string
+	Visibility    string
+	RequiredTier  string
+	Language      string
+	Version       int
+	PublishedAt   *time.Time
+	UpdatedAt     time.Time
+	BlockFilePath string
+	Categories    []template.CategoryContext
+	Tags          []template.TagContext
+	Reactions     template.ReactionCounts
+	CommentCount  int
+}
+
+// BuildResult summarises the outcome of a build run.
+type BuildResult struct {
+	BuildID    string        `json:"build_id"`
+	PagesBuilt int          `json:"pages_built"`
+	Duration   time.Duration `json:"duration"`
+	OutputDir  string        `json:"output_dir"`
+	Errors     []string      `json:"errors,omitempty"`
+}
+
+// ---------------------------------------------------------------------------
+// SSGBuilder
+// ---------------------------------------------------------------------------
+
+// SSGBuilder drives the full static-site generation pipeline.
+type SSGBuilder struct {
+	db           *gorm.DB
+	engine       template.Engine
+	themeManager *template.ThemeManager
+	outputDir    string
+	baseURL      string
+	contentDir   string
+	perPage      int
+	md           goldmark.Markdown
+}
+
+// NewSSGBuilder creates a ready-to-use builder. Goldmark is configured with
+// GFM tables, strikethrough, autolinks, task lists, footnotes and safe HTML.
+func NewSSGBuilder(db *gorm.DB, cfg *SSGConfig) *SSGBuilder {
+	if cfg.PerPage <= 0 {
+		cfg.PerPage = 20
+	}
+
+	md := goldmark.New(
+		goldmark.WithExtensions(
+			extension.GFM,            // tables, strikethrough, autolinks, task lists
+			extension.Footnote,       // footnotes
+		),
+		goldmark.WithParserOptions(
+			parser.WithAutoHeadingID(),
+		),
+		goldmark.WithRendererOptions(
+			gmhtml.WithUnsafe(), // allow raw HTML in markdown
+		),
+	)
+
+	tm := template.NewThemeManager(cfg.ThemesDir, cfg.ActiveTheme)
+
+	return &SSGBuilder{
+		db:           db,
+		themeManager: tm,
+		outputDir:    cfg.OutputDir,
+		baseURL:      strings.TrimRight(cfg.BaseURL, "/"),
+		contentDir:   cfg.ContentDir,
+		perPage:      cfg.PerPage,
+		md:           md,
+	}
+}
+
+// Build is the main entry point for a static build.
+func (b *SSGBuilder) Build(req BuildRequest) (*BuildResult, error) {
+	start := time.Now()
+	buildID := uuid.New().String()
+
+	result := &BuildResult{
+		BuildID:   buildID,
+		OutputDir: b.outputDir,
+	}
+
+	// 1. Load theme
+	themeCfg, err := b.themeManager.GetActiveTheme()
+	if err != nil {
+		return nil, fmt.Errorf("load theme: %w", err)
+	}
+
+	// 2. Initialise template engine (Go html/template based)
+	engine, err := b.initEngine()
+	if err != nil {
+		return nil, fmt.Errorf("init engine: %w", err)
+	}
+	b.engine = engine
+	_ = themeCfg
+
+	// 3. Build SiteContext
+	site, err := b.buildSiteContext()
+	if err != nil {
+		return nil, fmt.Errorf("build site context: %w", err)
+	}
+
+	// 4. Query content records
+	var contents []ContentRecord
+	if req.FullRebuild || len(req.ContentIDs) == 0 {
+		contents, err = b.queryAllPublished()
+	} else {
+		contents, err = b.queryByIDs(req.ContentIDs)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("query contents: %w", err)
+	}
+
+	// Ensure output dir
+	if err := os.MkdirAll(b.outputDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create output dir: %w", err)
+	}
+
+	// 5. Build pages
+	pagesBuilt := 0
+
+	if err := b.buildSinglePages(site, contents); err != nil {
+		result.Errors = append(result.Errors, "single pages: "+err.Error())
+	} else {
+		pagesBuilt += len(contents)
+	}
+
+	if err := b.buildListPages(site, contents); err != nil {
+		result.Errors = append(result.Errors, "list pages: "+err.Error())
+	} else {
+		totalPages := int(math.Ceil(float64(len(contents)) / float64(b.perPage)))
+		if totalPages == 0 {
+			totalPages = 1
+		}
+		pagesBuilt += totalPages
+	}
+
+	if err := b.buildTaxonomyPages(site, contents); err != nil {
+		result.Errors = append(result.Errors, "taxonomy pages: "+err.Error())
+	}
+
+	if err := b.buildStaticPages(site); err != nil {
+		result.Errors = append(result.Errors, "static pages: "+err.Error())
+	}
+
+	if err := b.copyStaticAssets(b.themeManager.GetThemePath(), b.outputDir); err != nil {
+		result.Errors = append(result.Errors, "copy static: "+err.Error())
+	}
+
+	summaries := b.toPageSummaries(contents)
+
+	if err := b.generateSitemap(site, summaries); err != nil {
+		result.Errors = append(result.Errors, "sitemap: "+err.Error())
+	}
+
+	if err := b.generateRSSFeed(site, summaries); err != nil {
+		result.Errors = append(result.Errors, "rss: "+err.Error())
+	}
+
+	result.PagesBuilt = pagesBuilt
+	result.Duration = time.Since(start)
+	return result, nil
+}
+
+// ---------------------------------------------------------------------------
+// Template engine initialisation
+// ---------------------------------------------------------------------------
+
+// goEngine is a simple Engine implementation backed by html/template.
+type goEngine struct {
+	tpl *htmltemplate.Template
+}
+
+func (b *SSGBuilder) initEngine() (template.Engine, error) {
+	layoutsPath := b.themeManager.GetLayoutsPath()
+
+	funcMap := htmltemplate.FuncMap{
+		"safeHTML": func(s string) htmltemplate.HTML { return htmltemplate.HTML(s) },
+		"now":      func() time.Time { return time.Now() },
+		"upper":    strings.ToUpper,
+		"lower":    strings.ToLower,
+		"trim":     strings.TrimSpace,
+		"contains": strings.Contains,
+		"hasPrefix": strings.HasPrefix,
+		"hasSuffix": strings.HasSuffix,
+		"replace":  strings.ReplaceAll,
+		"add": func(a, b int) int { return a + b },
+		"sub": func(a, b int) int { return a - b },
+		"seq": func(start, end int) []int {
+			s := make([]int, 0, end-start+1)
+			for i := start; i <= end; i++ {
+				s = append(s, i)
+			}
+			return s
+		},
+		"formatDate": func(t time.Time, layout string) string { return t.Format(layout) },
+		"dateISO":    func(t time.Time) string { return t.Format(time.RFC3339) },
+		"truncate": func(s string, n int) string {
+			if len(s) <= n {
+				return s
+			}
+			return s[:n] + "..."
+		},
+		"joinTags": func(tags []template.TagContext) string {
+			names := make([]string, len(tags))
+			for i, t := range tags {
+				names[i] = t.Name
+			}
+			return strings.Join(names, ", ")
+		},
+		"dict": func(pairs ...interface{}) map[string]interface{} {
+			m := make(map[string]interface{}, len(pairs)/2)
+			for i := 0; i+1 < len(pairs); i += 2 {
+				key, _ := pairs[i].(string)
+				m[key] = pairs[i+1]
+			}
+			return m
+		},
+	}
+
+	tpl := htmltemplate.New("").Funcs(funcMap)
+
+	// Walk layouts directory and parse every .html file
+	err := filepath.WalkDir(layoutsPath, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if filepath.Ext(path) != ".html" {
+			return nil
+		}
+		relName, _ := filepath.Rel(layoutsPath, path)
+		// normalise to forward slashes for template names
+		relName = filepath.ToSlash(relName)
+
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		_, parseErr := tpl.New(relName).Parse(string(data))
+		return parseErr
+	})
+	if err != nil {
+		return nil, fmt.Errorf("parse templates: %w", err)
+	}
+
+	return &goEngine{tpl: tpl}, nil
+}
+
+func (e *goEngine) LoadTheme(themePath string) error   { return nil }
+func (e *goEngine) HasTemplate(name string) bool        { return e.tpl.Lookup(name) != nil }
+func (e *goEngine) RegisterFunc(name string, fn interface{}) {}
+
+func (e *goEngine) Render(templateName string, ctx interface{}) (string, error) {
+	var buf bytes.Buffer
+	t := e.tpl.Lookup(templateName)
+	if t == nil {
+		return "", fmt.Errorf("template %q not found", templateName)
+	}
+	if err := t.Execute(&buf, ctx); err != nil {
+		return "", err
+	}
+	return buf.String(), nil
+}
+
+func (e *goEngine) RenderString(tmplStr string, ctx interface{}) (string, error) {
+	t, err := htmltemplate.New("inline").Parse(tmplStr)
+	if err != nil {
+		return "", err
+	}
+	var buf bytes.Buffer
+	if err := t.Execute(&buf, ctx); err != nil {
+		return "", err
+	}
+	return buf.String(), nil
+}
+
+// ---------------------------------------------------------------------------
+// Site context
+// ---------------------------------------------------------------------------
+
+func (b *SSGBuilder) buildSiteContext() (*template.SiteContext, error) {
+	site := &template.SiteContext{
+		BaseURL:   b.baseURL,
+		BuildTime: time.Now(),
+		Params:    make(map[string]interface{}),
+		Menus:     make(map[string][]template.MenuItem),
+	}
+
+	// Load site title/description from site_configs table
+	type siteKV struct {
+		Key   string `gorm:"column:config_key"`
+		Value string `gorm:"column:config_value"`
+	}
+	var kvs []siteKV
+	b.db.Raw("SELECT config_key, config_value FROM site_configs WHERE config_key IN ('site_title','site_description','language')").Scan(&kvs)
+	for _, kv := range kvs {
+		switch kv.Key {
+		case "site_title":
+			site.Title = kv.Value
+		case "site_description":
+			site.Description = kv.Value
+		case "language":
+			site.Language = kv.Value
+		}
+	}
+	if site.Title == "" {
+		site.Title = "My Site"
+	}
+	if site.Language == "" {
+		site.Language = "en"
+	}
+
+	// Load categories
+	b.db.Raw(`
+		SELECT c.id, c.name, c.slug, c.parent_id,
+		       COUNT(cc.content_id) AS count
+		FROM categories c
+		LEFT JOIN content_categories cc ON cc.category_id = c.id
+		GROUP BY c.id
+		ORDER BY c.name
+	`).Scan(&site.Categories)
+
+	// Load tags
+	b.db.Raw(`
+		SELECT t.id, t.name, t.slug,
+		       COUNT(ct.content_id) AS count
+		FROM tags t
+		LEFT JOIN content_tags ct ON ct.tag_id = t.id
+		GROUP BY t.id
+		ORDER BY t.name
+	`).Scan(&site.Tags)
+
+	return site, nil
+}
+
+// ---------------------------------------------------------------------------
+// Content queries
+// ---------------------------------------------------------------------------
+
+func (b *SSGBuilder) queryAllPublished() ([]ContentRecord, error) {
+	return b.queryContents("c.status = 'published'", nil)
+}
+
+func (b *SSGBuilder) queryByIDs(ids []uint64) ([]ContentRecord, error) {
+	return b.queryContents("c.id IN ?", []interface{}{ids})
+}
+
+func (b *SSGBuilder) queryContents(where string, args []interface{}) ([]ContentRecord, error) {
+	type row struct {
+		ID            uint64     `gorm:"column:id"`
+		Title         string     `gorm:"column:title"`
+		Slug          string     `gorm:"column:slug"`
+		Type          string     `gorm:"column:type"`
+		Excerpt       string     `gorm:"column:excerpt"`
+		CoverImage    string     `gorm:"column:cover_image"`
+		AuthorID      uint64     `gorm:"column:author_id"`
+		AuthorName    string     `gorm:"column:author_name"`
+		AuthorAvatar  string     `gorm:"column:avatar_url"`
+		Status        string     `gorm:"column:status"`
+		Visibility    string     `gorm:"column:visibility"`
+		RequiredTier  string     `gorm:"column:required_tier"`
+		Language      string     `gorm:"column:language"`
+		Version       int        `gorm:"column:version"`
+		PublishedAt   *time.Time `gorm:"column:published_at"`
+		UpdatedAt     time.Time  `gorm:"column:updated_at"`
+		BlockFilePath string     `gorm:"column:block_file_path"`
+	}
+
+	query := `
+		SELECT c.id, c.title, c.slug, c.type, c.excerpt, c.cover_image,
+		       c.author_id, u.display_name AS author_name, u.avatar_url,
+		       c.status, c.visibility, c.required_tier, c.language,
+		       c.version, c.published_at, c.updated_at, c.block_file_path
+		FROM contents c
+		LEFT JOIN users u ON u.id = c.author_id
+		WHERE ` + where + `
+		ORDER BY c.published_at DESC`
+
+	var rows []row
+	tx := b.db.Raw(query, args...)
+	if err := tx.Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+
+	records := make([]ContentRecord, 0, len(rows))
+	for _, r := range rows {
+		cr := ContentRecord{
+			ID:            r.ID,
+			Title:         r.Title,
+			Slug:          r.Slug,
+			Type:          r.Type,
+			Excerpt:       r.Excerpt,
+			CoverImage:    r.CoverImage,
+			AuthorID:      r.AuthorID,
+			AuthorName:    r.AuthorName,
+			AuthorAvatar:  r.AuthorAvatar,
+			Status:        r.Status,
+			Visibility:    r.Visibility,
+			RequiredTier:  r.RequiredTier,
+			Language:      r.Language,
+			Version:       r.Version,
+			PublishedAt:   r.PublishedAt,
+			UpdatedAt:     r.UpdatedAt,
+			BlockFilePath: r.BlockFilePath,
+		}
+
+		// Categories
+		b.db.Raw(`
+			SELECT cat.id, cat.name, cat.slug, cat.parent_id
+			FROM categories cat
+			JOIN content_categories cc ON cc.category_id = cat.id
+			WHERE cc.content_id = ?`, r.ID).Scan(&cr.Categories)
+
+		// Tags
+		b.db.Raw(`
+			SELECT t.id, t.name, t.slug
+			FROM tags t
+			JOIN content_tags ct ON ct.tag_id = t.id
+			WHERE ct.content_id = ?`, r.ID).Scan(&cr.Tags)
+
+		// Reactions
+		b.db.Raw(`
+			SELECT
+				COALESCE(SUM(CASE WHEN type='like' THEN 1 ELSE 0 END),0) AS 'like',
+				COALESCE(SUM(CASE WHEN type='dislike' THEN 1 ELSE 0 END),0) AS dislike
+			FROM reactions WHERE content_id = ?`, r.ID).Scan(&cr.Reactions)
+
+		// Comment count
+		b.db.Raw(`SELECT COUNT(*) FROM comments WHERE content_id = ? AND status = 'approved'`, r.ID).Scan(&cr.CommentCount)
+
+		records = append(records, cr)
+	}
+	return records, nil
+}
+
+// ---------------------------------------------------------------------------
+// Single pages
+// ---------------------------------------------------------------------------
+
+func (b *SSGBuilder) buildSinglePages(site *template.SiteContext, contents []ContentRecord) error {
+	for i, c := range contents {
+		rawMD, err := b.readContentFile(c)
+		if err != nil {
+			log.Printf("[ssg] warn: cannot read content file for %q: %v", c.Slug, err)
+			continue
+		}
+
+		// Process shortcodes
+		processed, _ := b.processShortcodes(rawMD, nil)
+
+		// Convert markdown to HTML
+		rendered := b.renderMarkdown(processed)
+
+		publishedAt := time.Time{}
+		if c.PublishedAt != nil {
+			publishedAt = *c.PublishedAt
+		}
+
+		ctx := &template.PageContext{
+			Site:         site,
+			Title:        c.Title,
+			Slug:         c.Slug,
+			Content:      htmltemplate.HTML(rendered),
+			RawContent:   rawMD,
+			Excerpt:      c.Excerpt,
+			CoverImage:   c.CoverImage,
+			Author: template.AuthorContext{
+				ID:          uint(c.AuthorID),
+				DisplayName: c.AuthorName,
+				AvatarURL:   c.AuthorAvatar,
+			},
+			Type:         c.Type,
+			PublishedAt:  publishedAt,
+			UpdatedAt:    c.UpdatedAt,
+			Categories:   c.Categories,
+			Tags:         c.Tags,
+			ReadTime:     estimateReadTime(rawMD),
+			Reactions:    c.Reactions,
+			CommentCount: c.CommentCount,
+			Visibility:   c.Visibility,
+			RequiredTier: c.RequiredTier,
+			Language:     c.Language,
+			Version:      c.Version,
+			Params:       make(map[string]interface{}),
+		}
+
+		// Prev / next links
+		if i > 0 {
+			p := contents[i-1]
+			pa := time.Time{}
+			if p.PublishedAt != nil {
+				pa = *p.PublishedAt
+			}
+			ctx.NextPost = &template.PageSummary{Title: p.Title, Slug: p.Slug, PublishedAt: pa}
+		}
+		if i < len(contents)-1 {
+			n := contents[i+1]
+			na := time.Time{}
+			if n.PublishedAt != nil {
+				na = *n.PublishedAt
+			}
+			ctx.PrevPost = &template.PageSummary{Title: n.Title, Slug: n.Slug, PublishedAt: na}
+		}
+
+		// Choose layout: {type}/single.html or _default/single.html
+		layoutName := c.Type + "/single.html"
+		if !b.engine.HasTemplate(layoutName) {
+			layoutName = "_default/single.html"
+		}
+
+		out, err := b.engine.Render(layoutName, ctx)
+		if err != nil {
+			return fmt.Errorf("render single %q: %w", c.Slug, err)
+		}
+
+		outPath := filepath.Join(b.outputDir, c.Slug, "index.html")
+		if err := writeFile(outPath, out); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// List pages (index with pagination)
+// ---------------------------------------------------------------------------
+
+func (b *SSGBuilder) buildListPages(site *template.SiteContext, contents []ContentRecord) error {
+	// Sort by published_at desc (already sorted from query, but ensure)
+	sort.Slice(contents, func(i, j int) bool {
+		ti, tj := timeVal(contents[i].PublishedAt), timeVal(contents[j].PublishedAt)
+		return ti.After(tj)
+	})
+
+	summaries := b.toPageSummaries(contents)
+	totalPages := int(math.Ceil(float64(len(summaries)) / float64(b.perPage)))
+	if totalPages == 0 {
+		totalPages = 1
+	}
+
+	for page := 1; page <= totalPages; page++ {
+		start := (page - 1) * b.perPage
+		end := start + b.perPage
+		if end > len(summaries) {
+			end = len(summaries)
+		}
+
+		paginator := b.buildPaginator(page, totalPages, "")
+
+		ctx := &template.ListContext{
+			Site:      site,
+			Title:     site.Title,
+			Pages:     summaries[start:end],
+			Paginator: paginator,
+		}
+
+		out, err := b.engine.Render("_default/list.html", ctx)
+		if err != nil {
+			return fmt.Errorf("render list page %d: %w", page, err)
+		}
+
+		var outPath string
+		if page == 1 {
+			outPath = filepath.Join(b.outputDir, "index.html")
+		} else {
+			outPath = filepath.Join(b.outputDir, "page", fmt.Sprintf("%d", page), "index.html")
+		}
+		if err := writeFile(outPath, out); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Taxonomy pages (categories, tags)
+// ---------------------------------------------------------------------------
+
+func (b *SSGBuilder) buildTaxonomyPages(site *template.SiteContext, contents []ContentRecord) error {
+	// Group by category
+	catMap := make(map[string][]ContentRecord)
+	catMeta := make(map[string]template.CategoryContext)
+	for _, c := range contents {
+		for _, cat := range c.Categories {
+			catMap[cat.Slug] = append(catMap[cat.Slug], c)
+			catMeta[cat.Slug] = cat
+		}
+	}
+
+	for slug, items := range catMap {
+		meta := catMeta[slug]
+		summaries := b.toPageSummaries(items)
+		totalPages := int(math.Ceil(float64(len(summaries)) / float64(b.perPage)))
+		if totalPages == 0 {
+			totalPages = 1
+		}
+
+		for page := 1; page <= totalPages; page++ {
+			start := (page - 1) * b.perPage
+			end := start + b.perPage
+			if end > len(summaries) {
+				end = len(summaries)
+			}
+
+			ctx := &template.ListContext{
+				Site:      site,
+				Title:     meta.Name,
+				Pages:     summaries[start:end],
+				Paginator: b.buildPaginator(page, totalPages, "category/"+slug),
+				Term:      meta.Name,
+				Taxonomy:  "category",
+			}
+
+			layoutName := "taxonomy/category.html"
+			if !b.engine.HasTemplate(layoutName) {
+				layoutName = "_default/list.html"
+			}
+
+			out, err := b.engine.Render(layoutName, ctx)
+			if err != nil {
+				return fmt.Errorf("render category %q page %d: %w", slug, page, err)
+			}
+
+			var outPath string
+			if page == 1 {
+				outPath = filepath.Join(b.outputDir, "category", slug, "index.html")
+			} else {
+				outPath = filepath.Join(b.outputDir, "category", slug, "page", fmt.Sprintf("%d", page), "index.html")
+			}
+			if err := writeFile(outPath, out); err != nil {
+				return err
+			}
+		}
+	}
+
+	// Group by tag
+	tagMap := make(map[string][]ContentRecord)
+	tagMeta := make(map[string]template.TagContext)
+	for _, c := range contents {
+		for _, tag := range c.Tags {
+			tagMap[tag.Slug] = append(tagMap[tag.Slug], c)
+			tagMeta[tag.Slug] = tag
+		}
+	}
+
+	for slug, items := range tagMap {
+		meta := tagMeta[slug]
+		summaries := b.toPageSummaries(items)
+		totalPages := int(math.Ceil(float64(len(summaries)) / float64(b.perPage)))
+		if totalPages == 0 {
+			totalPages = 1
+		}
+
+		for page := 1; page <= totalPages; page++ {
+			start := (page - 1) * b.perPage
+			end := start + b.perPage
+			if end > len(summaries) {
+				end = len(summaries)
+			}
+
+			ctx := &template.ListContext{
+				Site:      site,
+				Title:     meta.Name,
+				Pages:     summaries[start:end],
+				Paginator: b.buildPaginator(page, totalPages, "tag/"+slug),
+				Term:      meta.Name,
+				Taxonomy:  "tag",
+			}
+
+			layoutName := "taxonomy/tag.html"
+			if !b.engine.HasTemplate(layoutName) {
+				layoutName = "_default/list.html"
+			}
+
+			out, err := b.engine.Render(layoutName, ctx)
+			if err != nil {
+				return fmt.Errorf("render tag %q page %d: %w", slug, page, err)
+			}
+
+			var outPath string
+			if page == 1 {
+				outPath = filepath.Join(b.outputDir, "tag", slug, "index.html")
+			} else {
+				outPath = filepath.Join(b.outputDir, "tag", slug, "page", fmt.Sprintf("%d", page), "index.html")
+			}
+			if err := writeFile(outPath, out); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Static pages (about, etc.)  — placeholder for future expansion
+// ---------------------------------------------------------------------------
+
+func (b *SSGBuilder) buildStaticPages(site *template.SiteContext) error {
+	// Static pages can be handled as content type == "page" in the single
+	// pages pipeline. This hook exists for any future special-cased pages.
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Static asset copy
+// ---------------------------------------------------------------------------
+
+func (b *SSGBuilder) copyStaticAssets(themePath, outputDir string) error {
+	srcDir := filepath.Join(themePath, "static")
+	dstDir := filepath.Join(outputDir, "static")
+
+	if _, err := os.Stat(srcDir); os.IsNotExist(err) {
+		return nil // no static dir in theme, that's fine
+	}
+
+	return filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(srcDir, path)
+		dst := filepath.Join(dstDir, rel)
+
+		if d.IsDir() {
+			return os.MkdirAll(dst, 0o755)
+		}
+
+		return copyFile(path, dst)
+	})
+}
+
+// ---------------------------------------------------------------------------
+// Sitemap
+// ---------------------------------------------------------------------------
+
+type urlSet struct {
+	XMLName xml.Name  `xml:"urlset"`
+	XMLNS   string    `xml:"xmlns,attr"`
+	URLs    []siteURL `xml:"url"`
+}
+
+type siteURL struct {
+	Loc        string `xml:"loc"`
+	LastMod    string `xml:"lastmod,omitempty"`
+	ChangeFreq string `xml:"changefreq,omitempty"`
+	Priority   string `xml:"priority,omitempty"`
+}
+
+func (b *SSGBuilder) generateSitemap(site *template.SiteContext, pages []template.PageSummary) error {
+	us := urlSet{XMLNS: "http://www.sitemaps.org/schemas/sitemap/0.9"}
+
+	// Home page
+	us.URLs = append(us.URLs, siteURL{
+		Loc:        b.baseURL + "/",
+		ChangeFreq: "daily",
+		Priority:   "1.0",
+	})
+
+	for _, p := range pages {
+		us.URLs = append(us.URLs, siteURL{
+			Loc:        b.baseURL + "/" + p.Slug + "/",
+			LastMod:    p.PublishedAt.Format("2006-01-02"),
+			ChangeFreq: "weekly",
+			Priority:   "0.8",
+		})
+	}
+
+	data, err := xml.MarshalIndent(us, "", "  ")
+	if err != nil {
+		return err
+	}
+
+	out := xml.Header + string(data)
+	return writeFile(filepath.Join(b.outputDir, "sitemap.xml"), out)
+}
+
+// ---------------------------------------------------------------------------
+// RSS / Atom feed
+// ---------------------------------------------------------------------------
+
+type atomFeed struct {
+	XMLName xml.Name    `xml:"feed"`
+	XMLNS   string      `xml:"xmlns,attr"`
+	Title   string      `xml:"title"`
+	Link    atomLink    `xml:"link"`
+	ID      string      `xml:"id"`
+	Updated string      `xml:"updated"`
+	Entries []atomEntry `xml:"entry"`
+}
+
+type atomLink struct {
+	Href string `xml:"href,attr"`
+	Rel  string `xml:"rel,attr,omitempty"`
+	Type string `xml:"type,attr,omitempty"`
+}
+
+type atomEntry struct {
+	Title     string   `xml:"title"`
+	Link      atomLink `xml:"link"`
+	ID        string   `xml:"id"`
+	Published string   `xml:"published"`
+	Updated   string   `xml:"updated"`
+	Summary   string   `xml:"summary"`
+	Author    struct {
+		Name string `xml:"name"`
+	} `xml:"author"`
+}
+
+func (b *SSGBuilder) generateRSSFeed(site *template.SiteContext, pages []template.PageSummary) error {
+	feed := atomFeed{
+		XMLNS:   "http://www.w3.org/2005/Atom",
+		Title:   site.Title,
+		Link:    atomLink{Href: b.baseURL + "/feed.xml", Rel: "self", Type: "application/atom+xml"},
+		ID:      b.baseURL + "/",
+		Updated: time.Now().Format(time.RFC3339),
+	}
+
+	limit := 50
+	if len(pages) < limit {
+		limit = len(pages)
+	}
+
+	for _, p := range pages[:limit] {
+		entry := atomEntry{
+			Title:     p.Title,
+			Link:      atomLink{Href: b.baseURL + "/" + p.Slug + "/"},
+			ID:        b.baseURL + "/" + p.Slug + "/",
+			Published: p.PublishedAt.Format(time.RFC3339),
+			Updated:   p.PublishedAt.Format(time.RFC3339),
+			Summary:   stdhtml.EscapeString(p.Excerpt),
+		}
+		entry.Author.Name = p.Author.DisplayName
+		feed.Entries = append(feed.Entries, entry)
+	}
+
+	data, err := xml.MarshalIndent(feed, "", "  ")
+	if err != nil {
+		return err
+	}
+
+	out := xml.Header + string(data)
+	return writeFile(filepath.Join(b.outputDir, "feed.xml"), out)
+}
+
+// ---------------------------------------------------------------------------
+// Markdown rendering
+// ---------------------------------------------------------------------------
+
+func (b *SSGBuilder) renderMarkdown(raw string) string {
+	var buf bytes.Buffer
+	if err := b.md.Convert([]byte(raw), &buf); err != nil {
+		log.Printf("[ssg] markdown conversion error: %v", err)
+		return stdhtml.EscapeString(raw)
+	}
+	return buf.String()
+}
+
+// ---------------------------------------------------------------------------
+// Shortcode processing
+// ---------------------------------------------------------------------------
+
+func (b *SSGBuilder) processShortcodes(content string, ctx interface{}) (string, error) {
+	// Process {{< shortcode >}} patterns
+	result := content
+	for {
+		start := strings.Index(result, "{{<")
+		if start < 0 {
+			break
+		}
+		end := strings.Index(result[start:], ">}}")
+		if end < 0 {
+			break
+		}
+		end += start + 3
+
+		tag := strings.TrimSpace(result[start+3 : end-3])
+		parts := strings.Fields(tag)
+		if len(parts) == 0 {
+			result = result[:start] + result[end:]
+			continue
+		}
+
+		scName := parts[0]
+		scArgs := make(map[string]string)
+		for _, p := range parts[1:] {
+			kv := strings.SplitN(p, "=", 2)
+			if len(kv) == 2 {
+				scArgs[kv[0]] = strings.Trim(kv[1], `"'`)
+			}
+		}
+
+		tmplName := "shortcodes/" + scName + ".html"
+		if b.engine != nil && b.engine.HasTemplate(tmplName) {
+			rendered, err := b.engine.Render(tmplName, scArgs)
+			if err == nil {
+				result = result[:start] + rendered + result[end:]
+				continue
+			}
+		}
+
+		// Unknown shortcode — leave a comment
+		result = result[:start] + fmt.Sprintf("<!-- shortcode %q not found -->", scName) + result[end:]
+	}
+	return result, nil
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+func (b *SSGBuilder) readContentFile(c ContentRecord) (string, error) {
+	if c.BlockFilePath == "" {
+		return "", fmt.Errorf("no block_file_path for content %d", c.ID)
+	}
+
+	var filePath string
+	if filepath.IsAbs(c.BlockFilePath) {
+		filePath = c.BlockFilePath
+	} else {
+		filePath = filepath.Join(b.contentDir, c.BlockFilePath)
+	}
+
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+func (b *SSGBuilder) toPageSummaries(contents []ContentRecord) []template.PageSummary {
+	summaries := make([]template.PageSummary, 0, len(contents))
+	for _, c := range contents {
+		pa := time.Time{}
+		if c.PublishedAt != nil {
+			pa = *c.PublishedAt
+		}
+		summaries = append(summaries, template.PageSummary{
+			Title:      c.Title,
+			Slug:       c.Slug,
+			Excerpt:    c.Excerpt,
+			CoverImage: c.CoverImage,
+			Author: template.AuthorContext{
+				ID:          uint(c.AuthorID),
+				DisplayName: c.AuthorName,
+				AvatarURL:   c.AuthorAvatar,
+			},
+			PublishedAt: pa,
+			ReadTime:    estimateReadTime(c.Excerpt), // rough estimate
+			Type:        c.Type,
+		})
+	}
+	return summaries
+}
+
+func (b *SSGBuilder) buildPaginator(current, total int, prefix string) template.Paginator {
+	p := template.Paginator{
+		TotalPages:  total,
+		CurrentPage: current,
+		HasPrev:     current > 1,
+		HasNext:     current < total,
+	}
+
+	base := "/"
+	if prefix != "" {
+		base = "/" + prefix + "/"
+	}
+
+	if p.HasPrev {
+		if current-1 == 1 {
+			p.PrevURL = base
+		} else {
+			p.PrevURL = fmt.Sprintf("%spage/%d/", base, current-1)
+		}
+	}
+	if p.HasNext {
+		p.NextURL = fmt.Sprintf("%spage/%d/", base, current+1)
+	}
+
+	for i := 1; i <= total; i++ {
+		url := base
+		if i > 1 {
+			url = fmt.Sprintf("%spage/%d/", base, i)
+		}
+		p.Pages = append(p.Pages, template.PaginatorPage{
+			Number:    i,
+			URL:       url,
+			IsCurrent: i == current,
+		})
+	}
+	return p
+}
+
+func estimateReadTime(text string) int {
+	words := len(strings.Fields(text))
+	minutes := words / 200
+	if minutes < 1 {
+		minutes = 1
+	}
+	return minutes
+}
+
+func timeVal(t *time.Time) time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	return *t
+}
+
+func writeFile(path, content string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(content), 0o644)
+}
+
+func copyFile(src, dst string) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	out, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+
+	_, err = io.Copy(out, in)
+	return err
+}

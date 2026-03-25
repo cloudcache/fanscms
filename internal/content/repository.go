@@ -1,0 +1,212 @@
+package content
+
+import (
+	"fmt"
+
+	"gorm.io/gorm"
+)
+
+// ContentRepository handles data access for content entities.
+type ContentRepository struct {
+	db *gorm.DB
+}
+
+// NewContentRepository creates a new ContentRepository.
+func NewContentRepository(db *gorm.DB) *ContentRepository {
+	return &ContentRepository{db: db}
+}
+
+// Create inserts a new content record.
+func (r *ContentRepository) Create(content *Content) error {
+	return r.db.Create(content).Error
+}
+
+// FindByID retrieves a content by its internal ID (not soft-deleted).
+func (r *ContentRepository) FindByID(id uint64) (*Content, error) {
+	var content Content
+	err := r.db.First(&content, id).Error
+	if err != nil {
+		return nil, err
+	}
+	return &content, nil
+}
+
+// FindByUUID retrieves a content by its UUID.
+func (r *ContentRepository) FindByUUID(uuid string) (*Content, error) {
+	var content Content
+	err := r.db.Where("uuid = ?", uuid).First(&content).Error
+	if err != nil {
+		return nil, err
+	}
+	return &content, nil
+}
+
+// FindBySlug retrieves a content by its slug (not soft-deleted).
+func (r *ContentRepository) FindBySlug(slug string) (*Content, error) {
+	var content Content
+	err := r.db.Where("slug = ?", slug).First(&content).Error
+	if err != nil {
+		return nil, err
+	}
+	return &content, nil
+}
+
+// Update saves changes to an existing content record.
+func (r *ContentRepository) Update(content *Content) error {
+	return r.db.Save(content).Error
+}
+
+// SoftDelete performs a soft delete on a content record.
+func (r *ContentRepository) SoftDelete(id uint64) error {
+	return r.db.Delete(&Content{}, id).Error
+}
+
+// SlugExists checks whether a slug is already taken, optionally excluding a specific content ID.
+func (r *ContentRepository) SlugExists(slug string, excludeID uint64) (bool, error) {
+	var count int64
+	q := r.db.Model(&Content{}).Where("slug = ?", slug)
+	if excludeID > 0 {
+		q = q.Where("id != ?", excludeID)
+	}
+	err := q.Count(&count).Error
+	return count > 0, err
+}
+
+// List returns a paginated and filtered list of contents.
+func (r *ContentRepository) List(params ContentListParams) ([]Content, int64, error) {
+	q := r.db.Model(&Content{})
+
+	if params.Type != "" {
+		q = q.Where("type = ?", params.Type)
+	}
+	if params.Status != "" {
+		q = q.Where("status = ?", params.Status)
+	}
+	if params.AuthorID > 0 {
+		q = q.Where("author_id = ?", params.AuthorID)
+	}
+	if params.CategoryID > 0 {
+		q = q.Where("id IN (SELECT content_id FROM content_categories WHERE category_id = ?)", params.CategoryID)
+	}
+	if params.Keyword != "" {
+		like := fmt.Sprintf("%%%s%%", params.Keyword)
+		q = q.Where("title LIKE ? OR slug LIKE ?", like, like)
+	}
+
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+
+	var contents []Content
+	offset := (params.Page - 1) * params.PerPage
+	err := q.Order("created_at DESC").Offset(offset).Limit(params.PerPage).Find(&contents).Error
+	return contents, total, err
+}
+
+// ListPublished returns published and visible contents for public access.
+func (r *ContentRepository) ListPublished(page, perPage int, contentType string) ([]Content, int64, error) {
+	q := r.db.Model(&Content{}).
+		Where("status = ?", "published").
+		Where("visibility IN (?)", []string{"public", "login_required"})
+
+	if contentType != "" {
+		q = q.Where("type = ?", contentType)
+	}
+
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+
+	var contents []Content
+	offset := (page - 1) * perPage
+	err := q.Order("published_at DESC").Offset(offset).Limit(perPage).Find(&contents).Error
+	return contents, total, err
+}
+
+// --- Category / Tag relations ---
+
+// SetCategories replaces the category associations for a content.
+func (r *ContentRepository) SetCategories(contentID uint64, categoryIDs []uint) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("content_id = ?", contentID).Delete(&ContentCategory{}).Error; err != nil {
+			return err
+		}
+		for _, catID := range categoryIDs {
+			cc := ContentCategory{ContentID: contentID, CategoryID: catID}
+			if err := tx.Create(&cc).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// SetTags replaces the tag associations for a content.
+func (r *ContentRepository) SetTags(contentID uint64, tagIDs []uint) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("content_id = ?", contentID).Delete(&ContentTag{}).Error; err != nil {
+			return err
+		}
+		for _, tagID := range tagIDs {
+			ct := ContentTag{ContentID: contentID, TagID: tagID}
+			if err := tx.Create(&ct).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// GetCategoryIDs returns the category IDs associated with a content.
+func (r *ContentRepository) GetCategoryIDs(contentID uint64) ([]uint, error) {
+	var relations []ContentCategory
+	err := r.db.Where("content_id = ?", contentID).Find(&relations).Error
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]uint, len(relations))
+	for i, rel := range relations {
+		ids[i] = rel.CategoryID
+	}
+	return ids, nil
+}
+
+// GetTagIDs returns the tag IDs associated with a content.
+func (r *ContentRepository) GetTagIDs(contentID uint64) ([]uint, error) {
+	var relations []ContentTag
+	err := r.db.Where("content_id = ?", contentID).Find(&relations).Error
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]uint, len(relations))
+	for i, rel := range relations {
+		ids[i] = rel.TagID
+	}
+	return ids, nil
+}
+
+// --- Version history ---
+
+// CreateVersion inserts a new content version record.
+func (r *ContentRepository) CreateVersion(version *ContentVersion) error {
+	return r.db.Create(version).Error
+}
+
+// ListVersions returns all versions for a content, ordered by version descending.
+func (r *ContentRepository) ListVersions(contentID uint64) ([]ContentVersion, error) {
+	var versions []ContentVersion
+	err := r.db.Where("content_id = ?", contentID).Order("version DESC").Find(&versions).Error
+	return versions, err
+}
+
+// FindVersion retrieves a specific version record.
+func (r *ContentRepository) FindVersion(contentID uint64, version uint) (*ContentVersion, error) {
+	var v ContentVersion
+	err := r.db.Where("content_id = ? AND version = ?", contentID, version).First(&v).Error
+	if err != nil {
+		return nil, err
+	}
+	return &v, nil
+}

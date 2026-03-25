@@ -1,0 +1,41 @@
+# Binaries (root level compiled binary only)
+/server
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Build output
+/content-files/
+/storage/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Go
+vendor/
+
+# Frontend
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+
+# Config (may contain secrets)
+config/config.yaml
+config/config.local.yaml
+
+# Claude
+.claude/
+
+# Environment
+.env
+.env.local
+.env.*.local

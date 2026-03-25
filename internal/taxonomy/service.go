@@ -1,0 +1,230 @@
+package taxonomy
+
+import (
+	"errors"
+	"fmt"
+
+	"cms/pkg/utils"
+)
+
+// TaxonomyService provides business logic for categories and tags.
+type TaxonomyService struct {
+	catRepo *CategoryRepository
+	tagRepo *TagRepository
+}
+
+// NewTaxonomyService creates a new TaxonomyService.
+func NewTaxonomyService(catRepo *CategoryRepository, tagRepo *TagRepository) *TaxonomyService {
+	return &TaxonomyService{catRepo: catRepo, tagRepo: tagRepo}
+}
+
+// --- Category operations ---
+
+// ListCategoryTree returns all categories as a tree structure.
+func (s *TaxonomyService) ListCategoryTree() ([]Category, error) {
+	all, err := s.catRepo.FindAll()
+	if err != nil {
+		return nil, fmt.Errorf("failed to list categories: %w", err)
+	}
+	return buildTree(all), nil
+}
+
+// CreateCategory creates a new category.
+func (s *TaxonomyService) CreateCategory(req *CreateCategoryRequest) (*Category, error) {
+	slug := req.Slug
+	if slug == "" {
+		slug = utils.Slugify(req.Name)
+	}
+
+	// Ensure slug uniqueness
+	slug, err := s.ensureUniqueCategorySlug(slug, 0)
+	if err != nil {
+		return nil, err
+	}
+
+	// Validate parent exists if provided
+	if req.ParentID != nil {
+		if _, err := s.catRepo.FindByID(*req.ParentID); err != nil {
+			return nil, errors.New("parent category not found")
+		}
+	}
+
+	var desc *string
+	if req.Description != "" {
+		desc = &req.Description
+	}
+
+	cat := &Category{
+		Name:        req.Name,
+		Slug:        slug,
+		ParentID:    req.ParentID,
+		Description: desc,
+		SortOrder:   req.SortOrder,
+	}
+
+	if err := s.catRepo.Create(cat); err != nil {
+		return nil, fmt.Errorf("failed to create category: %w", err)
+	}
+	return cat, nil
+}
+
+// UpdateCategory updates an existing category.
+func (s *TaxonomyService) UpdateCategory(id uint, req *UpdateCategoryRequest) (*Category, error) {
+	cat, err := s.catRepo.FindByID(id)
+	if err != nil {
+		return nil, errors.New("category not found")
+	}
+
+	slug := req.Slug
+	if slug == "" {
+		slug = utils.Slugify(req.Name)
+	}
+
+	// Ensure slug uniqueness excluding this category
+	slug, err = s.ensureUniqueCategorySlug(slug, id)
+	if err != nil {
+		return nil, err
+	}
+
+	// Validate parent exists if provided and is not self
+	if req.ParentID != nil {
+		if *req.ParentID == id {
+			return nil, errors.New("category cannot be its own parent")
+		}
+		if _, err := s.catRepo.FindByID(*req.ParentID); err != nil {
+			return nil, errors.New("parent category not found")
+		}
+	}
+
+	var desc *string
+	if req.Description != "" {
+		desc = &req.Description
+	}
+
+	cat.Name = req.Name
+	cat.Slug = slug
+	cat.ParentID = req.ParentID
+	cat.Description = desc
+	cat.SortOrder = req.SortOrder
+
+	if err := s.catRepo.Update(cat); err != nil {
+		return nil, fmt.Errorf("failed to update category: %w", err)
+	}
+	return cat, nil
+}
+
+// DeleteCategory deletes a category if it has no children or content.
+func (s *TaxonomyService) DeleteCategory(id uint) error {
+	if _, err := s.catRepo.FindByID(id); err != nil {
+		return errors.New("category not found")
+	}
+
+	hasChildren, err := s.catRepo.HasChildren(id)
+	if err != nil {
+		return fmt.Errorf("failed to check children: %w", err)
+	}
+	if hasChildren {
+		return errors.New("cannot delete category with child categories")
+	}
+
+	hasContent, err := s.catRepo.HasContent(id)
+	if err != nil {
+		return fmt.Errorf("failed to check content: %w", err)
+	}
+	if hasContent {
+		return errors.New("cannot delete category with associated content")
+	}
+
+	return s.catRepo.Delete(id)
+}
+
+// --- Tag operations ---
+
+// ListTags returns all tags.
+func (s *TaxonomyService) ListTags() ([]Tag, error) {
+	return s.tagRepo.FindAll()
+}
+
+// CreateTag creates a new tag.
+func (s *TaxonomyService) CreateTag(req *CreateTagRequest) (*Tag, error) {
+	slug := req.Slug
+	if slug == "" {
+		slug = utils.Slugify(req.Name)
+	}
+
+	exists, err := s.tagRepo.SlugExists(slug)
+	if err != nil {
+		return nil, fmt.Errorf("failed to check slug: %w", err)
+	}
+	if exists {
+		return nil, errors.New("tag slug already exists")
+	}
+
+	tag := &Tag{
+		Name: req.Name,
+		Slug: slug,
+	}
+
+	if err := s.tagRepo.Create(tag); err != nil {
+		return nil, fmt.Errorf("failed to create tag: %w", err)
+	}
+	return tag, nil
+}
+
+// DeleteTag deletes a tag by ID.
+func (s *TaxonomyService) DeleteTag(id uint) error {
+	if _, err := s.tagRepo.FindByID(id); err != nil {
+		return errors.New("tag not found")
+	}
+	return s.tagRepo.Delete(id)
+}
+
+// --- helpers ---
+
+// buildTree converts a flat list of categories into a tree structure.
+func buildTree(categories []Category) []Category {
+	idMap := make(map[uint]*Category, len(categories))
+	for i := range categories {
+		categories[i].Children = nil
+		idMap[categories[i].ID] = &categories[i]
+	}
+
+	var roots []Category
+	for i := range categories {
+		cat := &categories[i]
+		if cat.ParentID == nil || *cat.ParentID == 0 {
+			roots = append(roots, *cat)
+		} else {
+			parent, ok := idMap[*cat.ParentID]
+			if ok {
+				parent.Children = append(parent.Children, *cat)
+			} else {
+				// Orphan: treat as root
+				roots = append(roots, *cat)
+			}
+		}
+	}
+
+	// Update roots in idMap so children are propagated
+	result := make([]Category, 0, len(roots))
+	for _, root := range roots {
+		result = append(result, *idMap[root.ID])
+	}
+	return result
+}
+
+// ensureUniqueCategorySlug returns a unique slug, appending a suffix if necessary.
+func (s *TaxonomyService) ensureUniqueCategorySlug(base string, excludeID uint) (string, error) {
+	slug := base
+	for i := 0; i < 100; i++ {
+		exists, err := s.catRepo.SlugExists(slug, excludeID)
+		if err != nil {
+			return "", fmt.Errorf("failed to check slug: %w", err)
+		}
+		if !exists {
+			return slug, nil
+		}
+		slug = utils.SlugifyWithSuffix(base, i+1)
+	}
+	return "", errors.New("unable to generate unique slug")
+}

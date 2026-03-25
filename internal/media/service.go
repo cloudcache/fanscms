@@ -1,0 +1,224 @@
+package media
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"cms/internal/config"
+	"cms/pkg/middleware"
+	"cms/pkg/storage"
+
+	"github.com/google/uuid"
+)
+
+// allowedMIMETypes is the set of MIME types accepted for media upload,
+// validated by reading file header magic bytes.
+var allowedMIMETypes = map[string]bool{
+	"image/jpeg":      true,
+	"image/png":       true,
+	"image/gif":       true,
+	"image/webp":      true,
+	"image/svg+xml":   true,
+	"video/mp4":       true,
+	"video/webm":      true,
+	"audio/mpeg":      true,
+	"audio/ogg":       true,
+	"audio/wav":       true,
+	"application/pdf": true,
+}
+
+// MediaService contains the business logic for media operations.
+type MediaService struct {
+	repo    *MediaRepository
+	storage *storage.LocalStorage
+	cfg     *config.MediaConfig
+}
+
+// NewMediaService creates a new MediaService.
+func NewMediaService(repo *MediaRepository, st *storage.LocalStorage, cfg *config.MediaConfig) *MediaService {
+	return &MediaService{
+		repo:    repo,
+		storage: st,
+		cfg:     cfg,
+	}
+}
+
+// Upload validates the uploaded file by reading its magic bytes, stores it, and
+// creates a media database record.
+func (s *MediaService) Upload(ctx context.Context, uploaderID uint64, file multipart.File, header *multipart.FileHeader, altText string, accessLevel string) (*Media, error) {
+	// Read first 512 bytes to detect MIME from magic bytes.
+	buf := make([]byte, 512)
+	n, err := file.Read(buf)
+	if err != nil && err != io.EOF {
+		return nil, fmt.Errorf("read file header: %w", err)
+	}
+	detectedMIME := http.DetectContentType(buf[:n])
+
+	if !allowedMIMETypes[detectedMIME] {
+		return nil, fmt.Errorf("unsupported file type: %s", detectedMIME)
+	}
+
+	// Enforce size limits based on detected type.
+	if strings.HasPrefix(detectedMIME, "image/") {
+		if s.cfg.MaxImageSize > 0 && header.Size > s.cfg.MaxImageSize {
+			return nil, fmt.Errorf("image exceeds maximum size of %d bytes", s.cfg.MaxImageSize)
+		}
+	}
+	if strings.HasPrefix(detectedMIME, "video/") {
+		if s.cfg.MaxVideoSize > 0 && header.Size > s.cfg.MaxVideoSize {
+			return nil, fmt.Errorf("video exceeds maximum size of %d bytes", s.cfg.MaxVideoSize)
+		}
+	}
+
+	// Seek back to the beginning to read the full file.
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return nil, fmt.Errorf("seek file: %w", err)
+	}
+
+	ext := filepath.Ext(header.Filename)
+	if ext == "" {
+		ext = extensionFromMIME(detectedMIME)
+	}
+
+	now := time.Now()
+	fileUUID := uuid.New().String()
+	storagePath := fmt.Sprintf("%s/%s/%s%s", now.Format("2006"), now.Format("01"), fileUUID, ext)
+
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return nil, fmt.Errorf("read file: %w", err)
+	}
+
+	if err := s.storage.Save(storagePath, data); err != nil {
+		return nil, fmt.Errorf("save file: %w", err)
+	}
+
+	publicURL := fmt.Sprintf("/api/v1/media/%s/file", fileUUID)
+
+	if accessLevel == "" {
+		accessLevel = "public"
+	}
+
+	m := &Media{
+		UUID:        fileUUID,
+		UploaderID:  uploaderID,
+		Filename:    header.Filename,
+		StoragePath: storagePath,
+		PublicURL:   &publicURL,
+		MimeType:    detectedMIME,
+		FileSize:    header.Size,
+		AltText:     nilIfEmpty(altText),
+		AccessLevel: accessLevel,
+		CreatedAt:   now,
+	}
+
+	if err := s.repo.Create(m); err != nil {
+		return nil, fmt.Errorf("create media record: %w", err)
+	}
+
+	return m, nil
+}
+
+// List returns a paginated list of media matching the given parameters.
+func (s *MediaService) List(ctx context.Context, params ListParams) ([]Media, int64, error) {
+	if params.Page < 1 {
+		params.Page = 1
+	}
+	if params.PerPage < 1 || params.PerPage > 100 {
+		params.PerPage = 20
+	}
+	return s.repo.List(params)
+}
+
+// GetByID retrieves a media record by internal ID.
+func (s *MediaService) GetByID(ctx context.Context, id uint64) (*Media, error) {
+	return s.repo.FindByID(id)
+}
+
+// GetByUUID retrieves a media record by UUID.
+func (s *MediaService) GetByUUID(ctx context.Context, uuid string) (*Media, error) {
+	return s.repo.FindByUUID(uuid)
+}
+
+// Delete removes a media record. Authors can only delete their own media;
+// admins can delete any media.
+func (s *MediaService) Delete(ctx context.Context, mediaUUID string, userID uint64, userRole string) error {
+	m, err := s.repo.FindByUUID(mediaUUID)
+	if err != nil {
+		return fmt.Errorf("media not found")
+	}
+
+	if m.UploaderID != userID && !middleware.HasMinRole(userRole, "admin") {
+		return fmt.Errorf("forbidden: you can only delete your own media")
+	}
+
+	// Remove file from storage.
+	_ = s.storage.Delete(m.StoragePath)
+
+	return s.repo.DeleteByUUID(mediaUUID)
+}
+
+// GetFileAccess checks whether the requesting user may access the media file
+// and returns the storage path if allowed.
+func (s *MediaService) GetFileAccess(ctx context.Context, mediaUUID string, userID uint64, userRole string) (string, string, error) {
+	m, err := s.repo.FindByUUID(mediaUUID)
+	if err != nil {
+		return "", "", fmt.Errorf("media not found")
+	}
+
+	switch m.AccessLevel {
+	case "public":
+		// Everyone can access.
+	default:
+		// For non-public media, require at least an authenticated user.
+		if userID == 0 {
+			return "", "", fmt.Errorf("authentication required")
+		}
+	}
+
+	return m.StoragePath, m.MimeType, nil
+}
+
+// extensionFromMIME returns a file extension for common MIME types.
+func extensionFromMIME(mime string) string {
+	switch mime {
+	case "image/jpeg":
+		return ".jpg"
+	case "image/png":
+		return ".png"
+	case "image/gif":
+		return ".gif"
+	case "image/webp":
+		return ".webp"
+	case "image/svg+xml":
+		return ".svg"
+	case "video/mp4":
+		return ".mp4"
+	case "video/webm":
+		return ".webm"
+	case "audio/mpeg":
+		return ".mp3"
+	case "audio/ogg":
+		return ".ogg"
+	case "audio/wav":
+		return ".wav"
+	case "application/pdf":
+		return ".pdf"
+	default:
+		return ".bin"
+	}
+}
+
+// nilIfEmpty returns a pointer to s if non-empty, or nil otherwise.
+func nilIfEmpty(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}

@@ -1,0 +1,311 @@
+export interface User {
+  id: string;
+  username: string;
+  email: string;
+  display_name: string;
+  avatar_url: string;
+  status: string;
+  roles: string[];
+  created_at: string;
+}
+
+export interface AuthTokens {
+  access_token: string;
+  refresh_token: string;
+  expires_in: number;
+}
+
+export interface Content {
+  id: string;
+  title: string;
+  slug: string;
+  excerpt?: string;
+  cover_image_url?: string;
+  author?: Author;
+  type: string;
+  status: string;
+  render_mode: string;
+  visibility: string;
+  language: string;
+  version: number;
+  published_at?: string;
+  created_at: string;
+  updated_at: string;
+  categories?: Category[];
+  tags?: Tag[];
+  reaction_counts?: { like: number; dislike: number };
+  comment_count?: number;
+}
+
+export interface Author {
+  id: string;
+  username: string;
+  display_name: string;
+  avatar_url: string;
+}
+
+export interface Category {
+  id: number;
+  name: string;
+  slug: string;
+  parent_id?: number;
+  children?: Category[];
+}
+
+export interface Tag {
+  id: number;
+  name: string;
+  slug: string;
+}
+
+export interface Comment {
+  id: number;
+  content_id: number;
+  user_id?: number;
+  guest_name?: string;
+  body: string;
+  status: string;
+  created_at: string;
+  author?: Author;
+}
+
+export interface SubscriptionProduct {
+  id: number;
+  name: string;
+  description?: string;
+  type: 'one_time' | 'recurring';
+  price: number;
+  currency: string;
+  duration_days?: number;
+  billing_cycle?: string;
+  tier: string;
+  status: string;
+}
+
+export interface Subscription {
+  id: number;
+  product: SubscriptionProduct;
+  status: string;
+  tier: string;
+  started_at?: string;
+  expires_at?: string;
+}
+
+export interface UserAccessInfo {
+  is_logged_in: boolean;
+  has_recurring: boolean;
+  has_one_time: boolean;
+  tier: string;
+  remaining_days: number;
+}
+
+export interface ApiResponse<T> {
+  code: number;
+  message: string;
+  data: T;
+  meta?: {
+    page: number;
+    per_page: number;
+    total: number;
+  };
+}
+
+export interface Reaction {
+  type: 'like' | 'dislike' | null;
+}
+
+// Admin types
+export interface AdminUser {
+  id: string;
+  username: string;
+  email: string;
+  display_name: string;
+  avatar_url: string;
+  status: 'active' | 'disabled' | 'banned';
+  roles: string[];
+  login_fail_count: number;
+  last_login_at?: string;
+  created_at: string;
+}
+
+export interface Media {
+  id: string;       // UUID string (backend sends uuid as "id")
+  filename: string;
+  storage_path: string;
+  public_url: string;
+  mime_type: string;
+  file_size: number;
+  width?: number;
+  height?: number;
+  alt_text?: string;
+  access_level: string;
+  uploader_id: number;
+  created_at: string;
+}
+
+export interface Order {
+  id: number;
+  order_no: string;
+  user_id: number;
+  product_id: number;
+  product?: SubscriptionProduct;
+  amount: number;
+  currency: string;
+  status: 'pending' | 'paid' | 'failed' | 'cancelled' | 'refunded';
+  payment_channel?: string;
+  paid_at?: string;
+  created_at: string;
+}
+
+export interface AuditLog {
+  id: number;
+  operator_id: number;
+  operator_name: string;
+  action: string;
+  resource_type: string;
+  resource_id: string;
+  old_value?: string;
+  new_value?: string;
+  ip: string;
+  user_agent: string;
+  created_at: string;
+}
+
+export interface SiteConfig {
+  id: number;
+  config_key: string;
+  config_value: string;
+  value_type: 'string' | 'int' | 'bool' | 'json';
+  description?: string;
+  updated_at: string;
+}
+
+export interface ContentVersion {
+  id: number;
+  content_id: number;
+  version: number;
+  title: string;
+  content_hash: string;
+  changed_by: number;
+  change_note?: string;
+  created_at: string;
+}
+
+export interface AdminComment extends Comment {
+  content_title?: string;
+  content_slug?: string;
+  ip?: string;
+  user_agent?: string;
+}
+
+export interface DashboardStats {
+  total_users: number;
+  total_contents: number;
+  total_comments: number;
+  total_orders: number;
+  recent_contents: Content[];
+  recent_comments: Comment[];
+}
+
+export interface MarkdownContent {
+  content: string;
+}
+
+export interface UploadResult {
+  url: string;
+  filename: string;
+  size: number;
+  mime_type: string;
+}
+
+export interface Theme {
+  name: string;
+  version: string;
+  description: string;
+  author: string;
+  license: string;
+  screenshot_url?: string;
+  is_active: boolean;
+  params: Record<string, unknown>;
+}
+
+export interface TemplateFile {
+  name: string;
+  path: string;
+  type: 'file' | 'directory';
+  children?: TemplateFile[];
+  size?: number;
+  modified_at?: string;
+}
+
+export interface BuildRecord {
+  build_id: string;
+  type: 'full' | 'incremental';
+  status: 'queued' | 'building' | 'success' | 'failed';
+  triggered_by: string;
+  pages_built: number;
+  duration_ms: number;
+  errors: string[];
+  created_at: string;
+  completed_at?: string;
+}
+
+export interface BuildStats {
+  last_build_at?: string;
+  last_duration_ms?: number;
+  total_pages?: number;
+  output_size_bytes?: number;
+}
+
+export interface CreatorApplication {
+  id: number;
+  user_id: number;
+  status: 'pending' | 'approved' | 'rejected';
+  application_text: string;
+  portfolio_urls: string[];
+  reviewer_id?: number;
+  review_note?: string;
+  reviewed_at?: string;
+  created_at: string;
+  user?: Author;
+  reviewer?: Author;
+}
+
+export interface CreatorInvitation {
+  id: number;
+  code: string;
+  created_by: number;
+  used_by?: number;
+  max_uses: number;
+  use_count: number;
+  expires_at?: string;
+  created_at: string;
+  creator?: Author;
+  used_by_user?: Author;
+}
+
+export interface CreatorStats {
+  post_count: number;
+  total_views: number;
+  total_likes_received: number;
+  follower_count: number;
+  following_count: number;
+}
+
+export interface CreatorDashboard {
+  stats: CreatorStats;
+  recent_contents: Content[];
+}
+
+export interface UserProfile {
+  id: string;
+  username: string;
+  display_name: string;
+  avatar_url: string;
+  bio?: string;
+  is_creator: boolean;
+  follower_count: number;
+  following_count: number;
+  post_count: number;
+  created_at: string;
+}

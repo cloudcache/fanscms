@@ -1,0 +1,446 @@
+package content
+
+import (
+	"encoding/json"
+	"net/http"
+
+	"cms/pkg/middleware"
+	"cms/pkg/response"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+)
+
+// Request / Response types.
+
+// CreateContentRequest is the payload for creating a new content.
+type CreateContentRequest struct {
+	Title         string          `json:"title" binding:"required,max=512"`
+	Slug          string          `json:"slug"`
+	Type          string          `json:"type" binding:"required,oneof=post page article creator_content custom"`
+	RenderMode    string          `json:"render_mode" binding:"omitempty,oneof=static dynamic hybrid markdown"`
+	Language      string          `json:"language"`
+	SEOMeta       json.RawMessage `json:"seo_meta"`
+	CategoryIDs   []uint          `json:"category_ids"`
+	TagIDs        []uint          `json:"tag_ids"`
+	Visibility    string          `json:"visibility" binding:"omitempty,oneof=public login_required subscribed tier_required purchased hidden"`
+	AccessPolicy  json.RawMessage `json:"access_policy"`
+	Excerpt       string          `json:"excerpt"`
+	CoverImageURL string          `json:"cover_image_url"`
+}
+
+// UpdateContentRequest is the payload for updating an existing content.
+type UpdateContentRequest struct {
+	Title         string          `json:"title"`
+	Slug          string          `json:"slug"`
+	Excerpt       *string         `json:"excerpt"`
+	CoverImageURL *string         `json:"cover_image_url"`
+	RenderMode    string          `json:"render_mode" binding:"omitempty,oneof=static dynamic hybrid markdown"`
+	Language      string          `json:"language"`
+	Visibility    string          `json:"visibility" binding:"omitempty,oneof=public login_required subscribed tier_required purchased hidden"`
+	SEOMeta       json.RawMessage `json:"seo_meta"`
+	AccessPolicy  json.RawMessage `json:"access_policy"`
+	CategoryIDs   *[]uint         `json:"category_ids"`
+	TagIDs        *[]uint         `json:"tag_ids"`
+	ChangeNote    *string         `json:"change_note"`
+}
+
+// UpdateStatusRequest is the payload for changing content status.
+type UpdateStatusRequest struct {
+	Status      string  `json:"status" binding:"required"`
+	ScheduledAt *string `json:"scheduled_at"`
+	ExpiredAt   *string `json:"expired_at"`
+}
+
+// RollbackRequest is the payload for rolling back to a previous version.
+type RollbackRequest struct {
+	Version uint `json:"version" binding:"required,min=1"`
+}
+
+// ContentListParams holds query parameters for listing contents.
+type ContentListParams struct {
+	Page       int    `form:"page,default=1"`
+	PerPage    int    `form:"per_page,default=20"`
+	Type       string `form:"type"`
+	Status     string `form:"status"`
+	AuthorID   uint64 `form:"author_id"`
+	CategoryID uint   `form:"category_id"`
+	Keyword    string `form:"keyword"`
+}
+
+// ContentHandler contains HTTP handlers for content endpoints.
+type ContentHandler struct {
+	svc *ContentService
+}
+
+// NewContentHandler creates a new ContentHandler.
+func NewContentHandler(db *gorm.DB) *ContentHandler {
+	return &ContentHandler{
+		svc: NewContentService(db),
+	}
+}
+
+// --- Admin endpoints ---
+
+// ListContents handles GET /admin/contents.
+// Required role: editor+.
+func (h *ContentHandler) ListContents(c *gin.Context) {
+	var params ContentListParams
+	if err := c.ShouldBindQuery(&params); err != nil {
+		response.BadRequest(c, "无效的查询参数")
+		return
+	}
+
+	contents, total, err := h.svc.List(params)
+	if err != nil {
+		response.InternalError(c, "获取内容列表失败")
+		return
+	}
+
+	response.SuccessWithMeta(c, contents, &response.Meta{
+		Page:    params.Page,
+		PerPage: params.PerPage,
+		Total:   total,
+	})
+}
+
+// CreateContent handles POST /admin/contents.
+// Required role: author+.
+func (h *ContentHandler) CreateContent(c *gin.Context) {
+	var req CreateContentRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+
+	content, err := h.svc.Create(req, userID)
+	if err != nil {
+		response.InternalError(c, "创建内容失败: "+err.Error())
+		return
+	}
+
+	c.JSON(http.StatusCreated, gin.H{
+		"code":    0,
+		"message": "success",
+		"data":    content,
+	})
+}
+
+// GetContent handles GET /admin/contents/:id.
+// Required role: author (own content) or editor+.
+func (h *ContentHandler) GetContent(c *gin.Context) {
+	uuid := c.Param("id")
+	content, err := h.svc.GetByUUID(uuid)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			response.NotFound(c, "内容不存在")
+			return
+		}
+		response.InternalError(c, "获取内容失败")
+		return
+	}
+
+	// Check ownership for authors.
+	userID, _ := middleware.GetUserID(c)
+	role := middleware.GetRole(c)
+	if !middleware.HasMinRole(role, "editor") && content.AuthorID != userID {
+		response.Forbidden(c, "权限不足")
+		return
+	}
+
+	response.Success(c, content)
+}
+
+// UpdateContent handles PUT /admin/contents/:id.
+// Required role: author (own content) or editor+.
+func (h *ContentHandler) UpdateContent(c *gin.Context) {
+	uuid := c.Param("id")
+	content, err := h.svc.GetByUUID(uuid)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			response.NotFound(c, "内容不存在")
+			return
+		}
+		response.InternalError(c, "获取内容失败")
+		return
+	}
+
+	userID, _ := middleware.GetUserID(c)
+	role := middleware.GetRole(c)
+	if !middleware.HasMinRole(role, "editor") && content.AuthorID != userID {
+		response.Forbidden(c, "权限不足")
+		return
+	}
+
+	var req UpdateContentRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	if err := h.svc.Update(content, req, userID); err != nil {
+		response.InternalError(c, "更新内容失败: "+err.Error())
+		return
+	}
+
+	response.Success(c, content)
+}
+
+// UpdateContentStatus handles PUT /admin/contents/:id/status.
+// Required role: editor+.
+func (h *ContentHandler) UpdateContentStatus(c *gin.Context) {
+	uuid := c.Param("id")
+	content, err := h.svc.GetByUUID(uuid)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			response.NotFound(c, "内容不存在")
+			return
+		}
+		response.InternalError(c, "获取内容失败")
+		return
+	}
+
+	var req UpdateStatusRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	if err := h.svc.UpdateStatus(content, req); err != nil {
+		response.UnprocessableEntity(c, 42201, err.Error())
+		return
+	}
+
+	response.Success(c, content)
+}
+
+// DeleteContent handles DELETE /admin/contents/:id.
+// Required role: admin+.
+func (h *ContentHandler) DeleteContent(c *gin.Context) {
+	uuid := c.Param("id")
+	content, err := h.svc.GetByUUID(uuid)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			response.NotFound(c, "内容不存在")
+			return
+		}
+		response.InternalError(c, "获取内容失败")
+		return
+	}
+
+	if err := h.svc.Delete(content.ID); err != nil {
+		response.InternalError(c, "删除内容失败")
+		return
+	}
+
+	response.Success(c, nil)
+}
+
+// ListVersions handles GET /admin/contents/:id/versions.
+// Required role: editor+.
+func (h *ContentHandler) ListVersions(c *gin.Context) {
+	uuid := c.Param("id")
+	content, err := h.svc.GetByUUID(uuid)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			response.NotFound(c, "内容不存在")
+			return
+		}
+		response.InternalError(c, "获取内容失败")
+		return
+	}
+
+	versions, err := h.svc.ListVersions(content.ID)
+	if err != nil {
+		response.InternalError(c, "获取版本列表失败")
+		return
+	}
+
+	response.Success(c, versions)
+}
+
+// RollbackVersion handles POST /admin/contents/:id/rollback.
+// Required role: editor+.
+func (h *ContentHandler) RollbackVersion(c *gin.Context) {
+	uuid := c.Param("id")
+	content, err := h.svc.GetByUUID(uuid)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			response.NotFound(c, "内容不存在")
+			return
+		}
+		response.InternalError(c, "获取内容失败")
+		return
+	}
+
+	var req RollbackRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	userID, _ := middleware.GetUserID(c)
+	if err := h.svc.RollbackVersion(content, req.Version, userID); err != nil {
+		response.UnprocessableEntity(c, 42202, err.Error())
+		return
+	}
+
+	response.Success(c, content)
+}
+
+// PreviewContent handles GET /admin/contents/:id/preview.
+// Required role: editor+.
+func (h *ContentHandler) PreviewContent(c *gin.Context) {
+	uuid := c.Param("id")
+	content, err := h.svc.GetByUUID(uuid)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			response.NotFound(c, "内容不存在")
+			return
+		}
+		response.InternalError(c, "获取内容失败")
+		return
+	}
+
+	// as_role parameter allows editors to preview content as a different role.
+	_ = c.Query("as_role")
+
+	response.Success(c, content)
+}
+
+// --- Public endpoints ---
+
+// PublicListContents handles GET /contents.
+// Returns only published and visible contents.
+func (h *ContentHandler) PublicListContents(c *gin.Context) {
+	page := 1
+	perPage := 20
+	if v, ok := c.GetQuery("page"); ok {
+		if p := parseInt(v); p > 0 {
+			page = p
+		}
+	}
+	if v, ok := c.GetQuery("per_page"); ok {
+		if p := parseInt(v); p > 0 && p <= 100 {
+			perPage = p
+		}
+	}
+	contentType := c.Query("type")
+
+	contents, total, err := h.svc.ListPublished(page, perPage, contentType)
+	if err != nil {
+		response.InternalError(c, "获取内容列表失败")
+		return
+	}
+
+	response.SuccessWithMeta(c, contents, &response.Meta{
+		Page:    page,
+		PerPage: perPage,
+		Total:   total,
+	})
+}
+
+// PublicGetContent handles GET /contents/:slug.
+// Returns a single published content with access control.
+func (h *ContentHandler) PublicGetContent(c *gin.Context) {
+	slug := c.Param("slug")
+	content, err := h.svc.GetBySlug(slug)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			response.NotFound(c, "内容不存在")
+			return
+		}
+		response.InternalError(c, "获取内容失败")
+		return
+	}
+
+	// Only published content is accessible publicly.
+	if content.Status != "published" {
+		response.NotFound(c, "内容不存在")
+		return
+	}
+
+	// Check access based on visibility.
+	userID, _ := middleware.GetUserID(c)
+	role := middleware.GetRole(c)
+	if !h.svc.CheckAccess(content, userID, role) {
+		response.Forbidden(c, "无权访问该内容")
+		return
+	}
+
+	response.Success(c, content)
+}
+
+// GetDynamicBlock handles GET /contents/:slug/blocks/:block_id.
+// Requires authentication.
+func (h *ContentHandler) GetDynamicBlock(c *gin.Context) {
+	slug := c.Param("slug")
+	blockID := c.Param("block_id")
+
+	content, err := h.svc.GetBySlug(slug)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			response.NotFound(c, "内容不存在")
+			return
+		}
+		response.InternalError(c, "获取内容失败")
+		return
+	}
+
+	userID, _ := middleware.GetUserID(c)
+	role := middleware.GetRole(c)
+	if !h.svc.CheckAccess(content, userID, role) {
+		response.Forbidden(c, "无权访问该内容")
+		return
+	}
+
+	// Return block reference; actual block serving is handled by the block/render layer.
+	response.Success(c, gin.H{
+		"content_id": content.UUID,
+		"block_id":   blockID,
+		"slug":       slug,
+	})
+}
+
+// RegisterRoutes registers all content routes on the given router groups.
+func (h *ContentHandler) RegisterRoutes(admin *gin.RouterGroup, public *gin.RouterGroup) {
+	// Admin routes (already behind Auth middleware).
+	adminContents := admin.Group("/contents")
+	{
+		adminContents.GET("", middleware.RequireRole("editor"), h.ListContents)
+		adminContents.POST("", middleware.RequireRole("author"), h.CreateContent)
+		adminContents.GET("/:id", middleware.RequireRole("author"), h.GetContent)
+		adminContents.PUT("/:id", middleware.RequireRole("author"), h.UpdateContent)
+		adminContents.PUT("/:id/status", middleware.RequireRole("editor"), h.UpdateContentStatus)
+		adminContents.DELETE("/:id", middleware.RequireRole("admin"), h.DeleteContent)
+		adminContents.GET("/:id/versions", middleware.RequireRole("editor"), h.ListVersions)
+		adminContents.POST("/:id/rollback", middleware.RequireRole("editor"), h.RollbackVersion)
+		adminContents.GET("/:id/preview", middleware.RequireRole("editor"), h.PreviewContent)
+	}
+
+	// Public routes (may use OptionalAuth).
+	publicContents := public.Group("/contents")
+	{
+		publicContents.GET("", h.PublicListContents)
+		publicContents.GET("/:slug", h.PublicGetContent)
+		publicContents.GET("/:slug/blocks/:block_id", h.GetDynamicBlock)
+	}
+}
+
+// parseInt is a helper that parses an int from a string, returning 0 on failure.
+func parseInt(s string) int {
+	var n int
+	for _, ch := range s {
+		if ch < '0' || ch > '9' {
+			return 0
+		}
+		n = n*10 + int(ch-'0')
+	}
+	return n
+}

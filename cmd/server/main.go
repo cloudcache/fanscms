@@ -1,0 +1,186 @@
+package main
+
+import (
+	"fmt"
+	"log"
+	"os"
+
+	"cms/internal/admin"
+	"cms/internal/audit"
+	"cms/internal/auth"
+	"cms/internal/block"
+	"cms/internal/comment"
+	appconfig "cms/internal/config"
+	"cms/internal/content"
+	"cms/internal/creator"
+	"cms/internal/media"
+	"cms/internal/reaction"
+	"cms/internal/render"
+	"cms/internal/siteconfig"
+	tmpl "cms/internal/template"
+	"cms/internal/subscription"
+	"cms/internal/taxonomy"
+	"cms/internal/user"
+	"cms/pkg/middleware"
+	"cms/pkg/storage"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/driver/mysql"
+	"gorm.io/gorm"
+)
+
+func main() {
+	// Load config
+	configPath := os.Getenv("CMS_CONFIG")
+	if configPath == "" {
+		configPath = "config/config.yaml"
+	}
+
+	cfg, err := appconfig.Load(configPath)
+	if err != nil {
+		log.Fatalf("failed to load config: %v", err)
+	}
+
+	// Validate critical config
+	if cfg.JWT.Secret == "" {
+		log.Fatalf("JWT secret is empty! Set JWT_SECRET env var or configure jwt.secret in config.yaml")
+	}
+	if cfg.Database.DSN == "" {
+		log.Fatalf("Database DSN is empty! Set DB_DSN env var or configure database.dsn in config.yaml")
+	}
+
+	// Connect database
+	db, err := gorm.Open(mysql.Open(cfg.Database.DSN), &gorm.Config{})
+	if err != nil {
+		log.Fatalf("failed to connect database: %v", err)
+	}
+	sqlDB, _ := db.DB()
+	sqlDB.SetMaxOpenConns(cfg.Database.MaxOpenConns)
+	sqlDB.SetMaxIdleConns(cfg.Database.MaxIdleConns)
+	sqlDB.SetConnMaxLifetime(cfg.Database.ConnMaxLifetime)
+
+	// Init storage
+	localStorage := storage.NewLocalStorage(cfg.Storage.Local.BasePath, "/api/v1/media")
+
+	// Init repositories
+	mediaRepo := media.NewMediaRepository(db)
+	commentRepo := comment.NewCommentRepository(db)
+	reactionRepo := reaction.NewReactionRepository(db)
+	categoryRepo := taxonomy.NewCategoryRepository(db)
+	tagRepo := taxonomy.NewTagRepository(db)
+	// Init services
+	authService := auth.NewAuthService(db, cfg)
+	userService := user.NewUserService(db)
+	contentService := content.NewContentService(db)
+	markdownService := block.NewMarkdownService(db, cfg.ContentFile.BasePath, localStorage)
+	mediaService := media.NewMediaService(mediaRepo, localStorage, &cfg.Media)
+	taxonomyService := taxonomy.NewTaxonomyService(categoryRepo, tagRepo)
+	commentService := comment.NewCommentService(commentRepo, &cfg.Comment)
+	reactionService := reaction.NewReactionService(reactionRepo, db)
+	webhookSecret := os.Getenv("PAYMENT_WEBHOOK_SECRET")
+	subscriptionService := subscription.NewService(db, webhookSecret)
+	auditService := audit.NewService(db)
+	siteConfigService := siteconfig.NewService(db)
+
+	// Init handlers
+	authHandler := auth.NewAuthHandler(authService)
+	userHandler := user.NewUserHandler(userService)
+	contentHandler := content.NewContentHandler(db)
+	markdownHandler := block.NewMarkdownHandler(markdownService)
+	mediaHandler := media.NewMediaHandler(mediaService)
+	taxonomyHandler := taxonomy.NewTaxonomyHandler(taxonomyService)
+	commentHandler := comment.NewCommentHandler(commentService)
+	reactionHandler := reaction.NewReactionHandler(reactionService)
+	subscriptionHandler := subscription.NewHandler(subscriptionService)
+	ssgConfig := &render.SSGConfig{
+		EngineType:  cfg.Template.Engine,
+		ThemesDir:   cfg.Template.ThemesDir,
+		ActiveTheme: cfg.Template.Theme,
+		OutputDir:   cfg.Template.OutputDir,
+		BaseURL:     cfg.Template.BaseURL,
+		ContentDir:  cfg.ContentFile.BasePath,
+		PerPage:     cfg.Template.PerPage,
+	}
+	renderHandler := render.NewRenderHandler(os.Getenv("INTERNAL_KEY"), db, ssgConfig)
+	themeManager := tmpl.NewThemeManager(cfg.Template.ThemesDir, cfg.Template.Theme)
+	themeHandler := tmpl.NewThemeHandler(themeManager)
+	auditHandler := audit.NewHandler(auditService)
+	siteConfigHandler := siteconfig.NewHandler(siteConfigService)
+	adminDashHandler := admin.NewAdminHandler(db)
+
+	// Creator system
+	creatorService := creator.NewCreatorService(db)
+	creatorHandler := creator.NewCreatorHandler(creatorService, contentService, markdownService, db)
+
+	// Setup Gin
+	if cfg.Server.Mode == "release" {
+		gin.SetMode(gin.ReleaseMode)
+	}
+	r := gin.New()
+	r.Use(gin.Recovery())
+	r.Use(middleware.RequestID())
+	r.Use(middleware.Logger())
+	r.Use(middleware.CORS())
+
+	// Return JSON for unmatched routes instead of plain text
+	r.NoRoute(func(c *gin.Context) {
+		c.JSON(404, gin.H{"code": 40401, "message": "接口不存在"})
+	})
+
+	// API v1
+	v1 := r.Group("/api/v1")
+
+	// Public group (no auth required)
+	publicGroup := v1.Group("")
+	publicGroup.Use(middleware.OptionalAuth(cfg.JWT.Secret))
+
+	// Authenticated group
+	authedGroup := v1.Group("")
+	authedGroup.Use(middleware.Auth(cfg.JWT.Secret))
+
+	// Admin group
+	adminGroup := v1.Group("/admin")
+	adminGroup.Use(middleware.Auth(cfg.JWT.Secret))
+
+	// Creator group (creator, editor, admin, super_admin)
+	creatorGroup := v1.Group("/creator")
+	creatorGroup.Use(middleware.Auth(cfg.JWT.Secret))
+	creatorGroup.Use(middleware.RequireCreator())
+
+	// Register routes via each handler's RegisterRoutes
+	authHandler.RegisterRoutes(v1, cfg.JWT.Secret)
+	userHandler.RegisterRoutes(authedGroup, publicGroup)
+	contentHandler.RegisterRoutes(adminGroup, publicGroup)
+	markdownHandler.RegisterRoutes(adminGroup, publicGroup)
+	mediaHandler.RegisterRoutes(authedGroup, publicGroup)
+	taxonomyHandler.RegisterPublicRoutes(publicGroup)
+	taxonomyHandler.RegisterAdminRoutes(adminGroup)
+	commentHandler.RegisterPublicRoutes(publicGroup)
+	commentHandler.RegisterAdminRoutes(adminGroup)
+	reactionHandler.RegisterRoutes(authedGroup)
+	subscriptionHandler.RegisterRoutes(publicGroup, authedGroup, adminGroup)
+	subscriptionHandler.RegisterWebhookRoutes(v1)
+	adminDashHandler.RegisterRoutes(adminGroup)
+	auditHandler.RegisterRoutes(adminGroup)
+	siteConfigHandler.RegisterRoutes(adminGroup)
+	themeHandler.RegisterRoutes(adminGroup)
+	creatorHandler.RegisterRoutes(authedGroup, creatorGroup, adminGroup)
+
+	// Internal routes (no auth, uses internal key)
+	internal := v1.Group("/internal")
+	{
+		internal.POST("/build", renderHandler.TriggerBuild)
+		internal.POST("/cache-purge", renderHandler.CachePurge)
+	}
+
+	// Health check
+	r.GET("/health", func(c *gin.Context) {
+		c.JSON(200, gin.H{"status": "ok"})
+	})
+
+	addr := fmt.Sprintf(":%d", cfg.Server.Port)
+	log.Printf("CMS server starting on %s", addr)
+	if err := r.Run(addr); err != nil {
+		log.Fatalf("server failed: %v", err)
+	}
+}

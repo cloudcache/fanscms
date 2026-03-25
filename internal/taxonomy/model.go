@@ -1,0 +1,47 @@
+package taxonomy
+
+import "time"
+
+// Category represents a content category with optional parent for tree structure.
+type Category struct {
+	ID          uint       `gorm:"primaryKey;autoIncrement" json:"id"`
+	Name        string     `gorm:"type:varchar(128)" json:"name"`
+	Slug        string     `gorm:"type:varchar(128);uniqueIndex" json:"slug"`
+	ParentID    *uint      `json:"parent_id,omitempty"`
+	Description *string    `gorm:"type:text" json:"description,omitempty"`
+	SortOrder   int        `gorm:"default:0" json:"sort_order"`
+	CreatedAt   time.Time  `json:"created_at"`
+	Children    []Category `gorm:"foreignKey:ParentID" json:"children,omitempty"`
+}
+
+// Tag represents a content tag.
+type Tag struct {
+	ID        uint      `gorm:"primaryKey;autoIncrement" json:"id"`
+	Name      string    `gorm:"type:varchar(128);uniqueIndex" json:"name"`
+	Slug      string    `gorm:"type:varchar(128);uniqueIndex" json:"slug"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// CreateCategoryRequest is the request body for creating a category.
+type CreateCategoryRequest struct {
+	Name        string `json:"name" binding:"required,max=128"`
+	Slug        string `json:"slug"`
+	ParentID    *uint  `json:"parent_id"`
+	Description string `json:"description"`
+	SortOrder   int    `json:"sort_order"`
+}
+
+// UpdateCategoryRequest is the request body for updating a category.
+type UpdateCategoryRequest struct {
+	Name        string `json:"name" binding:"required,max=128"`
+	Slug        string `json:"slug"`
+	ParentID    *uint  `json:"parent_id"`
+	Description string `json:"description"`
+	SortOrder   int    `json:"sort_order"`
+}
+
+// CreateTagRequest is the request body for creating a tag.
+type CreateTagRequest struct {
+	Name string `json:"name" binding:"required,max=128"`
+	Slug string `json:"slug"`
+}

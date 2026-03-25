@@ -1,0 +1,491 @@
+package subscription
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+)
+
+// Request and response types.
+
+// CreateProductRequest holds fields for creating a new subscription product.
+type CreateProductRequest struct {
+	Name         string          `json:"name" binding:"required"`
+	Description  string          `json:"description"`
+	Type         string          `json:"type" binding:"required,oneof=one_time recurring"`
+	Price        float64         `json:"price" binding:"required,gt=0"`
+	Currency     string          `json:"currency" binding:"required"`
+	DurationDays *uint           `json:"duration_days"`
+	BillingCycle *string         `json:"billing_cycle"`
+	AutoRenew    bool            `json:"auto_renew"`
+	AccessGrant  json.RawMessage `json:"access_grant"`
+	Tier         string          `json:"tier"` // optional tier level
+}
+
+// UpdateProductRequest holds fields for updating an existing product.
+type UpdateProductRequest struct {
+	Name         *string         `json:"name"`
+	Description  *string         `json:"description"`
+	Type         *string         `json:"type" binding:"omitempty,oneof=one_time recurring"`
+	Price        *float64        `json:"price" binding:"omitempty,gt=0"`
+	Currency     *string         `json:"currency"`
+	DurationDays *uint           `json:"duration_days"`
+	BillingCycle *string         `json:"billing_cycle"`
+	AutoRenew    *bool           `json:"auto_renew"`
+	AccessGrant  json.RawMessage `json:"access_grant"`
+}
+
+// UpdateProductStatusRequest holds the status field for changing product status.
+type UpdateProductStatusRequest struct {
+	Status string `json:"status" binding:"required,oneof=active inactive archived"`
+}
+
+// CreateOrderRequest holds fields for creating a new order.
+type CreateOrderRequest struct {
+	ProductID      uint   `json:"product_id" binding:"required"`
+	PaymentChannel string `json:"payment_channel" binding:"required"`
+	ReturnURL      string `json:"return_url"`
+}
+
+// OrderListParams holds query parameters for listing orders.
+type OrderListParams struct {
+	Page      int    `form:"page,default=1"`
+	PerPage   int    `form:"per_page,default=20"`
+	UserID    uint64 `form:"user_id"`
+	Status    string `form:"status"`
+	ProductID uint   `form:"product_id"`
+}
+
+// PaymentWebhookPayload represents an incoming payment notification.
+type PaymentWebhookPayload struct {
+	OrderNo   string `json:"order_no"`
+	TradeNo   string `json:"trade_no"`
+	Status    string `json:"status"` // paid | failed
+	PaidAt    string `json:"paid_at"`
+	Signature string `json:"signature"`
+	Timestamp string `json:"timestamp"`
+}
+
+// Service error sentinels.
+var (
+	ErrProductNotFound     = errors.New("product not found")
+	ErrOrderNotFound       = errors.New("order not found")
+	ErrDuplicatePending    = errors.New("duplicate pending order exists")
+	ErrInvalidTransition   = errors.New("invalid order status transition")
+	ErrInvalidSignature    = errors.New("invalid payment signature")
+	ErrOrderAlreadyHandled = errors.New("order already processed")
+)
+
+// Service contains business logic for subscriptions, orders, and products.
+type Service struct {
+	db            *gorm.DB
+	repo          *Repository
+	webhookSecret string
+}
+
+// NewService creates a new subscription Service.
+func NewService(db *gorm.DB, webhookSecret string) *Service {
+	return &Service{
+		db:            db,
+		repo:          NewRepository(db),
+		webhookSecret: webhookSecret,
+	}
+}
+
+// ---- Product operations ----
+
+// ListActiveProducts returns all active subscription products.
+func (s *Service) ListActiveProducts(_ context.Context) ([]SubscriptionProduct, error) {
+	return s.repo.ListActiveProducts()
+}
+
+// ListAllProducts returns all products for admin management.
+func (s *Service) ListAllProducts(_ context.Context) ([]SubscriptionProduct, error) {
+	return s.repo.ListAllProducts()
+}
+
+// CreateProduct creates a new subscription product.
+func (s *Service) CreateProduct(_ context.Context, req *CreateProductRequest) (*SubscriptionProduct, error) {
+	product := &SubscriptionProduct{
+		Name:         req.Name,
+		Type:         req.Type,
+		Price:        req.Price,
+		Currency:     req.Currency,
+		DurationDays: req.DurationDays,
+		BillingCycle: req.BillingCycle,
+		AutoRenew:    req.AutoRenew,
+		Status:       "active",
+	}
+
+	if req.Description != "" {
+		product.Description = &req.Description
+	}
+
+	if len(req.AccessGrant) > 0 {
+		raw := string(req.AccessGrant)
+		product.AccessGrant = &raw
+	}
+
+	if req.Tier != "" {
+		product.Tier = req.Tier
+	}
+
+	if err := s.repo.CreateProduct(product); err != nil {
+		return nil, fmt.Errorf("failed to create product: %w", err)
+	}
+	return product, nil
+}
+
+// UpdateProduct updates an existing subscription product.
+func (s *Service) UpdateProduct(_ context.Context, id uint, req *UpdateProductRequest) (*SubscriptionProduct, error) {
+	product, err := s.repo.FindProductByID(id)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrProductNotFound
+		}
+		return nil, err
+	}
+
+	if req.Name != nil {
+		product.Name = *req.Name
+	}
+	if req.Description != nil {
+		product.Description = req.Description
+	}
+	if req.Type != nil {
+		product.Type = *req.Type
+	}
+	if req.Price != nil {
+		product.Price = *req.Price
+	}
+	if req.Currency != nil {
+		product.Currency = *req.Currency
+	}
+	if req.DurationDays != nil {
+		product.DurationDays = req.DurationDays
+	}
+	if req.BillingCycle != nil {
+		product.BillingCycle = req.BillingCycle
+	}
+	if req.AutoRenew != nil {
+		product.AutoRenew = *req.AutoRenew
+	}
+	if len(req.AccessGrant) > 0 {
+		raw := string(req.AccessGrant)
+		product.AccessGrant = &raw
+	}
+
+	if err := s.repo.UpdateProduct(product); err != nil {
+		return nil, fmt.Errorf("failed to update product: %w", err)
+	}
+	return product, nil
+}
+
+// UpdateProductStatus changes the status of a subscription product.
+func (s *Service) UpdateProductStatus(_ context.Context, id uint, status string) error {
+	_, err := s.repo.FindProductByID(id)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrProductNotFound
+		}
+		return err
+	}
+	return s.repo.UpdateProductStatus(id, status)
+}
+
+// ---- Order operations ----
+
+// CreateOrder creates a new purchase order for a user.
+func (s *Service) CreateOrder(_ context.Context, userID uint64, req *CreateOrderRequest) (*Order, error) {
+	// Check product exists and is active
+	product, err := s.repo.FindProductByID(req.ProductID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrProductNotFound
+		}
+		return nil, err
+	}
+	if product.Status != "active" {
+		return nil, ErrProductNotFound
+	}
+
+	// Check for duplicate pending order
+	existing, err := s.repo.FindPendingOrderByUserAndProduct(userID, req.ProductID)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	if existing != nil {
+		return nil, ErrDuplicatePending
+	}
+
+	// Generate unique order number
+	orderNo := generateOrderNo()
+	channel := req.PaymentChannel
+
+	order := &Order{
+		OrderNo:        orderNo,
+		UserID:         userID,
+		ProductID:      req.ProductID,
+		Amount:         product.Price,
+		Currency:       product.Currency,
+		Status:         "pending",
+		PaymentChannel: &channel,
+	}
+
+	if err := s.repo.CreateOrder(order); err != nil {
+		return nil, fmt.Errorf("failed to create order: %w", err)
+	}
+	return order, nil
+}
+
+// GetOrderByOrderNo retrieves an order by order number, enforcing ownership for non-admin users.
+func (s *Service) GetOrderByOrderNo(_ context.Context, orderNo string, userID uint64, isAdmin bool) (*Order, error) {
+	order, err := s.repo.FindOrderByOrderNo(orderNo)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrOrderNotFound
+		}
+		return nil, err
+	}
+
+	if !isAdmin && order.UserID != userID {
+		return nil, ErrOrderNotFound
+	}
+
+	return order, nil
+}
+
+// ListOrders retrieves a paginated list of orders (admin only).
+func (s *Service) ListOrders(_ context.Context, params OrderListParams) ([]Order, int64, error) {
+	if params.Page < 1 {
+		params.Page = 1
+	}
+	if params.PerPage < 1 || params.PerPage > 100 {
+		params.PerPage = 20
+	}
+	return s.repo.ListOrders(params)
+}
+
+// ---- Payment processing ----
+
+// ProcessPayment handles an incoming payment webhook notification.
+// It verifies the signature, updates the order, and creates a subscription if paid.
+func (s *Service) ProcessPayment(_ context.Context, payload *PaymentWebhookPayload) error {
+	// Verify signature
+	if !s.verifySignature(payload) {
+		return ErrInvalidSignature
+	}
+
+	order, err := s.repo.FindOrderByOrderNo(payload.OrderNo)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrOrderNotFound
+		}
+		return err
+	}
+
+	// Idempotency: if already processed, return success
+	if order.Status != "pending" {
+		return ErrOrderAlreadyHandled
+	}
+
+	// Validate status transition
+	if !isValidOrderTransition(order.Status, payload.Status) {
+		return ErrInvalidTransition
+	}
+
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		txRepo := &Repository{db: tx}
+
+		// Update order status
+		order.Status = payload.Status
+		order.PaymentTradeNo = &payload.TradeNo
+
+		if payload.Status == "paid" {
+			paidAt, parseErr := time.Parse(time.RFC3339, payload.PaidAt)
+			if parseErr != nil {
+				now := time.Now()
+				order.PaidAt = &now
+			} else {
+				order.PaidAt = &paidAt
+			}
+		}
+
+		if err := txRepo.UpdateOrder(order); err != nil {
+			return fmt.Errorf("failed to update order: %w", err)
+		}
+
+		// If paid, create subscription and grant access
+		if payload.Status == "paid" {
+			if err := s.activateSubscription(txRepo, order); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	})
+}
+
+// activateSubscription creates a subscription record for a paid order.
+func (s *Service) activateSubscription(repo *Repository, order *Order) error {
+	product, err := repo.FindProductByID(order.ProductID)
+	if err != nil {
+		return fmt.Errorf("failed to find product for subscription: %w", err)
+	}
+
+	now := time.Now()
+	sub := &Subscription{
+		UserID:    order.UserID,
+		ProductID: order.ProductID,
+		OrderID:   order.ID,
+		Status:    "active",
+		StartedAt: &now,
+		Tier:      product.Tier,
+	}
+
+	// Calculate expiration
+	if product.DurationDays != nil && *product.DurationDays > 0 {
+		expiresAt := now.AddDate(0, 0, int(*product.DurationDays))
+		sub.ExpiresAt = &expiresAt
+	}
+
+	return repo.CreateSubscription(sub)
+}
+
+// ---- User subscriptions ----
+
+// GetUserSubscriptions retrieves all subscriptions for the authenticated user.
+func (s *Service) GetUserSubscriptions(_ context.Context, userID uint64) ([]Subscription, error) {
+	return s.repo.FindSubscriptionsByUserID(userID)
+}
+
+// ---- Helpers ----
+
+// generateOrderNo produces a unique order number based on a UUID.
+func generateOrderNo() string {
+	id := uuid.NewString()
+	return "ORD-" + strings.ReplaceAll(id, "-", "")[:24]
+}
+
+// verifySignature checks the HMAC-SHA256 signature of a webhook payload.
+func (s *Service) verifySignature(payload *PaymentWebhookPayload) bool {
+	if s.webhookSecret == "" {
+		return false
+	}
+
+	message := fmt.Sprintf("%s|%s|%s|%s", payload.OrderNo, payload.TradeNo, payload.Status, payload.Timestamp)
+	mac := hmac.New(sha256.New, []byte(s.webhookSecret))
+	mac.Write([]byte(message))
+	expected := hex.EncodeToString(mac.Sum(nil))
+
+	return hmac.Equal([]byte(expected), []byte(payload.Signature))
+}
+
+// ---- Tier-based access ----
+
+// UserAccessInfo summarises a user's subscription state for access-gating.
+type UserAccessInfo struct {
+	IsLoggedIn    bool   `json:"is_logged_in"`
+	HasRecurring  bool   `json:"has_recurring"`
+	HasOneTime    bool   `json:"has_one_time"`
+	Tier          string `json:"tier"`
+	RemainingDays int    `json:"remaining_days"`
+}
+
+// tierWeight maps tier labels to numeric weights for comparison.
+var tierWeight = map[string]int{
+	"":         0, // free / no tier
+	"basic":    1,
+	"silver":   2,
+	"gold":     3,
+	"platinum": 4,
+}
+
+// HasMinTier returns true if userTier is at least as high as requiredTier.
+func HasMinTier(userTier, requiredTier string) bool {
+	return tierWeight[userTier] >= tierWeight[requiredTier]
+}
+
+// GetUserAccessInfo builds a UserAccessInfo for the given user by inspecting
+// their active subscriptions (active / trialing / grace_period).
+func (s *Service) GetUserAccessInfo(_ context.Context, userID uint64) (*UserAccessInfo, error) {
+	subs, err := s.repo.FindActiveByUserID(userID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query active subscriptions: %w", err)
+	}
+
+	info := &UserAccessInfo{
+		IsLoggedIn:    true,
+		RemainingDays: -1, // -1 means no expiring subscription found
+	}
+
+	highestWeight := 0
+	var earliestExpiry *time.Time
+
+	for i := range subs {
+		sub := &subs[i]
+
+		// Determine subscription type from the preloaded product.
+		if sub.Product != nil {
+			switch sub.Product.Type {
+			case "recurring":
+				info.HasRecurring = true
+			case "one_time":
+				info.HasOneTime = true
+			}
+		}
+
+		// Track highest tier.
+		w := tierWeight[sub.Tier]
+		if w > highestWeight {
+			highestWeight = w
+			info.Tier = sub.Tier
+		}
+
+		// Track earliest expiry among active subscriptions.
+		if sub.ExpiresAt != nil {
+			if earliestExpiry == nil || sub.ExpiresAt.Before(*earliestExpiry) {
+				earliestExpiry = sub.ExpiresAt
+			}
+		}
+	}
+
+	if earliestExpiry != nil {
+		remaining := int(time.Until(*earliestExpiry).Hours() / 24)
+		if remaining < 0 {
+			remaining = 0
+		}
+		info.RemainingDays = remaining
+	}
+
+	return info, nil
+}
+
+// isValidOrderTransition checks if an order status transition is allowed.
+// Allowed: pending->paid, pending->failed, pending->cancelled, paid->refunded
+func isValidOrderTransition(from, to string) bool {
+	allowed := map[string][]string{
+		"pending": {"paid", "failed", "cancelled"},
+		"paid":    {"refunded"},
+	}
+
+	targets, ok := allowed[from]
+	if !ok {
+		return false
+	}
+	for _, t := range targets {
+		if t == to {
+			return true
+		}
+	}
+	return false
+}

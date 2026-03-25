@@ -1,0 +1,144 @@
+package taxonomy
+
+import (
+	"gorm.io/gorm"
+)
+
+// CategoryRepository handles data access for categories.
+type CategoryRepository struct {
+	db *gorm.DB
+}
+
+// NewCategoryRepository creates a new CategoryRepository.
+func NewCategoryRepository(db *gorm.DB) *CategoryRepository {
+	return &CategoryRepository{db: db}
+}
+
+// FindAll returns all categories ordered by sort_order.
+func (r *CategoryRepository) FindAll() ([]Category, error) {
+	var categories []Category
+	if err := r.db.Order("sort_order ASC, id ASC").Find(&categories).Error; err != nil {
+		return nil, err
+	}
+	return categories, nil
+}
+
+// FindByID retrieves a category by ID.
+func (r *CategoryRepository) FindByID(id uint) (*Category, error) {
+	var cat Category
+	if err := r.db.First(&cat, id).Error; err != nil {
+		return nil, err
+	}
+	return &cat, nil
+}
+
+// FindBySlug retrieves a category by slug.
+func (r *CategoryRepository) FindBySlug(slug string) (*Category, error) {
+	var cat Category
+	if err := r.db.Where("slug = ?", slug).First(&cat).Error; err != nil {
+		return nil, err
+	}
+	return &cat, nil
+}
+
+// Create inserts a new category.
+func (r *CategoryRepository) Create(cat *Category) error {
+	return r.db.Create(cat).Error
+}
+
+// Update saves changes to a category.
+func (r *CategoryRepository) Update(cat *Category) error {
+	return r.db.Save(cat).Error
+}
+
+// Delete removes a category by ID.
+func (r *CategoryRepository) Delete(id uint) error {
+	return r.db.Delete(&Category{}, id).Error
+}
+
+// HasChildren checks if a category has child categories.
+func (r *CategoryRepository) HasChildren(id uint) (bool, error) {
+	var count int64
+	if err := r.db.Model(&Category{}).Where("parent_id = ?", id).Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+// HasContent checks if a category has associated content.
+func (r *CategoryRepository) HasContent(id uint) (bool, error) {
+	var count int64
+	if err := r.db.Table("content_categories").Where("category_id = ?", id).Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+// SlugExists checks if a slug is already taken, optionally excluding a given ID.
+func (r *CategoryRepository) SlugExists(slug string, excludeID uint) (bool, error) {
+	var count int64
+	query := r.db.Model(&Category{}).Where("slug = ?", slug)
+	if excludeID > 0 {
+		query = query.Where("id != ?", excludeID)
+	}
+	if err := query.Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+// TagRepository handles data access for tags.
+type TagRepository struct {
+	db *gorm.DB
+}
+
+// NewTagRepository creates a new TagRepository.
+func NewTagRepository(db *gorm.DB) *TagRepository {
+	return &TagRepository{db: db}
+}
+
+// FindAll returns all tags ordered by name.
+func (r *TagRepository) FindAll() ([]Tag, error) {
+	var tags []Tag
+	if err := r.db.Order("name ASC").Find(&tags).Error; err != nil {
+		return nil, err
+	}
+	return tags, nil
+}
+
+// FindByID retrieves a tag by ID.
+func (r *TagRepository) FindByID(id uint) (*Tag, error) {
+	var tag Tag
+	if err := r.db.First(&tag, id).Error; err != nil {
+		return nil, err
+	}
+	return &tag, nil
+}
+
+// Create inserts a new tag.
+func (r *TagRepository) Create(tag *Tag) error {
+	return r.db.Create(tag).Error
+}
+
+// Delete removes a tag by ID.
+func (r *TagRepository) Delete(id uint) error {
+	return r.db.Delete(&Tag{}, id).Error
+}
+
+// SlugExists checks if a tag slug already exists.
+func (r *TagRepository) SlugExists(slug string) (bool, error) {
+	var count int64
+	if err := r.db.Model(&Tag{}).Where("slug = ?", slug).Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+// HasContent checks if a tag has associated content.
+func (r *TagRepository) HasContent(id uint) (bool, error) {
+	var count int64
+	if err := r.db.Table("content_tags").Where("tag_id = ?", id).Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}

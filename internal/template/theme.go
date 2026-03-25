@@ -1,0 +1,116 @@
+package template
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"gopkg.in/yaml.v3"
+)
+
+// ThemeConfig represents theme.yaml
+type ThemeConfig struct {
+	Name        string                 `yaml:"name"        json:"name"`
+	Version     string                 `yaml:"version"     json:"version"`
+	Description string                 `yaml:"description" json:"description"`
+	Author      string                 `yaml:"author"      json:"author"`
+	License     string                 `yaml:"license"     json:"license"`
+	MinVersion  string                 `yaml:"min_version" json:"min_version"`
+	Params      map[string]interface{} `yaml:"params"      json:"params"`
+}
+
+// ThemeManager handles theme discovery and selection
+type ThemeManager struct {
+	themesDir string
+	active    string
+	config    *ThemeConfig
+}
+
+// NewThemeManager creates a new ThemeManager.
+func NewThemeManager(themesDir, activeTheme string) *ThemeManager {
+	return &ThemeManager{
+		themesDir: themesDir,
+		active:    activeTheme,
+	}
+}
+
+// ListThemes scans themesDir for directories containing a theme.yaml and
+// returns the parsed ThemeConfig for each one.
+func (m *ThemeManager) ListThemes() ([]ThemeConfig, error) {
+	entries, err := os.ReadDir(m.themesDir)
+	if err != nil {
+		return nil, fmt.Errorf("read themes dir: %w", err)
+	}
+
+	var themes []ThemeConfig
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		cfgPath := filepath.Join(m.themesDir, entry.Name(), "theme.yaml")
+		data, err := os.ReadFile(cfgPath)
+		if err != nil {
+			// skip directories without theme.yaml
+			continue
+		}
+		var tc ThemeConfig
+		if err := yaml.Unmarshal(data, &tc); err != nil {
+			continue
+		}
+		// Ensure name matches directory name if not set
+		if tc.Name == "" {
+			tc.Name = entry.Name()
+		}
+		themes = append(themes, tc)
+	}
+	return themes, nil
+}
+
+// GetActiveTheme loads and returns the config for the currently active theme.
+func (m *ThemeManager) GetActiveTheme() (*ThemeConfig, error) {
+	if m.config != nil {
+		return m.config, nil
+	}
+
+	cfgPath := filepath.Join(m.themesDir, m.active, "theme.yaml")
+	data, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return nil, fmt.Errorf("theme %q not found: %w", m.active, err)
+	}
+
+	var tc ThemeConfig
+	if err := yaml.Unmarshal(data, &tc); err != nil {
+		return nil, fmt.Errorf("parse theme.yaml for %q: %w", m.active, err)
+	}
+	if tc.Name == "" {
+		tc.Name = m.active
+	}
+	m.config = &tc
+	return m.config, nil
+}
+
+// SetActiveTheme validates that the given theme exists and sets it as active.
+func (m *ThemeManager) SetActiveTheme(name string) error {
+	cfgPath := filepath.Join(m.themesDir, name, "theme.yaml")
+	if _, err := os.Stat(cfgPath); err != nil {
+		return fmt.Errorf("theme %q does not exist (missing theme.yaml): %w", name, err)
+	}
+	m.active = name
+	m.config = nil // force reload on next GetActiveTheme
+	return nil
+}
+
+// GetThemePath returns the full filesystem path to the active theme directory.
+func (m *ThemeManager) GetThemePath() string {
+	return filepath.Join(m.themesDir, m.active)
+}
+
+// GetLayoutsPath returns the path to the active theme's layouts directory.
+func (m *ThemeManager) GetLayoutsPath() string {
+	return filepath.Join(m.themesDir, m.active, "layouts")
+}
+
+// GetStaticPath returns the path to the active theme's static assets directory.
+func (m *ThemeManager) GetStaticPath() string {
+	return filepath.Join(m.themesDir, m.active, "static")
+}

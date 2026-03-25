@@ -1,0 +1,848 @@
+package creator
+
+import (
+	"fmt"
+	"net/http"
+	"strconv"
+	"time"
+
+	"cms/internal/block"
+	"cms/internal/content"
+	"cms/pkg/middleware"
+	"cms/pkg/response"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+)
+
+// CreatorHandler holds HTTP handlers for creator-related endpoints.
+type CreatorHandler struct {
+	service    *CreatorService
+	contentSvc *content.ContentService
+	mdSvc      *block.MarkdownService
+	db         *gorm.DB
+}
+
+// NewCreatorHandler creates a new CreatorHandler.
+func NewCreatorHandler(service *CreatorService, contentSvc *content.ContentService, mdSvc *block.MarkdownService, db *gorm.DB) *CreatorHandler {
+	return &CreatorHandler{
+		service:    service,
+		contentSvc: contentSvc,
+		mdSvc:      mdSvc,
+		db:         db,
+	}
+}
+
+// RegisterRoutes registers all creator routes on the given router groups.
+func (h *CreatorHandler) RegisterRoutes(
+	authed *gin.RouterGroup, // authenticated users (member+)
+	creatorGroup *gin.RouterGroup, // creator+ role
+	admin *gin.RouterGroup, // admin role
+) {
+	// --- authed group (any logged-in user) ---
+	authed.POST("/creator/apply", h.Apply)
+	authed.GET("/creator/apply/status", h.GetApplicationStatus)
+	authed.POST("/creator/invite/redeem", h.RedeemInvitation)
+	authed.POST("/users/:id/follow", h.Follow)
+	authed.DELETE("/users/:id/follow", h.Unfollow)
+	authed.GET("/users/:id/follow/status", h.GetFollowStatus)
+	authed.GET("/users/:id/followers", h.GetFollowers)
+	authed.GET("/users/:id/following", h.GetFollowing)
+
+	// --- creator group (creator, editor, admin, super_admin) ---
+	creatorGroup.GET("/contents", h.ListMyContents)
+	creatorGroup.POST("/contents", h.CreateContent)
+	creatorGroup.GET("/contents/:id", h.GetMyContent)
+	creatorGroup.PUT("/contents/:id", h.UpdateMyContent)
+	creatorGroup.PUT("/contents/:id/status", h.UpdateMyContentStatus)
+	creatorGroup.DELETE("/contents/:id", h.DeleteMyContent)
+	creatorGroup.GET("/contents/:id/versions", h.ListMyContentVersions)
+	creatorGroup.POST("/contents/:id/rollback", h.RollbackMyContent)
+	creatorGroup.GET("/contents/:id/markdown", h.GetMyMarkdown)
+	creatorGroup.PUT("/contents/:id/markdown", h.SaveMyMarkdown)
+	creatorGroup.POST("/contents/:id/markdown/upload-image", h.UploadImage)
+	creatorGroup.GET("/stats", h.GetMyStats)
+	creatorGroup.GET("/dashboard", h.GetCreatorDashboard)
+
+	// --- admin group ---
+	admin.GET("/creator-applications", h.ListApplications)
+	admin.PUT("/creator-applications/:id", h.ReviewApplication)
+	admin.POST("/creator-invitations", h.CreateInvitation)
+	admin.GET("/creator-invitations", h.ListInvitations)
+}
+
+// ---------------------------------------------------------------------------
+// Application endpoints
+// ---------------------------------------------------------------------------
+
+// Apply handles POST /creator/apply.
+func (h *CreatorHandler) Apply(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+
+	var req struct {
+		ApplicationText string   `json:"application_text" binding:"required"`
+		PortfolioURLs   []string `json:"portfolio_urls"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	if err := h.service.Apply(c.Request.Context(), userID, req.ApplicationText, req.PortfolioURLs); err != nil {
+		response.UnprocessableEntity(c, 42210, err.Error())
+		return
+	}
+
+	c.JSON(http.StatusCreated, gin.H{"code": 0, "message": "申请已提交"})
+}
+
+// GetApplicationStatus handles GET /creator/apply/status.
+func (h *CreatorHandler) GetApplicationStatus(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+
+	app, err := h.service.GetApplicationStatus(c.Request.Context(), userID)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			response.NotFound(c, "暂无申请记录")
+			return
+		}
+		response.InternalError(c, "查询失败")
+		return
+	}
+	response.Success(c, app)
+}
+
+// RedeemInvitation handles POST /creator/invite/redeem.
+func (h *CreatorHandler) RedeemInvitation(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+
+	var req struct {
+		Code string `json:"code" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效")
+		return
+	}
+
+	if err := h.service.RedeemInvitation(c.Request.Context(), userID, req.Code); err != nil {
+		response.UnprocessableEntity(c, 42211, err.Error())
+		return
+	}
+
+	response.Success(c, gin.H{"message": "邀请码兑换成功，您已成为创作者"})
+}
+
+// ---------------------------------------------------------------------------
+// Follow endpoints
+// ---------------------------------------------------------------------------
+
+// Follow handles POST /users/:id/follow.
+func (h *CreatorHandler) Follow(c *gin.Context) {
+	followerID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+
+	followingID, err := h.resolveUserID(c.Param("id"))
+	if err != nil {
+		response.BadRequest(c, "无效的用户ID")
+		return
+	}
+
+	if err := h.service.Follow(c.Request.Context(), followerID, followingID); err != nil {
+		response.UnprocessableEntity(c, 42212, err.Error())
+		return
+	}
+
+	// Check promotion in background after follow.
+	go func() {
+		_ = h.service.CheckPromotion(c.Request.Context(), followingID)
+	}()
+
+	response.Success(c, gin.H{"message": "关注成功"})
+}
+
+// Unfollow handles DELETE /users/:id/follow.
+func (h *CreatorHandler) Unfollow(c *gin.Context) {
+	followerID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+
+	followingID, err := h.resolveUserID(c.Param("id"))
+	if err != nil {
+		response.BadRequest(c, "无效的用户ID")
+		return
+	}
+
+	if err := h.service.Unfollow(c.Request.Context(), followerID, followingID); err != nil {
+		response.UnprocessableEntity(c, 42213, err.Error())
+		return
+	}
+
+	response.Success(c, gin.H{"message": "已取消关注"})
+}
+
+// GetFollowStatus handles GET /users/:id/follow/status.
+func (h *CreatorHandler) GetFollowStatus(c *gin.Context) {
+	currentUserID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "请先登录")
+		return
+	}
+
+	targetUserID, err := h.resolveUserID(c.Param("id"))
+	if err != nil {
+		response.BadRequest(c, "无效的用户ID")
+		return
+	}
+
+	following, err := h.service.IsFollowing(c.Request.Context(), currentUserID, targetUserID)
+	if err != nil {
+		response.InternalError(c, "查询关注状态失败")
+		return
+	}
+
+	response.Success(c, gin.H{"following": following})
+}
+
+// GetFollowers handles GET /users/:id/followers.
+func (h *CreatorHandler) GetFollowers(c *gin.Context) {
+	userID, err := h.resolveUserID(c.Param("id"))
+	if err != nil {
+		response.BadRequest(c, "无效的用户ID")
+		return
+	}
+
+	page, perPage := parsePagination(c)
+	users, total, err := h.service.GetFollowers(c.Request.Context(), userID, page, perPage)
+	if err != nil {
+		response.InternalError(c, "获取粉丝列表失败")
+		return
+	}
+
+	response.SuccessWithMeta(c, users, &response.Meta{
+		Page:    page,
+		PerPage: perPage,
+		Total:   total,
+	})
+}
+
+// GetFollowing handles GET /users/:id/following.
+func (h *CreatorHandler) GetFollowing(c *gin.Context) {
+	userID, err := h.resolveUserID(c.Param("id"))
+	if err != nil {
+		response.BadRequest(c, "无效的用户ID")
+		return
+	}
+
+	page, perPage := parsePagination(c)
+	users, total, err := h.service.GetFollowing(c.Request.Context(), userID, page, perPage)
+	if err != nil {
+		response.InternalError(c, "获取关注列表失败")
+		return
+	}
+
+	response.SuccessWithMeta(c, users, &response.Meta{
+		Page:    page,
+		PerPage: perPage,
+		Total:   total,
+	})
+}
+
+// ---------------------------------------------------------------------------
+// Creator content endpoints
+// ---------------------------------------------------------------------------
+
+// ListMyContents handles GET /creator/contents.
+func (h *CreatorHandler) ListMyContents(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+
+	var params content.ContentListParams
+	if err := c.ShouldBindQuery(&params); err != nil {
+		response.BadRequest(c, "无效的查询参数")
+		return
+	}
+	params.AuthorID = userID
+
+	contents, total, err := h.contentSvc.List(params)
+	if err != nil {
+		response.InternalError(c, "获取内容列表失败")
+		return
+	}
+
+	response.SuccessWithMeta(c, contents, &response.Meta{
+		Page:    params.Page,
+		PerPage: params.PerPage,
+		Total:   total,
+	})
+}
+
+// CreateContent handles POST /creator/contents.
+func (h *CreatorHandler) CreateContent(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+
+	var req content.CreateContentRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	ct, err := h.contentSvc.Create(req, userID)
+	if err != nil {
+		response.InternalError(c, "创建内容失败: "+err.Error())
+		return
+	}
+
+	c.JSON(http.StatusCreated, gin.H{
+		"code":    0,
+		"message": "success",
+		"data":    ct,
+	})
+}
+
+// GetMyContent handles GET /creator/contents/:id.
+func (h *CreatorHandler) GetMyContent(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+
+	uuid := c.Param("id")
+	ct, err := h.contentSvc.GetByUUID(uuid)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			response.NotFound(c, "内容不存在")
+			return
+		}
+		response.InternalError(c, "获取内容失败")
+		return
+	}
+
+	if !h.canAccessContent(c, ct, userID) {
+		return
+	}
+
+	response.Success(c, ct)
+}
+
+// UpdateMyContent handles PUT /creator/contents/:id.
+func (h *CreatorHandler) UpdateMyContent(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+
+	uuid := c.Param("id")
+	ct, err := h.contentSvc.GetByUUID(uuid)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			response.NotFound(c, "内容不存在")
+			return
+		}
+		response.InternalError(c, "获取内容失败")
+		return
+	}
+
+	if !h.canAccessContent(c, ct, userID) {
+		return
+	}
+
+	var req content.UpdateContentRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	if err := h.contentSvc.Update(ct, req, userID); err != nil {
+		response.InternalError(c, "更新内容失败: "+err.Error())
+		return
+	}
+
+	response.Success(c, ct)
+}
+
+// UpdateMyContentStatus handles PUT /creator/contents/:id/status.
+func (h *CreatorHandler) UpdateMyContentStatus(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+
+	uuid := c.Param("id")
+	ct, err := h.contentSvc.GetByUUID(uuid)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			response.NotFound(c, "内容不存在")
+			return
+		}
+		response.InternalError(c, "获取内容失败")
+		return
+	}
+
+	if !h.canAccessContent(c, ct, userID) {
+		return
+	}
+
+	var req content.UpdateStatusRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	if err := h.contentSvc.UpdateStatus(ct, req); err != nil {
+		response.UnprocessableEntity(c, 42201, err.Error())
+		return
+	}
+
+	response.Success(c, ct)
+}
+
+// DeleteMyContent handles DELETE /creator/contents/:id.
+func (h *CreatorHandler) DeleteMyContent(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+
+	uuid := c.Param("id")
+	ct, err := h.contentSvc.GetByUUID(uuid)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			response.NotFound(c, "内容不存在")
+			return
+		}
+		response.InternalError(c, "获取内容失败")
+		return
+	}
+
+	if !h.canAccessContent(c, ct, userID) {
+		return
+	}
+
+	if err := h.contentSvc.Delete(ct.ID); err != nil {
+		response.InternalError(c, "删除内容失败")
+		return
+	}
+
+	response.Success(c, nil)
+}
+
+// ListMyContentVersions handles GET /creator/contents/:id/versions.
+func (h *CreatorHandler) ListMyContentVersions(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+
+	uuid := c.Param("id")
+	ct, err := h.contentSvc.GetByUUID(uuid)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			response.NotFound(c, "内容不存在")
+			return
+		}
+		response.InternalError(c, "获取内容失败")
+		return
+	}
+
+	if !h.canAccessContent(c, ct, userID) {
+		return
+	}
+
+	versions, err := h.contentSvc.ListVersions(ct.ID)
+	if err != nil {
+		response.InternalError(c, "获取版本列表失败")
+		return
+	}
+
+	response.Success(c, versions)
+}
+
+// RollbackMyContent handles POST /creator/contents/:id/rollback.
+func (h *CreatorHandler) RollbackMyContent(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+
+	uuid := c.Param("id")
+	ct, err := h.contentSvc.GetByUUID(uuid)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			response.NotFound(c, "内容不存在")
+			return
+		}
+		response.InternalError(c, "获取内容失败")
+		return
+	}
+
+	if !h.canAccessContent(c, ct, userID) {
+		return
+	}
+
+	var req content.RollbackRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	if err := h.contentSvc.RollbackVersion(ct, req.Version, userID); err != nil {
+		response.UnprocessableEntity(c, 42202, err.Error())
+		return
+	}
+
+	response.Success(c, ct)
+}
+
+// GetMyMarkdown handles GET /creator/contents/:id/markdown.
+func (h *CreatorHandler) GetMyMarkdown(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+
+	contentID, ct, err := h.resolveContentID(c)
+	if err != nil {
+		return
+	}
+
+	if !h.canAccessContent(c, ct, userID) {
+		return
+	}
+
+	md, err := h.mdSvc.GetMarkdown(c.Request.Context(), contentID)
+	if err != nil {
+		response.InternalError(c, "获取Markdown失败")
+		return
+	}
+
+	response.Success(c, gin.H{"content": md})
+}
+
+// SaveMyMarkdown handles PUT /creator/contents/:id/markdown.
+func (h *CreatorHandler) SaveMyMarkdown(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+
+	contentID, ct, err := h.resolveContentID(c)
+	if err != nil {
+		return
+	}
+
+	if !h.canAccessContent(c, ct, userID) {
+		return
+	}
+
+	var req block.SaveMarkdownRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	if err := h.mdSvc.SaveMarkdown(c.Request.Context(), contentID, userID, req.Content, req.AutoSave); err != nil {
+		response.InternalError(c, "保存Markdown失败")
+		return
+	}
+
+	response.Success(c, nil)
+}
+
+// UploadImage handles POST /creator/contents/:id/markdown/upload-image.
+func (h *CreatorHandler) UploadImage(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+
+	contentID, ct, err := h.resolveContentID(c)
+	if err != nil {
+		return
+	}
+
+	if !h.canAccessContent(c, ct, userID) {
+		return
+	}
+
+	file, header, err := c.Request.FormFile("file")
+	if err != nil {
+		response.BadRequest(c, "文件不能为空")
+		return
+	}
+	defer file.Close()
+
+	url, err := h.mdSvc.UploadImage(c.Request.Context(), contentID, file, header)
+	if err != nil {
+		response.InternalError(c, "上传图片失败: "+err.Error())
+		return
+	}
+
+	c.JSON(http.StatusCreated, response.Response{
+		Code:    0,
+		Message: "success",
+		Data:    gin.H{"url": url},
+	})
+}
+
+// ---------------------------------------------------------------------------
+// Creator stats/dashboard
+// ---------------------------------------------------------------------------
+
+// GetMyStats handles GET /creator/stats.
+func (h *CreatorHandler) GetMyStats(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+
+	stats, err := h.service.GetUserStats(c.Request.Context(), userID)
+	if err != nil {
+		response.InternalError(c, "获取统计信息失败")
+		return
+	}
+
+	response.Success(c, stats)
+}
+
+// GetCreatorDashboard handles GET /creator/dashboard.
+func (h *CreatorHandler) GetCreatorDashboard(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+
+	stats, err := h.service.GetUserStats(c.Request.Context(), userID)
+	if err != nil {
+		response.InternalError(c, "获取统计信息失败")
+		return
+	}
+
+	// Get recent contents count.
+	recentParams := content.ContentListParams{
+		Page:     1,
+		PerPage:  5,
+		AuthorID: userID,
+	}
+	recentContents, totalContents, err := h.contentSvc.List(recentParams)
+	if err != nil {
+		response.InternalError(c, "获取内容列表失败")
+		return
+	}
+
+	response.Success(c, gin.H{
+		"stats":           stats,
+		"recent_contents": recentContents,
+		"total_contents":  totalContents,
+	})
+}
+
+// ---------------------------------------------------------------------------
+// Admin endpoints
+// ---------------------------------------------------------------------------
+
+// ListApplications handles GET /admin/creator-applications.
+func (h *CreatorHandler) ListApplications(c *gin.Context) {
+	status := c.Query("status")
+	page, perPage := parsePagination(c)
+
+	apps, total, err := h.service.ListApplications(c.Request.Context(), status, page, perPage)
+	if err != nil {
+		response.InternalError(c, "获取申请列表失败")
+		return
+	}
+
+	response.SuccessWithMeta(c, apps, &response.Meta{
+		Page:    page,
+		PerPage: perPage,
+		Total:   total,
+	})
+}
+
+// ReviewApplication handles PUT /admin/creator-applications/:id.
+func (h *CreatorHandler) ReviewApplication(c *gin.Context) {
+	appID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		response.BadRequest(c, "无效的申请ID")
+		return
+	}
+
+	reviewerID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+
+	var req struct {
+		Approved bool   `json:"approved"`
+		Note     string `json:"note"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效")
+		return
+	}
+
+	if err := h.service.ReviewApplication(c.Request.Context(), appID, reviewerID, req.Approved, req.Note); err != nil {
+		response.UnprocessableEntity(c, 42214, err.Error())
+		return
+	}
+
+	response.Success(c, gin.H{"message": "审核完成"})
+}
+
+// CreateInvitation handles POST /admin/creator-invitations.
+func (h *CreatorHandler) CreateInvitation(c *gin.Context) {
+	createdBy, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+
+	var req struct {
+		MaxUses   int    `json:"max_uses"`
+		ExpiresAt string `json:"expires_at"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效")
+		return
+	}
+
+	var expiresAt *time.Time
+	if req.ExpiresAt != "" {
+		t, err := time.Parse(time.RFC3339, req.ExpiresAt)
+		if err != nil {
+			response.BadRequest(c, "过期时间格式无效")
+			return
+		}
+		expiresAt = &t
+	}
+
+	inv, err := h.service.CreateInvitation(c.Request.Context(), createdBy, req.MaxUses, expiresAt)
+	if err != nil {
+		response.InternalError(c, "创建邀请码失败")
+		return
+	}
+
+	c.JSON(http.StatusCreated, gin.H{
+		"code":    0,
+		"message": "success",
+		"data":    inv,
+	})
+}
+
+// ListInvitations handles GET /admin/creator-invitations.
+func (h *CreatorHandler) ListInvitations(c *gin.Context) {
+	page, perPage := parsePagination(c)
+
+	invs, total, err := h.service.ListInvitations(c.Request.Context(), page, perPage)
+	if err != nil {
+		response.InternalError(c, "获取邀请码列表失败")
+		return
+	}
+
+	response.SuccessWithMeta(c, invs, &response.Meta{
+		Page:    page,
+		PerPage: perPage,
+		Total:   total,
+	})
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+// canAccessContent checks ownership for non-editor roles.
+// Returns false and writes a response if access is denied.
+func (h *CreatorHandler) canAccessContent(c *gin.Context, ct *content.Content, userID uint64) bool {
+	role := middleware.GetRole(c)
+	if middleware.HasMinRole(role, "editor") {
+		return true
+	}
+	if ct.AuthorID != userID {
+		response.Forbidden(c, "只能操作自己的内容")
+		return false
+	}
+	return true
+}
+
+// resolveContentID parses the :id param as UUID, fetches the content, and returns
+// the numeric ID and content. Writes an error response on failure.
+func (h *CreatorHandler) resolveContentID(c *gin.Context) (uint64, *content.Content, error) {
+	uuid := c.Param("id")
+	ct, err := h.contentSvc.GetByUUID(uuid)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			response.NotFound(c, "内容不存在")
+		} else {
+			response.InternalError(c, "获取内容失败")
+		}
+		return 0, nil, err
+	}
+	return ct.ID, ct, nil
+}
+
+// resolveUserID parses a user ID string (numeric) to uint64.
+func (h *CreatorHandler) resolveUserID(idStr string) (uint64, error) {
+	// Try numeric ID first
+	if id, err := strconv.ParseUint(idStr, 10, 64); err == nil {
+		return id, nil
+	}
+	// Fall back to UUID lookup
+	var userID uint64
+	err := h.db.Table("users").Where("uuid = ?", idStr).Pluck("id", &userID).Error
+	if err != nil || userID == 0 {
+		return 0, fmt.Errorf("user not found")
+	}
+	return userID, nil
+}
+
+// parsePagination extracts page and per_page from query params with defaults.
+func parsePagination(c *gin.Context) (int, int) {
+	page := 1
+	perPage := 20
+	if v := c.Query("page"); v != "" {
+		if p, err := strconv.Atoi(v); err == nil && p > 0 {
+			page = p
+		}
+	}
+	if v := c.Query("per_page"); v != "" {
+		if p, err := strconv.Atoi(v); err == nil && p > 0 && p <= 100 {
+			perPage = p
+		}
+	}
+	return page, perPage
+}
