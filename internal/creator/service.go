@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
@@ -449,6 +450,7 @@ func (s *CreatorService) promoteToCreator(ctx context.Context, userID uint64) er
 }
 
 // promoteToCreatorTx promotes a user to creator within an existing transaction.
+// It also auto-creates a tenant (sub-site) for the new creator.
 func (s *CreatorService) promoteToCreatorTx(tx *gorm.DB, userID uint64) error {
 	// Find the creator role.
 	var roleID uint
@@ -476,7 +478,44 @@ func (s *CreatorService) promoteToCreatorTx(tx *gorm.DB, userID uint64) error {
 		return fmt.Errorf("更新用户状态失败: %w", err)
 	}
 
+	// Auto-create tenant (sub-site) for the creator.
+	if err := s.createTenantForCreatorTx(tx, userID); err != nil {
+		return fmt.Errorf("创建子站失败: %w", err)
+	}
+
 	return nil
+}
+
+// createTenantForCreatorTx creates a tenant record for a new creator.
+func (s *CreatorService) createTenantForCreatorTx(tx *gorm.DB, userID uint64) error {
+	// Check if tenant already exists for this creator.
+	var existing int64
+	if err := tx.Table("tenants").Where("creator_id = ?", userID).Count(&existing).Error; err != nil {
+		return err
+	}
+	if existing > 0 {
+		return nil // already has a tenant
+	}
+
+	// Fetch user info for defaults.
+	var user struct {
+		Username    string
+		DisplayName string
+	}
+	if err := tx.Table("users").Select("username, display_name").Where("id = ?", userID).Scan(&user).Error; err != nil {
+		return fmt.Errorf("查询用户信息失败: %w", err)
+	}
+
+	slug := user.Username
+	name := user.DisplayName
+	if name == "" {
+		name = user.Username + " 的博客"
+	}
+
+	tenantUUID := uuid.New().String()
+	return tx.Exec(`INSERT INTO tenants (uuid, creator_id, slug, name, plan, status, language, timezone, locale)
+		VALUES (?, ?, ?, ?, 'free', 'active', 'zh', 'Asia/Shanghai', 'zh-CN')`,
+		tenantUUID, userID, slug, name).Error
 }
 
 // ensureUserStats creates a user_stats row if it doesn't exist.

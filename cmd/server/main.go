@@ -17,9 +17,10 @@ import (
 	"cms/internal/reaction"
 	"cms/internal/render"
 	"cms/internal/siteconfig"
-	tmpl "cms/internal/template"
 	"cms/internal/subscription"
 	"cms/internal/taxonomy"
+	tmpl "cms/internal/template"
+	"cms/internal/tenant"
 	"cms/internal/user"
 	"cms/pkg/middleware"
 	"cms/pkg/storage"
@@ -112,6 +113,10 @@ func main() {
 	creatorService := creator.NewCreatorService(db)
 	creatorHandler := creator.NewCreatorHandler(creatorService, contentService, markdownService, db)
 
+	// Tenant / sub-site system
+	tenantService := tenant.NewService(db)
+	tenantHandler := tenant.NewHandler(tenantService, db)
+
 	// Setup Gin
 	if cfg.Server.Mode == "release" {
 		gin.SetMode(gin.ReleaseMode)
@@ -165,6 +170,7 @@ func main() {
 	siteConfigHandler.RegisterRoutes(adminGroup)
 	themeHandler.RegisterRoutes(adminGroup)
 	creatorHandler.RegisterRoutes(authedGroup, creatorGroup, adminGroup)
+	tenantHandler.RegisterRoutes(creatorGroup, publicGroup, adminGroup)
 
 	// Internal routes (no auth, uses internal key)
 	internal := v1.Group("/internal")

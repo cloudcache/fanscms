@@ -17,6 +17,13 @@ import {
   User,
   ChevronDown,
   Shield,
+  Palette,
+  Navigation,
+  Globe,
+  Store,
+  Share2,
+  Plug,
+  CreditCard,
 } from 'lucide-react';
 
 const CREATOR_ROLES = ['creator', 'editor', 'admin', 'super_admin'];
@@ -28,10 +35,22 @@ type NavItem =
 
 const NAV_ITEMS: NavItem[] = [
   { href: '/creator', label: '数据概览', icon: BarChart3 },
-  { href: '/creator/contents', label: '我的内容', icon: FileText },
+  { type: 'divider', label: '内容' },
+  { href: '/creator/contents', label: '全部内容', icon: FileText },
   { href: '/creator/contents/new', label: '写文章', icon: PenLine },
   { href: '/creator/stats', label: '数据分析', icon: TrendingUp },
-  { href: '/creator/settings', label: '创作者设置', icon: Settings },
+  { type: 'divider', label: '外观' },
+  { href: '/creator/themes', label: '主题管理', icon: Palette },
+  { href: '/creator/themes/marketplace', label: '主题市场', icon: Store },
+  { type: 'divider', label: '设置' },
+  { href: '/creator/settings', label: '基本设置', icon: Settings },
+  { href: '/creator/settings/design', label: '外观设计', icon: Palette },
+  { href: '/creator/settings/navigation', label: '导航菜单', icon: Navigation },
+  { href: '/creator/settings/domain', label: '域名管理', icon: Globe },
+  { href: '/creator/settings/seo', label: 'SEO', icon: TrendingUp },
+  { href: '/creator/settings/social', label: '社交链接', icon: Share2 },
+  { href: '/creator/settings/integrations', label: '集成', icon: Plug },
+  { href: '/creator/settings/billing', label: '套餐管理', icon: CreditCard },
 ];
 
 export default function CreatorLayout({ children }: { children: React.ReactNode }) {

@@ -1,0 +1,233 @@
+package tenant
+
+import (
+	"time"
+
+	"gorm.io/gorm"
+)
+
+// Tenant represents a creator's sub-site (one creator = one tenant).
+type Tenant struct {
+	ID        uint64         `json:"id" gorm:"primaryKey;autoIncrement"`
+	UUID      string         `json:"uuid" gorm:"type:varchar(36);uniqueIndex"`
+	CreatorID uint64         `json:"creator_id" gorm:"uniqueIndex"`
+	Slug      string         `json:"slug" gorm:"type:varchar(64);uniqueIndex"`
+
+	// Brand
+	Name        string  `json:"name" gorm:"type:varchar(255)"`
+	Tagline     *string `json:"tagline" gorm:"type:varchar(255)"`
+	Description *string `json:"description" gorm:"type:text"`
+	LogoURL     *string `json:"logo_url" gorm:"type:varchar(512)"`
+	FaviconURL  *string `json:"favicon_url" gorm:"type:varchar(512)"`
+	CoverURL    *string `json:"cover_url" gorm:"type:varchar(512)"`
+	AccentColor string  `json:"accent_color" gorm:"type:varchar(7);default:'#15803d'"`
+
+	// Theme
+	ThemeMode   string  `json:"theme_mode" gorm:"type:enum('platform','marketplace','custom');default:'platform'"`
+	ThemeEngine string  `json:"theme_engine" gorm:"type:enum('go','handlebars');default:'go'"`
+	ThemeID     *uint64 `json:"theme_id"`
+	ThemeName   string  `json:"theme_name" gorm:"type:varchar(128);default:'default'"`
+	ThemeParams *string `json:"theme_params" gorm:"type:json"`
+	CustomCSS   *string `json:"custom_css" gorm:"type:text"`
+
+	// Git (reserved)
+	GitRepoURL       *string      `json:"git_repo_url" gorm:"type:varchar(512)"`
+	GitBranch        string       `json:"git_branch" gorm:"type:varchar(128);default:'main'"`
+	GitDeployKeyEnc  *string      `json:"-" gorm:"type:text"`
+	GitWebhookSecret *string      `json:"-" gorm:"type:varchar(128)"`
+	GitSyncEnabled   bool         `json:"git_sync_enabled" gorm:"default:false"`
+	GitLastSyncedAt  *time.Time   `json:"git_last_synced_at"`
+	GitLastCommit    *string      `json:"git_last_commit" gorm:"type:varchar(40)"`
+
+	// Config
+	Plan     string `json:"plan" gorm:"type:varchar(20);default:'free'"`
+	Status   string `json:"status" gorm:"type:varchar(20);default:'active'"`
+	Language string `json:"language" gorm:"type:varchar(10);default:'zh'"`
+	Timezone string `json:"timezone" gorm:"type:varchar(64);default:'Asia/Shanghai'"`
+	Locale   string `json:"locale" gorm:"type:varchar(10);default:'zh-CN'"`
+	PerPage  uint   `json:"per_page" gorm:"default:10"`
+
+	// SEO & social & features (JSON)
+	Settings *string `json:"settings" gorm:"type:json"`
+
+	CreatedAt time.Time      `json:"created_at"`
+	UpdatedAt time.Time      `json:"updated_at"`
+	DeletedAt gorm.DeletedAt `json:"-" gorm:"index"`
+
+	// Associations
+	Creator *User           `json:"creator,omitempty" gorm:"foreignKey:CreatorID"`
+	Domains []TenantDomain  `json:"domains,omitempty" gorm:"foreignKey:TenantID"`
+}
+
+func (Tenant) TableName() string { return "tenants" }
+
+// TenantDomain represents a custom domain bound to a tenant.
+type TenantDomain struct {
+	ID          uint64       `json:"id" gorm:"primaryKey;autoIncrement"`
+	TenantID    uint64       `json:"tenant_id"`
+	Domain      string       `json:"domain" gorm:"type:varchar(255);uniqueIndex"`
+	IsPrimary   bool         `json:"is_primary" gorm:"default:false"`
+	VerifyToken string       `json:"verify_token" gorm:"type:varchar(64)"`
+	SSLStatus   string       `json:"ssl_status" gorm:"type:enum('pending','verifying','provisioning','active','failed');default:'pending'"`
+	VerifiedAt  *time.Time   `json:"verified_at"`
+	LastCheckAt *time.Time   `json:"last_check_at"`
+	CreatedAt   time.Time    `json:"created_at"`
+	UpdatedAt   time.Time    `json:"updated_at"`
+}
+
+func (TenantDomain) TableName() string { return "tenant_domains" }
+
+// ThemeMarketplace represents a theme available in the marketplace.
+type ThemeMarketplace struct {
+	ID              uint64  `json:"id" gorm:"primaryKey;autoIncrement"`
+	UUID            string  `json:"uuid" gorm:"type:varchar(36);uniqueIndex"`
+
+	Name            string  `json:"name" gorm:"type:varchar(128)"`
+	Slug            string  `json:"slug" gorm:"type:varchar(128);uniqueIndex"`
+	Description     *string `json:"description" gorm:"type:text"`
+	LongDescription *string `json:"long_description" gorm:"type:text"`
+	AuthorID        *uint64 `json:"author_id"`
+	AuthorName      string  `json:"author_name" gorm:"type:varchar(128)"`
+
+	Version   string  `json:"version" gorm:"type:varchar(20);default:'1.0.0'"`
+	Changelog *string `json:"changelog" gorm:"type:text"`
+
+	EngineType    string  `json:"engine_type" gorm:"type:enum('go','handlebars','dual');default:'go'"`
+	SourceFormat  string  `json:"source_format" gorm:"type:enum('native','hugo','ghost');default:'native'"`
+	MinCMSVersion *string `json:"min_cms_version" gorm:"type:varchar(20)"`
+
+	Category string  `json:"category" gorm:"type:varchar(64);default:'blog'"`
+	Tags     *string `json:"tags" gorm:"type:json"`
+
+	Pricing  string  `json:"pricing" gorm:"type:enum('free','paid','freemium');default:'free'"`
+	Price    float64 `json:"price" gorm:"type:decimal(10,2);default:0"`
+	Currency string  `json:"currency" gorm:"type:varchar(8);default:'CNY'"`
+
+	Screenshots *string `json:"screenshots" gorm:"type:json"`
+	PreviewURL  *string `json:"preview_url" gorm:"type:varchar(512)"`
+	DemoURL     *string `json:"demo_url" gorm:"type:varchar(512)"`
+	PackagePath string  `json:"package_path" gorm:"type:varchar(512)"`
+	PackageHash *string `json:"package_hash" gorm:"type:varchar(64)"`
+
+	Features *string `json:"features" gorm:"type:json"`
+
+	InstallCount uint    `json:"install_count" gorm:"default:0"`
+	RatingAvg    float64 `json:"rating_avg" gorm:"type:decimal(3,2);default:0"`
+	RatingCount  uint    `json:"rating_count" gorm:"default:0"`
+
+	Status     string     `json:"status" gorm:"type:enum('draft','review','published','rejected','suspended');default:'draft'"`
+	ReviewNote *string    `json:"review_note" gorm:"type:text"`
+	PublishedAt *time.Time `json:"published_at"`
+
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+
+	// Associations
+	Author *User `json:"author,omitempty" gorm:"foreignKey:AuthorID"`
+}
+
+func (ThemeMarketplace) TableName() string { return "theme_marketplace" }
+
+// ThemeReview represents a user's review of a marketplace theme.
+type ThemeReview struct {
+	ID       uint64    `json:"id" gorm:"primaryKey;autoIncrement"`
+	ThemeID  uint64    `json:"theme_id"`
+	UserID   uint64    `json:"user_id"`
+	Rating   uint8     `json:"rating"`
+	Title    *string   `json:"title" gorm:"type:varchar(255)"`
+	Body     *string   `json:"body" gorm:"type:text"`
+	CreatedAt time.Time `json:"created_at"`
+
+	User  *User            `json:"user,omitempty" gorm:"foreignKey:UserID"`
+	Theme *ThemeMarketplace `json:"-" gorm:"foreignKey:ThemeID"`
+}
+
+func (ThemeReview) TableName() string { return "theme_reviews" }
+
+// ThemeInstallation tracks which themes are installed by which tenants.
+type ThemeInstallation struct {
+	ID            uint64     `json:"id" gorm:"primaryKey;autoIncrement"`
+	TenantID      uint64     `json:"tenant_id"`
+	ThemeID       uint64     `json:"theme_id"`
+	Version       string     `json:"version" gorm:"type:varchar(20)"`
+	OrderID       *uint64    `json:"order_id"`
+	InstalledAt   time.Time  `json:"installed_at"`
+	UninstalledAt *time.Time `json:"uninstalled_at"`
+
+	Theme *ThemeMarketplace `json:"theme,omitempty" gorm:"foreignKey:ThemeID"`
+}
+
+func (ThemeInstallation) TableName() string { return "theme_installations" }
+
+// ThemeVersion tracks version history for rollback.
+type ThemeVersion struct {
+	ID          uint64    `json:"id" gorm:"primaryKey;autoIncrement"`
+	ThemeID     uint64    `json:"theme_id"`
+	Version     string    `json:"version" gorm:"type:varchar(20)"`
+	Changelog   *string   `json:"changelog" gorm:"type:text"`
+	PackagePath string    `json:"package_path" gorm:"type:varchar(512)"`
+	PackageHash *string   `json:"package_hash" gorm:"type:varchar(64)"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+func (ThemeVersion) TableName() string { return "theme_versions" }
+
+// User is a lightweight user model for associations (avoids circular import).
+type User struct {
+	ID          uint64 `json:"id" gorm:"primaryKey"`
+	UUID        string `json:"uuid" gorm:"type:varchar(36)"`
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name"`
+	AvatarURL   string `json:"avatar_url"`
+}
+
+func (User) TableName() string { return "users" }
+
+// ─────────────────────────── Request / Response DTOs ───────────────────────────
+
+// UpdateSiteRequest is the body for PUT /creator/site
+type UpdateSiteRequest struct {
+	Name        *string `json:"name" binding:"omitempty,min=1,max=255"`
+	Tagline     *string `json:"tagline" binding:"omitempty,max=255"`
+	Description *string `json:"description"`
+	LogoURL     *string `json:"logo_url" binding:"omitempty,url"`
+	FaviconURL  *string `json:"favicon_url" binding:"omitempty,url"`
+	CoverURL    *string `json:"cover_url" binding:"omitempty,url"`
+	AccentColor *string `json:"accent_color" binding:"omitempty,max=7"`
+	Language    *string `json:"language" binding:"omitempty,max=10"`
+	Timezone    *string `json:"timezone" binding:"omitempty,max=64"`
+	Locale      *string `json:"locale" binding:"omitempty,max=10"`
+	PerPage     *uint   `json:"per_page" binding:"omitempty,min=1,max=100"`
+}
+
+// UpdateDesignRequest is the body for PUT /creator/site/design
+type UpdateDesignRequest struct {
+	ThemeMode   *string `json:"theme_mode" binding:"omitempty,oneof=platform marketplace custom"`
+	ThemeEngine *string `json:"theme_engine" binding:"omitempty,oneof=go handlebars"`
+	ThemeName   *string `json:"theme_name" binding:"omitempty,max=128"`
+	ThemeParams *string `json:"theme_params"`
+	CustomCSS   *string `json:"custom_css"`
+}
+
+// UpdateNavigationRequest is the body for PUT /creator/site/navigation
+type UpdateNavigationRequest struct {
+	Navigation []NavigationItem `json:"navigation" binding:"required"`
+}
+
+type NavigationItem struct {
+	Label string `json:"label" binding:"required,max=64"`
+	URL   string `json:"url" binding:"required,max=512"`
+}
+
+// UpdateSEORequest is the body for PUT /creator/site/seo
+type UpdateSEORequest struct {
+	MetaTitle       *string `json:"meta_title" binding:"omitempty,max=128"`
+	MetaDescription *string `json:"meta_description" binding:"omitempty,max=320"`
+	OGImage         *string `json:"og_image" binding:"omitempty,url"`
+}
+
+// AddDomainRequest is the body for POST /creator/domains
+type AddDomainRequest struct {
+	Domain string `json:"domain" binding:"required,fqdn"`
+}
+

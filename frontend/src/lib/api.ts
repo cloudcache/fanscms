@@ -26,6 +26,11 @@ import type {
   CreatorStats,
   CreatorDashboard,
   UserProfile,
+  Tenant,
+  TenantDomain,
+  MarketplaceTheme,
+  ThemeReview,
+  ThemeInstallation,
 } from '@/types';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE || '/api/v1';
@@ -697,6 +702,116 @@ class ApiClient {
 
   async getUserContents(username: string, page = 1) {
     return this.request<ApiResponse<Content[]>>(`/users/profile/${username}/contents?page=${page}`);
+  }
+
+  // ─────────────────────────── Creator: Site Management ───────────────────────────
+
+  async creatorGetSite() {
+    return this.request<ApiResponse<Tenant>>('/creator/site');
+  }
+
+  async creatorUpdateSite(data: Record<string, unknown>) {
+    return this.request<ApiResponse<Tenant>>('/creator/site', {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async creatorUpdateDesign(data: Record<string, unknown>) {
+    return this.request<ApiResponse<Tenant>>('/creator/site/design', {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async creatorUpdateNavigation(navigation: Array<{ label: string; url: string }>) {
+    return this.request<ApiResponse<Tenant>>('/creator/site/navigation', {
+      method: 'PUT',
+      body: JSON.stringify({ navigation }),
+    });
+  }
+
+  async creatorUpdateSEO(data: Record<string, unknown>) {
+    return this.request<ApiResponse<Tenant>>('/creator/site/seo', {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  // ─────────────────────────── Creator: Domain Management ───────────────────────────
+
+  async creatorGetDomains() {
+    return this.request<ApiResponse<TenantDomain[]>>('/creator/domains');
+  }
+
+  async creatorAddDomain(domain: string) {
+    return this.request<ApiResponse<TenantDomain>>('/creator/domains', {
+      method: 'POST',
+      body: JSON.stringify({ domain }),
+    });
+  }
+
+  async creatorDeleteDomain(id: number) {
+    return this.request<ApiResponse<null>>(`/creator/domains/${id}`, { method: 'DELETE' });
+  }
+
+  async creatorVerifyDomain(id: number) {
+    return this.request<ApiResponse<TenantDomain>>(`/creator/domains/${id}/verify`, { method: 'POST' });
+  }
+
+  // ─────────────────────────── Creator: Theme Management ───────────────────────────
+
+  async creatorGetInstalledThemes() {
+    return this.request<ApiResponse<ThemeInstallation[]>>('/creator/themes/installed');
+  }
+
+  async creatorInstallTheme(themeId: number) {
+    return this.request<ApiResponse<ThemeInstallation>>(`/creator/themes/install/${themeId}`, { method: 'POST' });
+  }
+
+  async creatorUninstallTheme(themeId: number) {
+    return this.request<ApiResponse<null>>(`/creator/themes/uninstall/${themeId}`, { method: 'DELETE' });
+  }
+
+  async creatorActivateTheme(themeMode: string, themeName: string, themeId?: number) {
+    return this.request<ApiResponse<Tenant>>('/creator/themes/activate', {
+      method: 'PUT',
+      body: JSON.stringify({ theme_mode: themeMode, theme_name: themeName, theme_id: themeId }),
+    });
+  }
+
+  // ─────────────────────────── Theme Marketplace (Public) ───────────────────────────
+
+  async getMarketplaceThemes(params?: Record<string, string>) {
+    return this.request<ApiResponse<MarketplaceTheme[]>>(`/themes/marketplace${this.buildQs(params)}`);
+  }
+
+  async getMarketplaceTheme(slug: string) {
+    return this.request<ApiResponse<MarketplaceTheme>>(`/themes/marketplace/${slug}`);
+  }
+
+  async getThemeReviews(slug: string, params?: Record<string, string>) {
+    return this.request<ApiResponse<ThemeReview[]>>(`/themes/marketplace/${slug}/reviews${this.buildQs(params)}`);
+  }
+
+  async createThemeReview(slug: string, rating: number, title?: string, body?: string) {
+    return this.request<ApiResponse<ThemeReview>>(`/themes/marketplace/${slug}/reviews`, {
+      method: 'POST',
+      body: JSON.stringify({ rating, title, body }),
+    });
+  }
+
+  // ─────────────────────────── Admin: Theme Marketplace ───────────────────────────
+
+  async adminGetMarketplaceThemes(params?: Record<string, string>) {
+    return this.request<ApiResponse<MarketplaceTheme[]>>(`/admin/themes/marketplace${this.buildQs(params)}`);
+  }
+
+  async adminReviewTheme(id: number, status: string, note?: string) {
+    return this.request<ApiResponse<MarketplaceTheme>>(`/admin/themes/marketplace/${id}/review`, {
+      method: 'PUT',
+      body: JSON.stringify({ status, note }),
+    });
   }
 }
 

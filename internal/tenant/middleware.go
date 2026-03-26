@@ -1,0 +1,112 @@
+package tenant
+
+import (
+	"strings"
+
+	"github.com/gin-gonic/gin"
+)
+
+const (
+	// ContextKeyTenantID is the gin context key for the resolved tenant ID.
+	ContextKeyTenantID = "tenant_id"
+	// ContextKeyTenant is the gin context key for the full tenant object.
+	ContextKeyTenant = "tenant"
+)
+
+// Middleware resolves the current tenant from the request.
+//
+// Resolution priority:
+//  1. Custom domain (X-Forwarded-Host or Host header) → tenant_domains lookup
+//  2. Subdomain: alice.platform.com → slug="alice"
+//  3. Path prefix: /@alice → slug="alice"
+//  4. Default: main site tenant (id=1)
+func Middleware(svc *Service, platformDomain string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ctx := c.Request.Context()
+		var t *Tenant
+		var err error
+
+		// 1. Try custom domain or subdomain
+		host := c.GetHeader("X-Forwarded-Host")
+		if host == "" {
+			host = c.Request.Host
+		}
+		// Strip port
+		if idx := strings.LastIndex(host, ":"); idx > 0 {
+			host = host[:idx]
+		}
+
+		if host != "" && host != platformDomain && !strings.HasPrefix(host, "localhost") && !strings.HasPrefix(host, "127.") {
+			// Check if it's a subdomain of the platform
+			if strings.HasSuffix(host, "."+platformDomain) {
+				slug := strings.TrimSuffix(host, "."+platformDomain)
+				if slug != "" && slug != "www" {
+					t, err = svc.GetBySlug(ctx, slug)
+					if err == nil {
+						setTenant(c, t)
+						c.Next()
+						return
+					}
+				}
+			} else {
+				// Custom domain
+				t, err = svc.GetByDomain(ctx, host)
+				if err == nil {
+					setTenant(c, t)
+					c.Next()
+					return
+				}
+			}
+		}
+
+		// 2. Try path prefix /@slug
+		path := c.Request.URL.Path
+		if strings.HasPrefix(path, "/@") {
+			parts := strings.SplitN(path[2:], "/", 2)
+			slug := parts[0]
+			if slug != "" {
+				t, err = svc.GetBySlug(ctx, slug)
+				if err == nil {
+					setTenant(c, t)
+					c.Next()
+					return
+				}
+			}
+		}
+
+		// 3. Default to main site
+		t, _ = svc.ResolveTenant(ctx, "", "")
+		if t != nil {
+			setTenant(c, t)
+		} else {
+			// Fallback: set tenant_id=1 (main site)
+			c.Set(ContextKeyTenantID, uint64(1))
+		}
+		c.Next()
+	}
+}
+
+func setTenant(c *gin.Context, t *Tenant) {
+	c.Set(ContextKeyTenantID, t.ID)
+	c.Set(ContextKeyTenant, t)
+}
+
+// GetTenantID extracts the tenant ID from the gin context.
+func GetTenantID(c *gin.Context) (uint64, bool) {
+	val, exists := c.Get(ContextKeyTenantID)
+	if !exists {
+		return 0, false
+	}
+	id, ok := val.(uint64)
+	return id, ok
+}
+
+// GetTenant extracts the full tenant from the gin context.
+func GetTenant(c *gin.Context) (*Tenant, bool) {
+	val, exists := c.Get(ContextKeyTenant)
+	if !exists {
+		return nil, false
+	}
+	t, ok := val.(*Tenant)
+	return t, ok
+}

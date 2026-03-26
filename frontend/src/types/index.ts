@@ -309,3 +309,106 @@ export interface UserProfile {
   post_count: number;
   created_at: string;
 }
+
+// ─────────────────────────── Tenant / Sub-site ───────────────────────────
+
+export interface Tenant {
+  id: number;
+  uuid: string;
+  creator_id: number;
+  slug: string;
+  name: string;
+  tagline?: string;
+  description?: string;
+  logo_url?: string;
+  favicon_url?: string;
+  cover_url?: string;
+  accent_color: string;
+  theme_mode: 'platform' | 'marketplace' | 'custom';
+  theme_engine: 'go' | 'handlebars';
+  theme_id?: number;
+  theme_name: string;
+  theme_params?: string;
+  custom_css?: string;
+  git_repo_url?: string;
+  git_branch: string;
+  git_sync_enabled: boolean;
+  plan: 'free' | 'creator_pro' | 'enterprise';
+  status: 'active' | 'suspended' | 'archived';
+  language: string;
+  timezone: string;
+  locale: string;
+  per_page: number;
+  settings?: string;
+  domains?: TenantDomain[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TenantDomain {
+  id: number;
+  tenant_id: number;
+  domain: string;
+  is_primary: boolean;
+  verify_token: string;
+  ssl_status: 'pending' | 'verifying' | 'provisioning' | 'active' | 'failed';
+  verified_at?: string;
+  last_check_at?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MarketplaceTheme {
+  id: number;
+  uuid: string;
+  name: string;
+  slug: string;
+  description?: string;
+  long_description?: string;
+  author_id?: number;
+  author_name: string;
+  version: string;
+  engine_type: 'go' | 'handlebars' | 'dual';
+  source_format: 'native' | 'hugo' | 'ghost';
+  category: string;
+  tags?: string;
+  pricing: 'free' | 'paid' | 'freemium';
+  price: number;
+  currency: string;
+  screenshots?: string;
+  preview_url?: string;
+  demo_url?: string;
+  features?: string;
+  install_count: number;
+  rating_avg: number;
+  rating_count: number;
+  status: string;
+  published_at?: string;
+  created_at: string;
+}
+
+export interface ThemeReview {
+  id: number;
+  theme_id: number;
+  user_id: number;
+  rating: number;
+  title?: string;
+  body?: string;
+  created_at: string;
+  user?: Author;
+}
+
+export interface ThemeInstallation {
+  id: number;
+  tenant_id: number;
+  theme_id: number;
+  version: string;
+  installed_at: string;
+  uninstalled_at?: string;
+  theme?: MarketplaceTheme;
+}
+
+export interface NavigationItem {
+  label: string;
+  url: string;
+}
