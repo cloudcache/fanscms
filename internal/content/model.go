@@ -10,6 +10,7 @@ import (
 type Content struct {
 	ID            uint64         `gorm:"primaryKey;autoIncrement" json:"-"`
 	UUID          string         `gorm:"type:varchar(36);uniqueIndex" json:"id"`
+	TenantID      uint64         `gorm:"index;default:0" json:"-"`
 	Title         string         `gorm:"type:varchar(512)" json:"title"`
 	Slug          string         `gorm:"type:varchar(255);uniqueIndex" json:"slug"`
 	Excerpt       *string        `gorm:"type:text" json:"excerpt,omitempty"`

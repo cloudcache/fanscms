@@ -31,8 +31,9 @@ type TemplateConfig struct {
 }
 
 type ServerConfig struct {
-	Port int    `yaml:"port"`
-	Mode string `yaml:"mode"`
+	Port           int    `yaml:"port"`
+	Mode           string `yaml:"mode"`
+	PlatformDomain string `yaml:"platform_domain"` // e.g. "example.com" for subdomain tenant resolution
 }
 
 type DatabaseConfig struct {
@@ -120,6 +121,9 @@ func setDefaults(cfg *Config) {
 	}
 	if cfg.Server.Mode == "" {
 		cfg.Server.Mode = "debug"
+	}
+	if cfg.Server.PlatformDomain == "" {
+		cfg.Server.PlatformDomain = "localhost"
 	}
 	if cfg.JWT.AccessTokenTTL == 0 {
 		cfg.JWT.AccessTokenTTL = 15 * time.Minute

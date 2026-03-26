@@ -76,6 +76,9 @@ func (r *ContentRepository) SlugExists(slug string, excludeID uint64) (bool, err
 func (r *ContentRepository) List(params ContentListParams) ([]Content, int64, error) {
 	q := r.db.Model(&Content{})
 
+	if params.TenantID > 0 {
+		q = q.Where("tenant_id = ?", params.TenantID)
+	}
 	if params.Type != "" {
 		q = q.Where("type = ?", params.Type)
 	}
@@ -105,11 +108,14 @@ func (r *ContentRepository) List(params ContentListParams) ([]Content, int64, er
 }
 
 // ListPublished returns published and visible contents for public access.
-func (r *ContentRepository) ListPublished(page, perPage int, contentType string) ([]Content, int64, error) {
+func (r *ContentRepository) ListPublished(page, perPage int, contentType string, tenantID uint64) ([]Content, int64, error) {
 	q := r.db.Model(&Content{}).
 		Where("status = ?", "published").
 		Where("visibility IN (?)", []string{"public", "login_required"})
 
+	if tenantID > 0 {
+		q = q.Where("tenant_id = ?", tenantID)
+	}
 	if contentType != "" {
 		q = q.Where("type = ?", contentType)
 	}

@@ -14,14 +14,11 @@
   "license": "ISC",
   "type": "module",
   "dependencies": {
-    "@apollo/client": "^4.1.6",
     "@tailwindcss/postcss": "^4.2.2",
     "@types/node": "^25.5.0",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
     "date-fns": "^4.1.0",
-    "graphql": "^16.13.1",
-    "graphql-tag": "^2.12.6",
     "highlight.js": "^11.11.1",
     "lucide-react": "^0.577.0",
     "next": "^16.2.1",
@@ -33,7 +30,6 @@
     "remark-gfm": "^4.0.1",
     "tailwindcss": "^4.2.2",
     "typescript": "^5.9.3",
-    "unist-util-visit": "^5.1.0",
-    "urql": "^5.0.1"
+    "unist-util-visit": "^5.1.0"
   }
 }

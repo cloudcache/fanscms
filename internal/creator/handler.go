@@ -282,6 +282,7 @@ func (h *CreatorHandler) ListMyContents(c *gin.Context) {
 		return
 	}
 	params.AuthorID = userID
+	params.TenantID = h.getCreatorTenantID(c, userID)
 
 	contents, total, err := h.contentSvc.List(params)
 	if err != nil {
@@ -310,7 +311,10 @@ func (h *CreatorHandler) CreateContent(c *gin.Context) {
 		return
 	}
 
-	ct, err := h.contentSvc.Create(req, userID)
+	// Resolve creator's tenant_id
+	tenantID := h.getCreatorTenantID(c, userID)
+
+	ct, err := h.contentSvc.Create(req, userID, tenantID)
 	if err != nil {
 		response.InternalError(c, "创建内容失败: "+err.Error())
 		return
@@ -845,4 +849,16 @@ func parsePagination(c *gin.Context) (int, int) {
 		}
 	}
 	return page, perPage
+}
+
+// getCreatorTenantID resolves the tenant_id for the current creator user.
+func (h *CreatorHandler) getCreatorTenantID(c *gin.Context, userID uint64) uint64 {
+	var tenantID uint64
+	h.db.Table("tenants").
+		Where("creator_id = ?", userID).
+		Pluck("id", &tenantID)
+	if tenantID == 0 {
+		tenantID = 1 // fallback to main site
+	}
+	return tenantID
 }

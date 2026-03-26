@@ -138,6 +138,7 @@ func main() {
 	// Public group (no auth required)
 	publicGroup := v1.Group("")
 	publicGroup.Use(middleware.OptionalAuth(cfg.JWT.Secret))
+	publicGroup.Use(tenant.Middleware(tenantService, cfg.Server.PlatformDomain))
 
 	// Authenticated group
 	authedGroup := v1.Group("")

@@ -66,6 +66,7 @@ type ContentListParams struct {
 	AuthorID   uint64 `form:"author_id"`
 	CategoryID uint   `form:"category_id"`
 	Keyword    string `form:"keyword"`
+	TenantID   uint64 `form:"-"` // set programmatically, not from query
 }
 
 // ContentHandler contains HTTP handlers for content endpoints.
@@ -119,7 +120,14 @@ func (h *ContentHandler) CreateContent(c *gin.Context) {
 		return
 	}
 
-	content, err := h.svc.Create(req, userID)
+	// Get tenant_id: admin creates content under main tenant (1) by default
+	tenantID, _ := c.Get("tenant_id")
+	tid, _ := tenantID.(uint64)
+	if tid == 0 {
+		tid = 1 // default to main site
+	}
+
+	content, err := h.svc.Create(req, userID, tid)
 	if err != nil {
 		response.InternalError(c, "创建内容失败: "+err.Error())
 		return
@@ -333,7 +341,11 @@ func (h *ContentHandler) PublicListContents(c *gin.Context) {
 	}
 	contentType := c.Query("type")
 
-	contents, total, err := h.svc.ListPublished(page, perPage, contentType)
+	// Get tenant_id from middleware (0 = show all/main site)
+	tenantID, _ := c.Get("tenant_id")
+	tid, _ := tenantID.(uint64)
+
+	contents, total, err := h.svc.ListPublished(page, perPage, contentType, tid)
 	if err != nil {
 		response.InternalError(c, "获取内容列表失败")
 		return

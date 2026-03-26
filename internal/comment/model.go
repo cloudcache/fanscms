@@ -5,6 +5,7 @@ import "time"
 // Comment represents a user or guest comment on a content item.
 type Comment struct {
 	ID         uint64    `gorm:"primaryKey;autoIncrement" json:"id"`
+	TenantID   uint64    `gorm:"index;default:0" json:"-"`
 	ContentID  uint64    `json:"content_id"`
 	UserID     *uint64   `json:"user_id,omitempty"`
 	GuestName  *string   `gorm:"type:varchar(128)" json:"guest_name,omitempty"`

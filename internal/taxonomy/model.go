@@ -5,6 +5,7 @@ import "time"
 // Category represents a content category with optional parent for tree structure.
 type Category struct {
 	ID          uint       `gorm:"primaryKey;autoIncrement" json:"id"`
+	TenantID    uint64     `gorm:"index;default:0" json:"-"`
 	Name        string     `gorm:"type:varchar(128)" json:"name"`
 	Slug        string     `gorm:"type:varchar(128);uniqueIndex" json:"slug"`
 	ParentID    *uint      `json:"parent_id,omitempty"`
@@ -17,6 +18,7 @@ type Category struct {
 // Tag represents a content tag.
 type Tag struct {
 	ID        uint      `gorm:"primaryKey;autoIncrement" json:"id"`
+	TenantID  uint64    `gorm:"index;default:0" json:"-"`
 	Name      string    `gorm:"type:varchar(128);uniqueIndex" json:"name"`
 	Slug      string    `gorm:"type:varchar(128);uniqueIndex" json:"slug"`
 	CreatedAt time.Time `json:"created_at"`

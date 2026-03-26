@@ -10,6 +10,7 @@ import (
 type Media struct {
 	ID          uint64         `gorm:"primaryKey;autoIncrement" json:"-"`
 	UUID        string         `gorm:"type:varchar(36);uniqueIndex" json:"id"`
+	TenantID    uint64         `gorm:"index;default:0" json:"-"`
 	UploaderID  uint64         `json:"-"`
 	Filename    string         `gorm:"type:varchar(255)" json:"filename"`
 	StoragePath string         `gorm:"type:varchar(512)" json:"-"`

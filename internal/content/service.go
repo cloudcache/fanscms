@@ -47,7 +47,7 @@ func (s *ContentService) List(params ContentListParams) ([]Content, int64, error
 }
 
 // Create creates a new content item.
-func (s *ContentService) Create(req CreateContentRequest, authorID uint64) (*Content, error) {
+func (s *ContentService) Create(req CreateContentRequest, authorID uint64, tenantID uint64) (*Content, error) {
 	slug := req.Slug
 	if slug == "" {
 		slug = utils.Slugify(req.Title)
@@ -74,6 +74,7 @@ func (s *ContentService) Create(req CreateContentRequest, authorID uint64) (*Con
 
 	content := &Content{
 		UUID:       uuid.New().String(),
+		TenantID:   tenantID,
 		Title:      req.Title,
 		Slug:       uniqueSlug,
 		AuthorID:   authorID,
@@ -277,14 +278,14 @@ func (s *ContentService) RollbackVersion(content *Content, targetVersion uint, e
 }
 
 // ListPublished returns published contents for public access.
-func (s *ContentService) ListPublished(page, perPage int, contentType string) ([]Content, int64, error) {
+func (s *ContentService) ListPublished(page, perPage int, contentType string, tenantID uint64) ([]Content, int64, error) {
 	if page < 1 {
 		page = 1
 	}
 	if perPage < 1 || perPage > 100 {
 		perPage = 20
 	}
-	return s.repo.ListPublished(page, perPage, contentType)
+	return s.repo.ListPublished(page, perPage, contentType, tenantID)
 }
 
 // CheckAccess determines whether a user can view a content based on visibility settings.
