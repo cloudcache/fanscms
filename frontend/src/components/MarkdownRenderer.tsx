@@ -12,27 +12,22 @@ interface MarkdownRendererProps {
 
 const PAYWALL_COMMENT = '<!-- 此内容需要订阅后查看 -->';
 
-// Lazy load rehype-highlight to avoid OOM during build
-// rehype-highlight v7 loads all highlight.js languages at once, causing memory issues
-function useRehypeHighlight() {
+function useRehypeHighlightLite() {
   const [plugin, setPlugin] = useState<any>(null);
-
   useEffect(() => {
-    import('rehype-highlight').then((mod) => {
+    import('@/lib/rehype-highlight-lite').then((mod) => {
       setPlugin(() => mod.default);
     });
   }, []);
-
   return plugin;
 }
 
 export default function MarkdownRenderer({ content }: MarkdownRendererProps) {
-  const rehypeHighlight = useRehypeHighlight();
-
-  // Memoize rehype plugins to avoid recreating on every render
-  const rehypePlugins = useMemo(() => {
-    return rehypeHighlight ? [rehypeRaw, rehypeHighlight] : [rehypeRaw];
-  }, [rehypeHighlight]);
+  const rehypeHighlightLite = useRehypeHighlightLite();
+  const rehypePlugins = useMemo(
+    () => (rehypeHighlightLite ? [rehypeRaw, rehypeHighlightLite] : [rehypeRaw]),
+    [rehypeHighlightLite]
+  );
 
   // Split content around paywall placeholder
   const paywallIndex = content.indexOf(PAYWALL_COMMENT);
