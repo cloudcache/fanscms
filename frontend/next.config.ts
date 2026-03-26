@@ -18,6 +18,19 @@ const nextConfig: NextConfig = {
       },
     ];
   },
+  // Optimize build memory usage
+  experimental: {
+    // Optimize package imports to reduce memory usage during build
+    optimizePackageImports: [
+      'lucide-react',
+      'date-fns',
+      'react-markdown',
+      'remark-gfm',
+      'rehype-raw',
+    ],
+  },
+  // Reduce source map memory in production
+  productionBrowserSourceMaps: false,
 };
 
 export default nextConfig;

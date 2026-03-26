@@ -1,9 +1,9 @@
 'use client';
 
+import { useMemo, useState, useEffect } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeRaw from 'rehype-raw';
-import rehypeHighlight from 'rehype-highlight';
 import PaywallBanner from '@/components/PaywallBanner';
 
 interface MarkdownRendererProps {
@@ -12,7 +12,28 @@ interface MarkdownRendererProps {
 
 const PAYWALL_COMMENT = '<!-- 此内容需要订阅后查看 -->';
 
+// Lazy load rehype-highlight to avoid OOM during build
+// rehype-highlight v7 loads all highlight.js languages at once, causing memory issues
+function useRehypeHighlight() {
+  const [plugin, setPlugin] = useState<any>(null);
+
+  useEffect(() => {
+    import('rehype-highlight').then((mod) => {
+      setPlugin(() => mod.default);
+    });
+  }, []);
+
+  return plugin;
+}
+
 export default function MarkdownRenderer({ content }: MarkdownRendererProps) {
+  const rehypeHighlight = useRehypeHighlight();
+
+  // Memoize rehype plugins to avoid recreating on every render
+  const rehypePlugins = useMemo(() => {
+    return rehypeHighlight ? [rehypeRaw, rehypeHighlight] : [rehypeRaw];
+  }, [rehypeHighlight]);
+
   // Split content around paywall placeholder
   const paywallIndex = content.indexOf(PAYWALL_COMMENT);
 
@@ -21,7 +42,7 @@ export default function MarkdownRenderer({ content }: MarkdownRendererProps) {
       <div className="article-content">
         <ReactMarkdown
           remarkPlugins={[remarkGfm]}
-          rehypePlugins={[rehypeRaw, rehypeHighlight]}
+          rehypePlugins={rehypePlugins}
         >
           {content}
         </ReactMarkdown>
@@ -36,7 +57,7 @@ export default function MarkdownRenderer({ content }: MarkdownRendererProps) {
     <div className="article-content">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
-        rehypePlugins={[rehypeRaw, rehypeHighlight]}
+        rehypePlugins={rehypePlugins}
       >
         {before}
       </ReactMarkdown>
@@ -45,7 +66,7 @@ export default function MarkdownRenderer({ content }: MarkdownRendererProps) {
         <div className="blur-sm select-none pointer-events-none" aria-hidden>
           <ReactMarkdown
             remarkPlugins={[remarkGfm]}
-            rehypePlugins={[rehypeRaw, rehypeHighlight]}
+            rehypePlugins={rehypePlugins}
           >
             {after}
           </ReactMarkdown>
