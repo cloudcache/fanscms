@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"cms/internal/block"
+	"cms/internal/build"
 	"cms/internal/content"
 	"cms/pkg/middleware"
 	"cms/pkg/response"
@@ -17,19 +18,21 @@ import (
 
 // CreatorHandler holds HTTP handlers for creator-related endpoints.
 type CreatorHandler struct {
-	service    *CreatorService
-	contentSvc *content.ContentService
-	mdSvc      *block.MarkdownService
-	db         *gorm.DB
+	service        *CreatorService
+	contentSvc     *content.ContentService
+	mdSvc          *block.MarkdownService
+	db             *gorm.DB
+	buildPublisher *build.BuildPublisher
 }
 
 // NewCreatorHandler creates a new CreatorHandler.
-func NewCreatorHandler(service *CreatorService, contentSvc *content.ContentService, mdSvc *block.MarkdownService, db *gorm.DB) *CreatorHandler {
+func NewCreatorHandler(service *CreatorService, contentSvc *content.ContentService, mdSvc *block.MarkdownService, db *gorm.DB, buildPublisher *build.BuildPublisher) *CreatorHandler {
 	return &CreatorHandler{
-		service:    service,
-		contentSvc: contentSvc,
-		mdSvc:      mdSvc,
-		db:         db,
+		service:        service,
+		contentSvc:     contentSvc,
+		mdSvc:          mdSvc,
+		db:             db,
+		buildPublisher: buildPublisher,
 	}
 }
 
@@ -419,9 +422,24 @@ func (h *CreatorHandler) UpdateMyContentStatus(c *gin.Context) {
 		return
 	}
 
-	if err := h.contentSvc.UpdateStatus(ct, req); err != nil {
+	if err := h.contentSvc.UpdateStatus(ct, req, false); err != nil {
+		if err == content.ErrModerationRequired {
+			// Content was redirected to review — save succeeded, inform creator
+			c.JSON(http.StatusOK, response.Response{
+				Code:    0,
+				Message: "内容已提交审核，等待管理员审批",
+				Data:    ct,
+			})
+			return
+		}
 		response.UnprocessableEntity(c, 42201, err.Error())
 		return
+	}
+
+	// Trigger build when content is actually published (not redirected to review)
+	if ct.Status == "published" && h.buildPublisher != nil {
+		h.buildPublisher.PublishBuild(c.Request.Context(), ct.TenantID, "publish",
+			build.WithContentIDs([]uint64{ct.ID}))
 	}
 
 	response.Success(c, ct)
@@ -862,3 +880,4 @@ func (h *CreatorHandler) getCreatorTenantID(c *gin.Context, userID uint64) uint6
 	}
 	return tenantID
 }
+

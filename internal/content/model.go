@@ -20,6 +20,7 @@ type Content struct {
 	Status        string         `gorm:"type:varchar(20);default:draft" json:"status"`
 	RenderMode    string         `gorm:"type:varchar(20);default:static" json:"render_mode"`
 	Visibility    string         `gorm:"type:varchar(20);default:public" json:"visibility"`
+	AdminNote     *string        `gorm:"type:text" json:"admin_note,omitempty"`
 	AccessPolicy  *string        `gorm:"type:json" json:"access_policy,omitempty"`
 	PricingRule   *string        `gorm:"type:json" json:"pricing_rule,omitempty"`
 	BlockFilePath *string        `gorm:"type:varchar(512)" json:"-"`

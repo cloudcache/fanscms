@@ -55,6 +55,15 @@ export default function NavigationSettingsPage() {
       setMessage('至少需要一个导航项');
       return;
     }
+    // Block dangerous URL schemes
+    const dangerous = valid.find((item) => {
+      const url = item.url.toLowerCase().trim();
+      return url.startsWith('javascript:') || url.startsWith('data:') || url.startsWith('vbscript:');
+    });
+    if (dangerous) {
+      setMessage('URL 不允许使用 javascript:、data: 或 vbscript: 协议');
+      return;
+    }
     setSaving(true);
     setMessage('');
     try {

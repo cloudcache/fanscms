@@ -704,6 +704,18 @@ class ApiClient {
     return this.request<ApiResponse<Content[]>>(`/users/profile/${username}/contents?page=${page}`);
   }
 
+  // ─────────────────────────── Public: Creator Sub-site ───────────────────────────
+
+  async getPublicSite(slug: string) {
+    return this.request<ApiResponse<Record<string, unknown>>>(`/site/${slug}`);
+  }
+
+  async getPublicSiteContents(slug: string, page = 1, perPage = 20, type?: string) {
+    let url = `/site/${slug}/contents?page=${page}&per_page=${perPage}`;
+    if (type) url += `&type=${type}`;
+    return this.request<ApiResponse<Content[]>>(url);
+  }
+
   // ─────────────────────────── Creator: Site Management ───────────────────────────
 
   async creatorGetSite() {
@@ -811,6 +823,23 @@ class ApiClient {
     return this.request<ApiResponse<MarketplaceTheme>>(`/admin/themes/marketplace/${id}/review`, {
       method: 'PUT',
       body: JSON.stringify({ status, note }),
+    });
+  }
+
+  // ─────────────────────────── Creator: Template Editing ───────────────────────────
+
+  async creatorGetTemplateTree() {
+    return this.request<ApiResponse<string[]>>('/creator/template-tree');
+  }
+
+  async creatorReadTemplate(path: string) {
+    return this.request<ApiResponse<{ path: string; content: string }>>(`/creator/templates/${path}`);
+  }
+
+  async creatorWriteTemplate(path: string, content: string) {
+    return this.request<ApiResponse<{ path: string }>>(`/creator/templates/${path}`, {
+      method: 'PUT',
+      body: JSON.stringify({ content }),
     });
   }
 }

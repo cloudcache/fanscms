@@ -25,6 +25,7 @@ type GoEngine struct {
 	funcMap    gotemplate.FuncMap
 	themePath  string
 	shortcodes map[string]*gotemplate.Template
+	sandboxed  bool // true = tenant mode, dangerous functions removed
 }
 
 // NewGoEngine creates a new GoEngine with built-in template functions.
@@ -34,6 +35,36 @@ func NewGoEngine() *GoEngine {
 		shortcodes: make(map[string]*gotemplate.Template),
 	}
 	e.registerBuiltinFuncs()
+	return e
+}
+
+// NewSandboxedGoEngine creates a GoEngine suitable for tenant templates.
+// It removes dangerous functions (safeHTML, safeCSS, safeJS) that can bypass
+// Go's auto-escaping, preventing XSS via tenant-uploaded templates.
+func NewSandboxedGoEngine() *GoEngine {
+	e := &GoEngine{
+		funcMap:    make(gotemplate.FuncMap),
+		shortcodes: make(map[string]*gotemplate.Template),
+		sandboxed:  true,
+	}
+	e.registerBuiltinFuncs()
+
+	// Remove dangerous escape-bypass functions
+	delete(e.funcMap, "safeHTML")
+	delete(e.funcMap, "safeCSS")
+	delete(e.funcMap, "safeJS")
+
+	// Replace with no-op versions that always escape
+	e.funcMap["safeHTML"] = func(s interface{}) string {
+		return fmt.Sprint(s) // returns plain string → auto-escaped by html/template
+	}
+	e.funcMap["safeCSS"] = func(s interface{}) string {
+		return fmt.Sprint(s)
+	}
+	e.funcMap["safeJS"] = func(s interface{}) string {
+		return fmt.Sprint(s)
+	}
+
 	return e
 }
 

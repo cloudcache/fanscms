@@ -234,7 +234,7 @@ export default function ConfigsPage() {
         {loading ? (
           [...Array(6)].map((_, i) => (
             <div key={i} className="px-5 py-4 border-b border-border-light animate-pulse flex items-center gap-4">
-              <div className="w-48 shrink-0">
+              <div className="shrink-0">
                 <div className="h-4 w-32 bg-bg-tertiary rounded" />
               </div>
               <div className="flex-1">

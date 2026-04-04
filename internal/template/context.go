@@ -8,9 +8,14 @@ import (
 // SiteContext holds global site data
 type SiteContext struct {
 	Title       string                 `json:"title"`
+	Tagline     string                 `json:"tagline"`
 	Description string                 `json:"description"`
 	BaseURL     string                 `json:"base_url"`
 	Language    string                 `json:"language"`
+	Logo        string                 `json:"logo"`
+	Favicon     string                 `json:"favicon"`
+	Cover       string                 `json:"cover"`
+	AccentColor string                 `json:"accent_color"`
 	Menus       map[string][]MenuItem  `json:"menus"`
 	Params      map[string]interface{} `json:"params"`
 	Categories  []CategoryContext      `json:"categories"`

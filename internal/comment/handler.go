@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"cms/internal/tenant"
 	"cms/pkg/middleware"
 	"cms/pkg/response"
 
@@ -77,7 +78,8 @@ func (h *CommentHandler) CreateComment(c *gin.Context) {
 
 	ipAddress := c.ClientIP()
 
-	comment, err := h.svc.CreateComment(contentID, userID, &req, ipAddress)
+	tenantID, _ := tenant.GetTenantID(c)
+	comment, err := h.svc.CreateComment(contentID, tenantID, userID, &req, ipAddress)
 	if err != nil {
 		response.InternalError(c, "创建评论失败")
 		return

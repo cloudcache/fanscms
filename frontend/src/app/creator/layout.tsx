@@ -24,6 +24,7 @@ import {
   Share2,
   Plug,
   CreditCard,
+  FileCode,
 } from 'lucide-react';
 
 const CREATOR_ROLES = ['creator', 'editor', 'admin', 'super_admin'];
@@ -42,6 +43,7 @@ const NAV_ITEMS: NavItem[] = [
   { type: 'divider', label: '外观' },
   { href: '/creator/themes', label: '主题管理', icon: Palette },
   { href: '/creator/themes/marketplace', label: '主题市场', icon: Store },
+  { href: '/creator/templates', label: '模板编辑', icon: FileCode },
   { type: 'divider', label: '设置' },
   { href: '/creator/settings', label: '基本设置', icon: Settings },
   { href: '/creator/settings/design', label: '外观设计', icon: Palette },

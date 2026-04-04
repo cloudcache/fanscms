@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { useParams } from 'next/navigation';
+import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
 import { api } from '@/lib/api';
 import type { UserProfile, Content, ApiResponse } from '@/types';
@@ -13,33 +14,57 @@ import {
   UserMinus,
   Calendar,
   FileText,
+  Globe,
+  ExternalLink,
 } from 'lucide-react';
 
-export default function CreatorProfilePage() {
+interface SiteInfo {
+  id: number;
+  slug: string;
+  name: string;
+  tagline?: string;
+  description?: string;
+  logo_url?: string;
+  cover_url?: string;
+  accent_color?: string;
+  language?: string;
+  creator_id: number;
+}
+
+export default function CreatorSitePage() {
   const params = useParams();
   const username = params.username as string;
   const { user: currentUser, isLoggedIn } = useAuth();
 
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [site, setSite] = useState<SiteInfo | null>(null);
   const [contents, setContents] = useState<Content[]>([]);
   const [loading, setLoading] = useState(true);
   const [isFollowing, setIsFollowing] = useState(false);
   const [followLoading, setFollowLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<'articles' | 'about'>('articles');
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const perPage = 20;
 
   const isSelf = currentUser?.username === username;
 
   useEffect(() => {
     let cancelled = false;
-    async function fetchProfile() {
+    async function fetchData() {
       try {
-        const [profileRes, contentsRes] = await Promise.all([
+        // Load profile and site info in parallel
+        const [profileRes, siteRes, contentsRes] = await Promise.all([
           api.getUserProfile(username) as Promise<ApiResponse<UserProfile>>,
-          api.getUserContents(username) as Promise<ApiResponse<Content[]>>,
+          api.getPublicSite(username).catch(() => null) as Promise<ApiResponse<SiteInfo> | null>,
+          api.getPublicSiteContents(username, 1, perPage).catch(() => ({ data: [], meta: { total: 0 } })) as Promise<ApiResponse<Content[]> & { meta?: { total: number } }>,
         ]);
         if (cancelled) return;
         setProfile(profileRes.data);
+        if (siteRes && (siteRes as ApiResponse<SiteInfo>).data) {
+          setSite((siteRes as ApiResponse<SiteInfo>).data);
+        }
         setContents(contentsRes.data || []);
+        setTotal((contentsRes as ApiResponse<Content[]> & { meta?: { total: number } }).meta?.total || 0);
 
         // Check follow status
         if (isLoggedIn && profileRes.data?.id && !isSelf) {
@@ -51,14 +76,26 @@ export default function CreatorProfilePage() {
           }
         }
       } catch (err) {
-        console.error('Failed to load profile:', err);
+        console.error('Failed to load site:', err);
       } finally {
         if (!cancelled) setLoading(false);
       }
     }
-    fetchProfile();
+    fetchData();
     return () => { cancelled = true; };
   }, [username, isLoggedIn, isSelf]);
+
+  // Load more
+  const loadMore = async () => {
+    const nextPage = page + 1;
+    try {
+      const res = (await api.getPublicSiteContents(username, nextPage, perPage)) as ApiResponse<Content[]>;
+      setContents((prev) => [...prev, ...(res.data || [])]);
+      setPage(nextPage);
+    } catch (err) {
+      console.error('Failed to load more:', err);
+    }
+  };
 
   const handleFollowToggle = async () => {
     if (!profile?.id || !isLoggedIn) return;
@@ -85,11 +122,11 @@ export default function CreatorProfilePage() {
       <div className="min-h-screen bg-bg pt-14">
         <div className="max-w-3xl mx-auto px-4 py-12">
           <div className="animate-pulse">
+            <div className="h-40 w-full bg-bg-tertiary rounded-xl mb-6" />
             <div className="flex items-center gap-5 mb-8">
               <div className="w-20 h-20 rounded-full bg-bg-tertiary" />
               <div className="flex-1">
                 <div className="h-6 w-40 bg-bg-tertiary rounded mb-2" />
-                <div className="h-4 w-24 bg-bg-tertiary rounded mb-2" />
                 <div className="h-4 w-60 bg-bg-tertiary rounded" />
               </div>
             </div>
@@ -118,36 +155,35 @@ export default function CreatorProfilePage() {
     );
   }
 
+  const siteName = site?.name || profile.display_name || profile.username;
+  const siteTagline = site?.tagline || profile.bio || '';
+  const accentColor = site?.accent_color || '#3b82f6';
+
   return (
     <div className="min-h-screen bg-bg pt-14">
-      <div className="max-w-3xl mx-auto px-4 py-12">
-        {/* Profile header */}
-        <div className="flex items-start gap-5 mb-8">
-          <Avatar
-            src={profile.avatar_url}
-            name={profile.display_name || profile.username}
-            size="lg"
-            className="!w-20 !h-20"
+      {/* Cover image */}
+      {site?.cover_url && (
+        <div className="w-full h-48 md:h-64 overflow-hidden">
+          <img
+            src={site.cover_url}
+            alt={siteName}
+            className="w-full h-full object-cover"
           />
-          <div className="flex-1 min-w-0">
-            <h1 className="text-2xl font-bold text-text">{profile.display_name || profile.username}</h1>
+        </div>
+      )}
+
+      <div className="max-w-3xl mx-auto px-4 py-8">
+        {/* Profile header */}
+        <div className="flex items-start gap-5 mb-2">
+          <Avatar
+            src={site?.logo_url || profile.avatar_url}
+            name={siteName}
+            size="lg"
+            className="!w-20 !h-20 -mt-10 border-4 border-bg rounded-full"
+          />
+          <div className="flex-1 min-w-0 pt-1">
+            <h1 className="text-2xl font-bold text-text">{siteName}</h1>
             <p className="text-text-secondary text-sm">@{profile.username}</p>
-            {profile.bio && (
-              <p className="text-text-secondary text-sm mt-2">{profile.bio}</p>
-            )}
-            <div className="flex items-center gap-4 mt-3 text-sm text-text-secondary">
-              <span className="flex items-center gap-1">
-                <Users size={14} />
-                <strong className="text-text">{profile.follower_count}</strong> 粉丝
-              </span>
-              <span>
-                <strong className="text-text">{profile.following_count}</strong> 关注
-              </span>
-              <span className="flex items-center gap-1">
-                <FileText size={14} />
-                <strong className="text-text">{profile.post_count}</strong> 文章
-              </span>
-            </div>
           </div>
 
           {/* Follow button */}
@@ -158,8 +194,9 @@ export default function CreatorProfilePage() {
               className={`inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium rounded-full transition-colors ${
                 isFollowing
                   ? 'border border-border text-text-secondary hover:border-red-300 hover:text-red-500'
-                  : 'bg-primary text-white hover:bg-primary-hover'
+                  : 'text-white hover:opacity-90'
               }`}
+              style={isFollowing ? {} : { backgroundColor: accentColor }}
             >
               {isFollowing ? (
                 <>
@@ -176,60 +213,56 @@ export default function CreatorProfilePage() {
           )}
         </div>
 
-        {/* Tab bar */}
-        <div className="border-b border-border mb-6">
-          <div className="flex gap-6">
-            <button
-              onClick={() => setActiveTab('articles')}
-              className={`pb-3 text-sm font-medium transition-colors border-b-2 ${
-                activeTab === 'articles'
-                  ? 'border-primary text-text'
-                  : 'border-transparent text-text-secondary hover:text-text'
-              }`}
-            >
-              文章
-            </button>
-            <button
-              onClick={() => setActiveTab('about')}
-              className={`pb-3 text-sm font-medium transition-colors border-b-2 ${
-                activeTab === 'about'
-                  ? 'border-primary text-text'
-                  : 'border-transparent text-text-secondary hover:text-text'
-              }`}
-            >
-              关于
-            </button>
-          </div>
+        {/* Tagline */}
+        {siteTagline && (
+          <p className="text-text-secondary text-sm mb-4 ml-[100px]">{siteTagline}</p>
+        )}
+
+        {/* Stats bar */}
+        <div className="flex items-center gap-4 text-sm text-text-secondary mb-8 pb-6 border-b border-border-light">
+          <span className="flex items-center gap-1">
+            <Users size={14} />
+            <strong className="text-text">{profile.follower_count}</strong> 粉丝
+          </span>
+          <span>
+            <strong className="text-text">{profile.following_count}</strong> 关注
+          </span>
+          <span className="flex items-center gap-1">
+            <FileText size={14} />
+            <strong className="text-text">{total || profile.post_count}</strong> 文章
+          </span>
+          <span className="flex items-center gap-1 ml-auto">
+            <Calendar size={14} />
+            加入于 {new Date(profile.created_at).toLocaleDateString('zh-CN', { year: 'numeric', month: 'long' })}
+          </span>
         </div>
 
-        {/* Tab content */}
-        {activeTab === 'articles' ? (
-          <div>
-            {contents.length === 0 ? (
-              <div className="py-16 text-center">
-                <FileText size={32} className="mx-auto text-text-muted mb-2" />
-                <p className="text-sm text-text-muted">还没有发布文章</p>
-              </div>
-            ) : (
-              <div className="divide-y divide-border-light">
-                {contents.map((content) => (
-                  <ArticleCard key={content.id} content={content} />
-                ))}
-              </div>
-            )}
+        {/* Content list */}
+        {contents.length === 0 ? (
+          <div className="py-16 text-center">
+            <FileText size={32} className="mx-auto text-text-muted mb-2" />
+            <p className="text-sm text-text-muted">还没有发布文章</p>
           </div>
         ) : (
-          <div className="py-8">
-            {profile.bio ? (
-              <p className="text-text leading-relaxed">{profile.bio}</p>
-            ) : (
-              <p className="text-text-muted text-sm">这位创作者还没有填写个人简介。</p>
-            )}
-            <div className="mt-6 text-sm text-text-muted flex items-center gap-1">
-              <Calendar size={14} />
-              加入于 {new Date(profile.created_at).toLocaleDateString('zh-CN', { year: 'numeric', month: 'long' })}
+          <>
+            <div className="divide-y divide-border-light">
+              {contents.map((content) => (
+                <ArticleCard key={content.id} content={content} linkPrefix={`/u/${username}/posts`} />
+              ))}
             </div>
-          </div>
+
+            {/* Load more */}
+            {contents.length < total && (
+              <div className="text-center mt-8">
+                <button
+                  onClick={loadMore}
+                  className="px-6 py-2 text-sm font-medium border border-border rounded-full text-text-secondary hover:bg-bg-secondary transition-colors"
+                >
+                  加载更多
+                </button>
+              </div>
+            )}
+          </>
         )}
       </div>
     </div>

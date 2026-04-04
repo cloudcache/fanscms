@@ -9,11 +9,13 @@ import (
 	"cms/internal/audit"
 	"cms/internal/auth"
 	"cms/internal/block"
+	"cms/internal/build"
 	"cms/internal/comment"
 	appconfig "cms/internal/config"
 	"cms/internal/content"
 	"cms/internal/creator"
 	"cms/internal/media"
+	"cms/internal/moderation"
 	"cms/internal/reaction"
 	"cms/internal/render"
 	"cms/internal/siteconfig"
@@ -23,9 +25,12 @@ import (
 	"cms/internal/tenant"
 	"cms/internal/user"
 	"cms/pkg/middleware"
+	"cms/pkg/mq"
 	"cms/pkg/storage"
 
 	"github.com/gin-gonic/gin"
+	"github.com/gin-gonic/gin/binding"
+	"github.com/go-playground/validator/v10"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 )
@@ -82,17 +87,11 @@ func main() {
 	subscriptionService := subscription.NewService(db, webhookSecret)
 	auditService := audit.NewService(db)
 	siteConfigService := siteconfig.NewService(db)
+	moderationResolver := moderation.NewResolver(db, siteConfigService)
+	contentService.SetModerator(moderationResolver)
+	commentService.SetModerator(moderationResolver)
 
-	// Init handlers
-	authHandler := auth.NewAuthHandler(authService)
-	userHandler := user.NewUserHandler(userService)
-	contentHandler := content.NewContentHandler(db)
-	markdownHandler := block.NewMarkdownHandler(markdownService)
-	mediaHandler := media.NewMediaHandler(mediaService)
-	taxonomyHandler := taxonomy.NewTaxonomyHandler(taxonomyService)
-	commentHandler := comment.NewCommentHandler(commentService)
-	reactionHandler := reaction.NewReactionHandler(reactionService)
-	subscriptionHandler := subscription.NewHandler(subscriptionService)
+	// SSG config (needed by content/creator handlers for build triggers)
 	ssgConfig := &render.SSGConfig{
 		EngineType:  cfg.Template.Engine,
 		ThemesDir:   cfg.Template.ThemesDir,
@@ -102,6 +101,42 @@ func main() {
 		ContentDir:  cfg.ContentFile.BasePath,
 		PerPage:     cfg.Template.PerPage,
 	}
+
+	// Init MQ publisher (optional — gracefully degrades if RabbitMQ not configured)
+	var buildPublisher *build.BuildPublisher
+	if cfg.RabbitMQ.Enabled && cfg.RabbitMQ.URL != "" {
+		mqConn, mqErr := mq.NewConnection(cfg.RabbitMQ.URL)
+		if mqErr != nil {
+			log.Printf("WARNING: failed to connect to RabbitMQ: %v — builds will use in-process fallback", mqErr)
+			buildPublisher = build.NewBuildPublisher(db, nil)
+		} else {
+			if topErr := mq.DeclareTopology(mqConn); topErr != nil {
+				log.Printf("WARNING: failed to declare MQ topology: %v", topErr)
+			}
+			pub, pubErr := mq.NewPublisher(mqConn)
+			if pubErr != nil {
+				log.Printf("WARNING: failed to create MQ publisher: %v", pubErr)
+				buildPublisher = build.NewBuildPublisher(db, nil)
+			} else {
+				buildPublisher = build.NewBuildPublisher(db, pub)
+				log.Println("RabbitMQ publisher initialized")
+			}
+		}
+	} else {
+		buildPublisher = build.NewBuildPublisher(db, nil)
+		log.Println("RabbitMQ not configured — build publisher in no-op mode")
+	}
+
+	// Init handlers
+	authHandler := auth.NewAuthHandler(authService)
+	userHandler := user.NewUserHandler(userService)
+	contentHandler := content.NewContentHandler(db, buildPublisher)
+	markdownHandler := block.NewMarkdownHandler(markdownService)
+	mediaHandler := media.NewMediaHandler(mediaService)
+	taxonomyHandler := taxonomy.NewTaxonomyHandler(taxonomyService)
+	commentHandler := comment.NewCommentHandler(commentService)
+	reactionHandler := reaction.NewReactionHandler(reactionService)
+	subscriptionHandler := subscription.NewHandler(subscriptionService)
 	renderHandler := render.NewRenderHandler(os.Getenv("INTERNAL_KEY"), db, ssgConfig)
 	themeManager := tmpl.NewThemeManager(cfg.Template.ThemesDir, cfg.Template.Theme)
 	themeHandler := tmpl.NewThemeHandler(themeManager)
@@ -109,19 +144,31 @@ func main() {
 	siteConfigHandler := siteconfig.NewHandler(siteConfigService)
 	adminDashHandler := admin.NewAdminHandler(db)
 
+	// Build system (API endpoints + webhook)
+	buildHandler := build.NewHandler(db, buildPublisher)
+	webhookHandler := build.NewWebhookHandler(db, buildPublisher)
+
 	// Creator system
 	creatorService := creator.NewCreatorService(db)
-	creatorHandler := creator.NewCreatorHandler(creatorService, contentService, markdownService, db)
+	creatorHandler := creator.NewCreatorHandler(creatorService, contentService, markdownService, db, buildPublisher)
 
 	// Tenant / sub-site system
 	tenantService := tenant.NewService(db)
-	tenantHandler := tenant.NewHandler(tenantService, db)
+	tenantHandler := tenant.NewHandler(tenantService, db, cfg.Template.ThemesDir, buildPublisher)
 
 	// Setup Gin
 	if cfg.Server.Mode == "release" {
 		gin.SetMode(gin.ReleaseMode)
 	}
 	r := gin.New()
+
+	// Register custom validators
+	if v, ok := binding.Validator.Engine().(*validator.Validate); ok {
+		_ = v.RegisterValidation("nav_url", func(fl validator.FieldLevel) bool {
+			return tenant.NavURLValidator(fl)
+		})
+	}
+
 	r.Use(gin.Recovery())
 	r.Use(middleware.RequestID())
 	r.Use(middleware.Logger())
@@ -171,6 +218,8 @@ func main() {
 	siteConfigHandler.RegisterRoutes(adminGroup)
 	themeHandler.RegisterRoutes(adminGroup)
 	creatorHandler.RegisterRoutes(authedGroup, creatorGroup, adminGroup)
+	buildHandler.RegisterRoutes(creatorGroup)
+	webhookHandler.RegisterRoutes(publicGroup)
 	tenantHandler.RegisterRoutes(creatorGroup, publicGroup, adminGroup)
 
 	// Internal routes (no auth, uses internal key)

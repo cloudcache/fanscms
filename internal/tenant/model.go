@@ -1,6 +1,8 @@
 package tenant
 
 import (
+	"reflect"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -46,6 +48,12 @@ type Tenant struct {
 	Timezone string `json:"timezone" gorm:"type:varchar(64);default:'Asia/Shanghai'"`
 	Locale   string `json:"locale" gorm:"type:varchar(10);default:'zh-CN'"`
 	PerPage  uint   `json:"per_page" gorm:"default:10"`
+
+	// Moderation
+	ContentModeration string  `json:"content_moderation" gorm:"type:enum('inherit','required','off');default:'inherit'"`
+	CommentModeration string  `json:"comment_moderation" gorm:"type:enum('inherit','required','off');default:'inherit'"`
+	SuspendReason     *string `json:"suspend_reason,omitempty" gorm:"type:text"`
+	SuspendMessage    *string `json:"suspend_message,omitempty" gorm:"type:text"`
 
 	// SEO & social & features (JSON)
 	Settings *string `json:"settings" gorm:"type:json"`
@@ -151,7 +159,7 @@ type ThemeInstallation struct {
 	ThemeID       uint64     `json:"theme_id"`
 	Version       string     `json:"version" gorm:"type:varchar(20)"`
 	OrderID       *uint64    `json:"order_id"`
-	InstalledAt   time.Time  `json:"installed_at"`
+	InstalledAt   time.Time  `json:"installed_at" gorm:"autoCreateTime"`
 	UninstalledAt *time.Time `json:"uninstalled_at"`
 
 	Theme *ThemeMarketplace `json:"theme,omitempty" gorm:"foreignKey:ThemeID"`
@@ -198,6 +206,7 @@ type UpdateSiteRequest struct {
 	Timezone    *string `json:"timezone" binding:"omitempty,max=64"`
 	Locale      *string `json:"locale" binding:"omitempty,max=10"`
 	PerPage     *uint   `json:"per_page" binding:"omitempty,min=1,max=100"`
+	Settings    *string `json:"settings"`
 }
 
 // UpdateDesignRequest is the body for PUT /creator/site/design
@@ -216,7 +225,17 @@ type UpdateNavigationRequest struct {
 
 type NavigationItem struct {
 	Label string `json:"label" binding:"required,max=64"`
-	URL   string `json:"url" binding:"required,max=512"`
+	URL   string `json:"url" binding:"required,max=512,nav_url"`
+}
+
+// NavURLValidator is a custom validator that rejects javascript: and data: URLs.
+// Accepts any interface with Field() returning reflect.Value (compatible with
+// go-playground/validator.FieldLevel).
+func NavURLValidator(fl interface{ Field() reflect.Value }) bool {
+	url := strings.ToLower(strings.TrimSpace(fl.Field().String()))
+	return !strings.HasPrefix(url, "javascript:") &&
+		!strings.HasPrefix(url, "data:") &&
+		!strings.HasPrefix(url, "vbscript:")
 }
 
 // UpdateSEORequest is the body for PUT /creator/site/seo
@@ -229,5 +248,23 @@ type UpdateSEORequest struct {
 // AddDomainRequest is the body for POST /creator/domains
 type AddDomainRequest struct {
 	Domain string `json:"domain" binding:"required,fqdn"`
+}
+
+// UpdateModerationRequest is the body for PUT /admin/tenants/:id/moderation
+type UpdateModerationRequest struct {
+	ContentModeration *string `json:"content_moderation" binding:"omitempty,oneof=inherit required off"`
+	CommentModeration *string `json:"comment_moderation" binding:"omitempty,oneof=inherit required off"`
+}
+
+// SuspendTenantRequest is the body for POST /admin/tenants/:id/suspend
+type SuspendTenantRequest struct {
+	Reason  string `json:"reason" binding:"required,max=1000"`
+	Message string `json:"message" binding:"required,max=2000"`
+}
+
+// AdminNoteRequest is the body for PUT /admin/contents/:id/admin-note
+type AdminNoteRequest struct {
+	AdminNote string `json:"admin_note" binding:"required,max=2000"`
+	Hidden    *bool  `json:"hidden"`
 }
 

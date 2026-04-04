@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"cms/internal/build"
 	"cms/pkg/middleware"
 	"cms/pkg/response"
 
@@ -23,7 +24,7 @@ type CreateContentRequest struct {
 	SEOMeta       json.RawMessage `json:"seo_meta"`
 	CategoryIDs   []uint          `json:"category_ids"`
 	TagIDs        []uint          `json:"tag_ids"`
-	Visibility    string          `json:"visibility" binding:"omitempty,oneof=public login_required subscribed tier_required purchased hidden"`
+	Visibility    string          `json:"visibility" binding:"omitempty,oneof=public login_required subscribed subscribers_only subscription_required tier_required purchased hidden"`
 	AccessPolicy  json.RawMessage `json:"access_policy"`
 	Excerpt       string          `json:"excerpt"`
 	CoverImageURL string          `json:"cover_image_url"`
@@ -37,7 +38,7 @@ type UpdateContentRequest struct {
 	CoverImageURL *string         `json:"cover_image_url"`
 	RenderMode    string          `json:"render_mode" binding:"omitempty,oneof=static dynamic hybrid markdown"`
 	Language      string          `json:"language"`
-	Visibility    string          `json:"visibility" binding:"omitempty,oneof=public login_required subscribed tier_required purchased hidden"`
+	Visibility    string          `json:"visibility" binding:"omitempty,oneof=public login_required subscribed subscribers_only subscription_required tier_required purchased hidden"`
 	SEOMeta       json.RawMessage `json:"seo_meta"`
 	AccessPolicy  json.RawMessage `json:"access_policy"`
 	CategoryIDs   *[]uint         `json:"category_ids"`
@@ -71,13 +72,17 @@ type ContentListParams struct {
 
 // ContentHandler contains HTTP handlers for content endpoints.
 type ContentHandler struct {
-	svc *ContentService
+	svc            *ContentService
+	db             *gorm.DB
+	buildPublisher *build.BuildPublisher
 }
 
 // NewContentHandler creates a new ContentHandler.
-func NewContentHandler(db *gorm.DB) *ContentHandler {
+func NewContentHandler(db *gorm.DB, buildPublisher *build.BuildPublisher) *ContentHandler {
 	return &ContentHandler{
-		svc: NewContentService(db),
+		svc:            NewContentService(db),
+		db:             db,
+		buildPublisher: buildPublisher,
 	}
 }
 
@@ -220,9 +225,15 @@ func (h *ContentHandler) UpdateContentStatus(c *gin.Context) {
 		return
 	}
 
-	if err := h.svc.UpdateStatus(content, req); err != nil {
+	if err := h.svc.UpdateStatus(content, req, true); err != nil {
 		response.UnprocessableEntity(c, 42201, err.Error())
 		return
+	}
+
+	// Trigger build when content is published
+	if content.Status == "published" && h.buildPublisher != nil {
+		h.buildPublisher.PublishBuild(c.Request.Context(), content.TenantID, "publish",
+			build.WithContentIDs([]uint64{content.ID}))
 	}
 
 	response.Success(c, content)

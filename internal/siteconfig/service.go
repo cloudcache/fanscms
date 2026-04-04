@@ -69,6 +69,19 @@ func (s *Service) Update(_ context.Context, key string, req *UpdateConfigRequest
 	return &cfg, nil
 }
 
+// GetBool retrieves a boolean config value by key. Returns the fallback if not found.
+func (s *Service) GetBool(_ context.Context, key string, fallback bool) bool {
+	var cfg SiteConfig
+	if err := s.db.Where("config_key = ?", key).First(&cfg).Error; err != nil {
+		return fallback
+	}
+	v, err := strconv.ParseBool(cfg.ConfigValue)
+	if err != nil {
+		return fallback
+	}
+	return v
+}
+
 // validateConfigValue checks that the raw string value conforms to the expected type.
 func validateConfigValue(valueType, value string) error {
 	switch valueType {

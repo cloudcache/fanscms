@@ -1,0 +1,102 @@
+package build
+
+import (
+	"cms/pkg/mq"
+	"context"
+	"log"
+	"sync"
+
+	amqp "github.com/rabbitmq/amqp091-go"
+	"gorm.io/gorm"
+)
+
+// WorkerPool manages a pool of build workers consuming from AMQP.
+type WorkerPool struct {
+	executor *Executor
+	consumer *mq.Consumer
+	db       *gorm.DB
+	size     int
+	sem      chan struct{}
+	wg       sync.WaitGroup
+}
+
+// WorkerPoolConfig holds configuration for the WorkerPool.
+type WorkerPoolConfig struct {
+	Executor *Executor
+	Consumer *mq.Consumer
+	DB       *gorm.DB
+	Size     int
+}
+
+// NewWorkerPool creates a new WorkerPool.
+func NewWorkerPool(cfg WorkerPoolConfig) *WorkerPool {
+	return &WorkerPool{
+		executor: cfg.Executor,
+		consumer: cfg.Consumer,
+		db:       cfg.DB,
+		size:     cfg.Size,
+		sem:      make(chan struct{}, cfg.Size),
+	}
+}
+
+// Start begins consuming and processing build messages.
+// Blocks until ctx is cancelled.
+func (p *WorkerPool) Start(ctx context.Context) {
+	log.Printf("[build] worker pool starting with %d workers", p.size)
+
+	p.consumer.Listen(func(msg *mq.BuildMessage, delivery amqp.Delivery) {
+		// Check if this job is superseded
+		if p.isSuperseded(msg) {
+			delivery.Ack(false)
+			log.Printf("[build] job %d superseded, skipping", msg.BuildJobID)
+			return
+		}
+
+		// Acquire semaphore slot
+		select {
+		case p.sem <- struct{}{}:
+		case <-ctx.Done():
+			delivery.Nack(false, true) // requeue on shutdown
+			return
+		}
+
+		p.wg.Add(1)
+		go func() {
+			defer p.wg.Done()
+			defer func() { <-p.sem }()
+
+			err := p.executor.Execute(ctx, *msg)
+			if err != nil {
+				if msg.RetryCount < msg.MaxRetry {
+					log.Printf("[build] job %d failed (retry %d/%d), nacking", msg.BuildJobID, msg.RetryCount, msg.MaxRetry)
+					delivery.Nack(false, false) // → DLX → retry
+				} else {
+					log.Printf("[build] job %d failed after %d retries, giving up", msg.BuildJobID, msg.MaxRetry)
+					delivery.Ack(false) // ack to remove from queue
+				}
+			} else {
+				delivery.Ack(false)
+			}
+		}()
+	})
+}
+
+// Shutdown waits for all in-flight builds to complete.
+func (p *WorkerPool) Shutdown() {
+	log.Printf("[build] shutting down worker pool, waiting for in-flight builds...")
+	p.wg.Wait()
+	log.Printf("[build] worker pool shut down")
+}
+
+// isSuperseded checks if the build job has been cancelled or replaced.
+func (p *WorkerPool) isSuperseded(msg *mq.BuildMessage) bool {
+	var status string
+	err := p.db.Table("build_jobs").
+		Select("status").
+		Where("id = ?", msg.BuildJobID).
+		Scan(&status).Error
+	if err != nil {
+		return false // can't determine, don't skip
+	}
+	return status == StatusCancelled
+}

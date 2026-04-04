@@ -10,6 +10,7 @@ import type { Content } from '@/types';
 
 interface ArticleCardProps {
   content: Content;
+  linkPrefix?: string; // e.g. "/u/alice/posts" — defaults to ""
 }
 
 function estimateReadTime(excerpt?: string): number {
@@ -31,7 +32,7 @@ function formatDate(dateStr?: string): string {
   }
 }
 
-export default function ArticleCard({ content }: ArticleCardProps) {
+export default function ArticleCard({ content, linkPrefix }: ArticleCardProps) {
   const {
     title,
     slug,
@@ -51,7 +52,7 @@ export default function ArticleCard({ content }: ArticleCardProps) {
   const comments = comment_count ?? 0;
 
   return (
-    <Link href={`/${slug}`} className="block group">
+    <Link href={linkPrefix ? `${linkPrefix}/${slug}` : `/${slug}`} className="block group">
       <article className="py-6 flex gap-5">
         {/* Text content */}
         <div className="flex-1 min-w-0">

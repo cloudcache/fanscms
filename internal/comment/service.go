@@ -1,21 +1,29 @@
 package comment
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
 	"cms/internal/config"
+	"cms/internal/moderation"
 )
 
 // CommentService provides business logic for comments.
 type CommentService struct {
-	repo *CommentRepository
-	cfg  *config.CommentConfig
+	repo      *CommentRepository
+	cfg       *config.CommentConfig
+	moderator *moderation.Resolver
 }
 
 // NewCommentService creates a new CommentService.
 func NewCommentService(repo *CommentRepository, cfg *config.CommentConfig) *CommentService {
 	return &CommentService{repo: repo, cfg: cfg}
+}
+
+// SetModerator injects the moderation resolver (called during server init).
+func (s *CommentService) SetModerator(m *moderation.Resolver) {
+	s.moderator = m
 }
 
 // GetContentIDBySlug resolves a content slug to its internal ID.
@@ -38,9 +46,14 @@ func (s *CommentService) ListPublicComments(contentID uint64) ([]Comment, error)
 
 // CreateComment creates a new comment.
 // If moderation is required, the status is set to "pending"; otherwise "approved".
-func (s *CommentService) CreateComment(contentID uint64, userID *uint64, req *CreateCommentRequest, ipAddress string) (*Comment, error) {
+func (s *CommentService) CreateComment(contentID uint64, tenantID uint64, userID *uint64, req *CreateCommentRequest, ipAddress string) (*Comment, error) {
 	status := "approved"
-	if s.cfg.ModerationRequired {
+	if s.moderator != nil {
+		if s.moderator.NeedsCommentModeration(context.Background(), tenantID) {
+			status = "pending"
+		}
+	} else if s.cfg.ModerationRequired {
+		// Fallback to global config if moderator not injected
 		status = "pending"
 	}
 

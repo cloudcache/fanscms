@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="{{ if .Site }}{{ .Site.Language }}{{ else }}zh{{ end }}">
+<head>
+    {{ template "partials/head.html" . }}
+</head>
+<body class="blog-theme">
+    {{ template "partials/header.html" . }}
+    <div class="site-container">
+        <main class="main-content">
+            {{ block "main" . }}{{ end }}
+        </main>
+        {{ template "partials/sidebar.html" . }}
+    </div>
+    {{ template "partials/footer.html" . }}
+</body>
+</html>

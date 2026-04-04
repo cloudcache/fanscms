@@ -1,15 +1,20 @@
 package content
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
 
+	"cms/internal/moderation"
 	"cms/pkg/utils"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
+
+// ErrModerationRequired is returned when content is redirected to review.
+var ErrModerationRequired = errors.New("内容已提交审核，等待管理员审批")
 
 // Allowed status transitions (state machine).
 var allowedTransitions = map[string][]string{
@@ -23,8 +28,9 @@ var allowedTransitions = map[string][]string{
 
 // ContentService contains business logic for content management.
 type ContentService struct {
-	repo *ContentRepository
-	db   *gorm.DB
+	repo      *ContentRepository
+	db        *gorm.DB
+	moderator *moderation.Resolver
 }
 
 // NewContentService creates a new ContentService.
@@ -33,6 +39,11 @@ func NewContentService(db *gorm.DB) *ContentService {
 		repo: NewContentRepository(db),
 		db:   db,
 	}
+}
+
+// SetModerator injects the moderation resolver (called during server init).
+func (s *ContentService) SetModerator(m *moderation.Resolver) {
+	s.moderator = m
 }
 
 // List returns a paginated and filtered list of contents.
@@ -205,14 +216,25 @@ func (s *ContentService) Update(content *Content, req UpdateContentRequest, edit
 }
 
 // UpdateStatus transitions the content status according to the state machine.
-func (s *ContentService) UpdateStatus(content *Content, req UpdateStatusRequest) error {
-	if !s.isValidTransition(content.Status, req.Status) {
-		return fmt.Errorf("invalid status transition from %q to %q", content.Status, req.Status)
+// If the caller is a creator (not admin) attempting draft→published and moderation
+// is required, the status is redirected to "review" and ErrModerationRequired is returned.
+func (s *ContentService) UpdateStatus(content *Content, req UpdateStatusRequest, isAdmin bool) error {
+	targetStatus := req.Status
+
+	// Moderation intercept: creator tries to publish, but review is required
+	if !isAdmin && content.Status == "draft" && targetStatus == "published" && s.moderator != nil {
+		if s.moderator.NeedsContentModeration(context.Background(), content.TenantID) {
+			targetStatus = "review"
+		}
 	}
 
-	content.Status = req.Status
+	if !s.isValidTransition(content.Status, targetStatus) {
+		return fmt.Errorf("invalid status transition from %q to %q", content.Status, targetStatus)
+	}
 
-	if req.Status == "published" && content.PublishedAt == nil {
+	content.Status = targetStatus
+
+	if targetStatus == "published" && content.PublishedAt == nil {
 		now := time.Now()
 		content.PublishedAt = &now
 	}
@@ -232,7 +254,15 @@ func (s *ContentService) UpdateStatus(content *Content, req UpdateStatusRequest)
 		content.ExpiredAt = &t
 	}
 
-	return s.repo.Update(content)
+	if err := s.repo.Update(content); err != nil {
+		return err
+	}
+
+	// Signal the caller that the status was redirected to review
+	if targetStatus == "review" && req.Status == "published" {
+		return ErrModerationRequired
+	}
+	return nil
 }
 
 // Delete performs a soft delete on a content.

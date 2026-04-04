@@ -1,10 +1,13 @@
 package render
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
+	"sync"
+	"time"
 
 	"cms/pkg/response"
 
@@ -17,6 +20,7 @@ import (
 type BuildRequest struct {
 	ContentIDs  []uint64 `json:"content_ids"`
 	FullRebuild bool     `json:"full_rebuild"`
+	TenantID    uint64   `json:"tenant_id"` // 0 = main site, >0 = specific tenant
 }
 
 // CachePurgeRequest represents a cache purge trigger.
@@ -25,23 +29,156 @@ type CachePurgeRequest struct {
 	PurgeAll bool     `json:"purge_all"`
 }
 
+// ──────────────────────────────────────────────────────
+// Build Scheduler — per-tenant concurrency + isolation
+// ──────────────────────────────────────────────────────
+
+const (
+	// MaxConcurrentBuilds limits total simultaneous SSG builds.
+	MaxConcurrentBuilds = 4
+	// BuildTimeout is the max time a single tenant build may run.
+	BuildTimeout = 5 * time.Minute
+	// MainSiteBuildTimeout is longer for full-site rebuilds.
+	MainSiteBuildTimeout = 15 * time.Minute
+)
+
+// BuildScheduler manages build concurrency with per-tenant dedup.
+type BuildScheduler struct {
+	mu           sync.Mutex
+	sem          chan struct{}          // concurrency semaphore
+	inFlight     map[uint64]bool       // tenant_id → currently building
+	db           *gorm.DB
+	ssgConfig    *SSGConfig
+}
+
+// NewBuildScheduler creates a build scheduler.
+func NewBuildScheduler(db *gorm.DB, ssgConfig *SSGConfig) *BuildScheduler {
+	return &BuildScheduler{
+		sem:       make(chan struct{}, MaxConcurrentBuilds),
+		inFlight:  make(map[uint64]bool),
+		db:        db,
+		ssgConfig: ssgConfig,
+	}
+}
+
+// global singleton (set in main.go via InitBuildScheduler)
+var globalScheduler *BuildScheduler
+
+// InitBuildScheduler initialises the global build scheduler.
+func InitBuildScheduler(db *gorm.DB, ssgConfig *SSGConfig) {
+	globalScheduler = NewBuildScheduler(db, ssgConfig)
+}
+
+// Enqueue submits a build request. If the same tenant already has a build
+// in flight, the request is dropped (dedup). Returns the build ID.
+func (s *BuildScheduler) Enqueue(req BuildRequest) (string, bool) {
+	s.mu.Lock()
+	tid := req.TenantID
+	if s.inFlight[tid] {
+		s.mu.Unlock()
+		log.Printf("[render] build for tenant %d already in flight — skipped", tid)
+		return "", false
+	}
+	s.inFlight[tid] = true
+	s.mu.Unlock()
+
+	buildID := uuid.New().String()
+	log.Printf("[render] build %s enqueued: tenant_id=%d content_ids=%v full_rebuild=%v",
+		buildID, req.TenantID, req.ContentIDs, req.FullRebuild)
+
+	go s.runBuild(buildID, req)
+	return buildID, true
+}
+
+// runBuild executes the build in a goroutine with panic recovery, timeout,
+// and concurrency limiting.
+func (s *BuildScheduler) runBuild(buildID string, req BuildRequest) {
+	// Release in-flight slot when done
+	defer func() {
+		s.mu.Lock()
+		delete(s.inFlight, req.TenantID)
+		s.mu.Unlock()
+	}()
+
+	// Panic recovery — a tenant template crash must NEVER take down the process
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[render] build %s PANIC (tenant %d): %v — recovered, other builds unaffected",
+				buildID, req.TenantID, r)
+		}
+	}()
+
+	// Acquire concurrency slot (blocks if at max)
+	s.sem <- struct{}{}
+	defer func() { <-s.sem }()
+
+	// Choose timeout
+	timeout := BuildTimeout
+	if req.TenantID == 0 {
+		timeout = MainSiteBuildTimeout
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	// Build in a channel so we can select on ctx.Done()
+	type buildResult struct {
+		result *BuildResult
+		err    error
+	}
+	ch := make(chan buildResult, 1)
+
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				ch <- buildResult{err: fmt.Errorf("panic during build: %v", r)}
+			}
+		}()
+		builder := NewSSGBuilder(s.db, s.ssgConfig)
+		res, err := builder.Build(req)
+		ch <- buildResult{result: res, err: err}
+	}()
+
+	select {
+	case <-ctx.Done():
+		log.Printf("[render] build %s TIMEOUT (tenant %d) after %v", buildID, req.TenantID, timeout)
+	case br := <-ch:
+		if br.err != nil {
+			log.Printf("[render] build %s FAILED (tenant %d): %v", buildID, req.TenantID, br.err)
+		} else {
+			log.Printf("[render] build %s completed (tenant %d): %d pages in %v (errors: %d)",
+				buildID, req.TenantID, br.result.PagesBuilt, br.result.Duration, len(br.result.Errors))
+			for _, e := range br.result.Errors {
+				log.Printf("[render] build %s warning: %s", buildID, e)
+			}
+		}
+	}
+}
+
+// ──────────────────────────────────────────────────────
+// HTTP Handlers
+// ──────────────────────────────────────────────────────
+
 type RenderHandler struct {
 	internalKey string
 	db          *gorm.DB
 	ssgConfig   *SSGConfig
+	scheduler   *BuildScheduler
 }
 
 func NewRenderHandler(internalKey string, db *gorm.DB, ssgConfig *SSGConfig) *RenderHandler {
+	sched := NewBuildScheduler(db, ssgConfig)
+	// Also set global scheduler for TriggerTenantBuild calls
+	globalScheduler = sched
 	return &RenderHandler{
 		internalKey: internalKey,
 		db:          db,
 		ssgConfig:   ssgConfig,
+		scheduler:   sched,
 	}
 }
 
 // TriggerBuild handles POST /internal/build.
-// It creates an SSGBuilder, launches the build asynchronously, and returns
-// immediately with a build_id the caller can use for tracking.
 func (h *RenderHandler) TriggerBuild(c *gin.Context) {
 	if !h.verifyInternalKey(c) {
 		return
@@ -53,23 +190,14 @@ func (h *RenderHandler) TriggerBuild(c *gin.Context) {
 		return
 	}
 
-	buildID := uuid.New().String()
-	log.Printf("[render] build %s queued: content_ids=%v full_rebuild=%v", buildID, req.ContentIDs, req.FullRebuild)
-
-	// Launch async build
-	go func() {
-		builder := NewSSGBuilder(h.db, h.ssgConfig)
-		result, err := builder.Build(req)
-		if err != nil {
-			log.Printf("[render] build %s FAILED: %v", buildID, err)
-			return
-		}
-		log.Printf("[render] build %s completed: %d pages in %v (errors: %d)",
-			result.BuildID, result.PagesBuilt, result.Duration, len(result.Errors))
-		for _, e := range result.Errors {
-			log.Printf("[render] build %s warning: %s", result.BuildID, e)
-		}
-	}()
+	buildID, ok := h.scheduler.Enqueue(req)
+	if !ok {
+		response.Success(c, gin.H{
+			"status":  "build_deduped",
+			"message": "该租户已有构建任务在执行中",
+		})
+		return
+	}
 
 	response.Success(c, gin.H{
 		"status":   "build_queued",
@@ -89,9 +217,7 @@ func (h *RenderHandler) CachePurge(c *gin.Context) {
 		return
 	}
 
-	// TODO: actual cache purge logic
 	log.Printf("[render] cache purge: keys=%v purge_all=%v", req.Keys, req.PurgeAll)
-
 	response.Success(c, gin.H{"status": "purge_queued"})
 }
 
@@ -103,6 +229,41 @@ func (h *RenderHandler) verifyInternalKey(c *gin.Context) bool {
 		return false
 	}
 	return true
+}
+
+// TriggerTenantBuild queues an async build for a specific tenant.
+// Called internally when a creator publishes or updates content.
+// Uses the global scheduler for panic isolation, dedup, and concurrency control.
+func TriggerTenantBuild(db *gorm.DB, ssgConfig *SSGConfig, tenantID uint64, contentIDs []uint64) {
+	req := BuildRequest{
+		TenantID:    tenantID,
+		ContentIDs:  contentIDs,
+		FullRebuild: len(contentIDs) == 0,
+	}
+
+	if globalScheduler != nil {
+		globalScheduler.Enqueue(req)
+		return
+	}
+
+	// Fallback if scheduler not initialised (should not happen in production)
+	buildID := uuid.New().String()
+	log.Printf("[render] tenant build %s (no scheduler, direct): tenant_id=%d", buildID, tenantID)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("[render] tenant build %s PANIC: %v", buildID, r)
+			}
+		}()
+		builder := NewSSGBuilder(db, ssgConfig)
+		result, err := builder.Build(req)
+		if err != nil {
+			log.Printf("[render] tenant build %s FAILED: %v", buildID, err)
+			return
+		}
+		log.Printf("[render] tenant build %s completed: %d pages in %v",
+			buildID, result.PagesBuilt, result.Duration)
+	}()
 }
 
 // Placeholder functions for marshaling

@@ -1,0 +1,32 @@
+<article class="card">
+  <a href="/{{ .Slug }}/" class="card-link">
+    {{ if .CoverImage }}
+    <div class="card-image">
+      <img src="{{ .CoverImage }}" alt="{{ .Title }}" loading="lazy" />
+    </div>
+    {{ else }}
+    <div class="card-image card-image-placeholder">
+      <div class="placeholder-icon">&#128196;</div>
+    </div>
+    {{ end }}
+    <div class="card-content">
+      {{ if .Categories }}
+      <div class="card-cats">
+        {{ range .Categories }}<span class="card-cat">{{ .Name }}</span>{{ end }}
+      </div>
+      {{ end }}
+      <h3 class="card-title">{{ .Title }}</h3>
+      {{ if .Excerpt }}
+      <p class="card-excerpt">{{ truncate .Excerpt 120 }}</p>
+      {{ end }}
+      <div class="card-meta">
+        {{ if .Author.AvatarURL }}
+        <img class="meta-avatar-sm" src="{{ .Author.AvatarURL }}" alt="{{ .Author.DisplayName }}" />
+        {{ end }}
+        <span>{{ .Author.DisplayName }}</span>
+        <span class="dot">&middot;</span>
+        <time datetime="{{ dateISO .PublishedAt }}">{{ formatDate .PublishedAt "Jan 2" }}</time>
+      </div>
+    </div>
+  </a>
+</article>

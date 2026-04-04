@@ -19,6 +19,17 @@ type Config struct {
 	Comment     CommentConfig     `yaml:"comment"`
 	Cache       CacheConfig       `yaml:"cache"`
 	Template    TemplateConfig    `yaml:"template"`
+	RabbitMQ    RabbitMQConfig    `yaml:"rabbitmq"`
+	Git         GitConfig         `yaml:"git"`
+}
+
+type RabbitMQConfig struct {
+	URL     string `yaml:"url"`
+	Enabled bool   `yaml:"enabled"` // false = fallback to in-process build
+}
+
+type GitConfig struct {
+	RepoBasePath string `yaml:"repo_base_path"`
 }
 
 type TemplateConfig struct {

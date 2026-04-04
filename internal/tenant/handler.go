@@ -1,8 +1,13 @@
 package tenant
 
 import (
+	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 
+	"cms/internal/build"
 	"cms/pkg/middleware"
 	"cms/pkg/response"
 
@@ -12,13 +17,15 @@ import (
 
 // Handler holds HTTP handlers for tenant/site/theme endpoints.
 type Handler struct {
-	service *Service
-	db      *gorm.DB
+	service        *Service
+	db             *gorm.DB
+	themesDir      string // base themes directory, e.g. "themes/"
+	buildPublisher *build.BuildPublisher
 }
 
 // NewHandler creates a new tenant handler.
-func NewHandler(service *Service, db *gorm.DB) *Handler {
-	return &Handler{service: service, db: db}
+func NewHandler(service *Service, db *gorm.DB, themesDir string, buildPublisher *build.BuildPublisher) *Handler {
+	return &Handler{service: service, db: db, themesDir: themesDir, buildPublisher: buildPublisher}
 }
 
 // RegisterRoutes registers all tenant-related routes on the given groups.
@@ -46,6 +53,15 @@ func (h *Handler) RegisterRoutes(
 	creatorGroup.DELETE("/themes/uninstall/:id", h.UninstallTheme)
 	creatorGroup.PUT("/themes/activate", h.ActivateTheme)
 
+	// --- Creator: Template Editing ---
+	creatorGroup.GET("/template-tree", h.ListTemplateFiles)
+	creatorGroup.GET("/templates/*path", h.ReadCreatorTemplate)
+	creatorGroup.PUT("/templates/*path", h.WriteCreatorTemplate)
+
+	// --- Public: Creator Sub-site ---
+	publicGroup.GET("/site/:slug", h.PublicGetSite)
+	publicGroup.GET("/site/:slug/contents", h.PublicListSiteContents)
+
 	// --- Public: Theme Marketplace ---
 	publicGroup.GET("/themes/marketplace", h.ListMarketplaceThemes)
 	publicGroup.GET("/themes/marketplace/:slug", h.GetMarketplaceTheme)
@@ -55,6 +71,13 @@ func (h *Handler) RegisterRoutes(
 	// --- Admin: Theme Marketplace Review ---
 	adminGroup.GET("/themes/marketplace", h.AdminListThemes)
 	adminGroup.PUT("/themes/marketplace/:id/review", h.AdminReviewTheme)
+
+	// --- Admin: Site Moderation & Control ---
+	adminGroup.GET("/tenants", h.AdminListTenants)
+	adminGroup.PUT("/tenants/:id/moderation", h.AdminUpdateModeration)
+	adminGroup.POST("/tenants/:id/suspend", h.AdminSuspendTenant)
+	adminGroup.POST("/tenants/:id/unsuspend", h.AdminUnsuspendTenant)
+	adminGroup.PUT("/contents/:id/admin-note", h.AdminSetContentNote)
 }
 
 // ─────────────────────────── Helper ───────────────────────────
@@ -345,6 +368,13 @@ func (h *Handler) ActivateTheme(c *gin.Context) {
 		response.InternalError(c, "切换主题失败")
 		return
 	}
+
+	// Trigger full rebuild after theme change
+	if h.buildPublisher != nil {
+		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "theme_change",
+			build.WithFullRebuild())
+	}
+
 	response.Success(c, updated)
 }
 
@@ -466,4 +496,401 @@ func (h *Handler) AdminReviewTheme(c *gin.Context) {
 		return
 	}
 	response.Success(c, theme)
+}
+
+// ─────────────────────────── Creator: Template Editing ───────────────────────────
+
+// getCreatorThemeDir resolves the theme directory for the current creator's tenant.
+func (h *Handler) getCreatorThemeDir(c *gin.Context) (layoutsDir string, ok bool) {
+	tenant, valid := h.getTenant(c)
+	if !valid {
+		return "", false
+	}
+
+	themeName := tenant.ThemeName
+	if themeName == "" {
+		themeName = "default"
+	}
+
+	layoutsDir = filepath.Join(h.themesDir, themeName, "layouts")
+	if _, err := os.Stat(layoutsDir); os.IsNotExist(err) {
+		response.NotFound(c, "主题目录不存在: "+themeName)
+		return "", false
+	}
+	return layoutsDir, true
+}
+
+// ListTemplateFiles handles GET /creator/templates/tree
+func (h *Handler) ListTemplateFiles(c *gin.Context) {
+	layoutsDir, ok := h.getCreatorThemeDir(c)
+	if !ok {
+		return
+	}
+
+	var files []string
+	err := filepath.Walk(layoutsDir, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			return nil
+		}
+		rel, _ := filepath.Rel(layoutsDir, path)
+		files = append(files, rel)
+		return nil
+	})
+	if err != nil {
+		response.InternalError(c, "遍历模板目录失败")
+		return
+	}
+	response.Success(c, files)
+}
+
+// ReadCreatorTemplate handles GET /creator/templates/*path
+func (h *Handler) ReadCreatorTemplate(c *gin.Context) {
+	layoutsDir, ok := h.getCreatorThemeDir(c)
+	if !ok {
+		return
+	}
+
+	relPath := strings.TrimPrefix(c.Param("path"), "/")
+	if relPath == "" {
+		response.BadRequest(c, "模板路径不能为空")
+		return
+	}
+
+	absPath := filepath.Join(layoutsDir, relPath)
+	if !strings.HasPrefix(filepath.Clean(absPath), filepath.Clean(layoutsDir)) {
+		response.Forbidden(c, "非法路径")
+		return
+	}
+
+	data, err := os.ReadFile(absPath)
+	if err != nil {
+		response.NotFound(c, "模板文件不存在: "+relPath)
+		return
+	}
+
+	response.Success(c, gin.H{
+		"path":    relPath,
+		"content": string(data),
+	})
+}
+
+// WriteCreatorTemplate handles PUT /creator/templates/*path
+func (h *Handler) WriteCreatorTemplate(c *gin.Context) {
+	layoutsDir, ok := h.getCreatorThemeDir(c)
+	if !ok {
+		return
+	}
+
+	relPath := strings.TrimPrefix(c.Param("path"), "/")
+	if relPath == "" {
+		response.BadRequest(c, "模板路径不能为空")
+		return
+	}
+
+	absPath := filepath.Join(layoutsDir, relPath)
+	if !strings.HasPrefix(filepath.Clean(absPath), filepath.Clean(layoutsDir)) {
+		response.Forbidden(c, "非法路径")
+		return
+	}
+
+	var body struct {
+		Content string `json:"content" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		response.BadRequest(c, "请求参数无效")
+		return
+	}
+
+	if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
+		response.InternalError(c, "创建目录失败")
+		return
+	}
+
+	if err := os.WriteFile(absPath, []byte(body.Content), 0o644); err != nil {
+		response.InternalError(c, "保存模板失败")
+		return
+	}
+
+	// Trigger build after template edit
+	tenant, ok := h.getTenant(c)
+	if ok && h.buildPublisher != nil {
+		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "template_edit")
+	}
+
+	response.Success(c, gin.H{"path": relPath})
+}
+
+// ──────────────────────────────────────────────────────
+// Public Sub-site API
+// ──────────────────────────────────────────────────────
+
+// resolveTenant tries tenant slug first, then falls back to creator username.
+func (h *Handler) resolveTenant(c *gin.Context) *Tenant {
+	slug := c.Param("slug")
+	t, err := h.service.GetBySlug(c.Request.Context(), slug)
+	if err == nil {
+		return t
+	}
+	// Fallback: look up by creator username
+	var tenant Tenant
+	err = h.db.Table("tenants").
+		Joins("JOIN users ON users.id = tenants.creator_id").
+		Where("users.username = ? AND tenants.deleted_at IS NULL", slug).
+		First(&tenant).Error
+	if err == nil {
+		return &tenant
+	}
+	return nil
+}
+
+// PublicGetSite returns public site info for a creator sub-site.
+// GET /site/:slug
+func (h *Handler) PublicGetSite(c *gin.Context) {
+	t := h.resolveTenant(c)
+	if t == nil {
+		response.NotFound(c, "站点不存在")
+		return
+	}
+
+	// Check if site is suspended or closed
+	if t.Status == "suspended" || t.Status == "closed" {
+		msg := "该站点已暂停服务"
+		if t.SuspendMessage != nil && *t.SuspendMessage != "" {
+			msg = *t.SuspendMessage
+		}
+		c.JSON(http.StatusForbidden, response.Response{
+			Code:    40301,
+			Message: msg,
+			Data: gin.H{
+				"slug":   t.Slug,
+				"name":   t.Name,
+				"status": t.Status,
+			},
+		})
+		return
+	}
+
+	// Return safe public fields only
+	response.Success(c, gin.H{
+		"id":           t.ID,
+		"slug":         t.Slug,
+		"name":         t.Name,
+		"tagline":      t.Tagline,
+		"description":  t.Description,
+		"logo_url":     t.LogoURL,
+		"favicon_url":  t.FaviconURL,
+		"cover_url":    t.CoverURL,
+		"accent_color": t.AccentColor,
+		"language":     t.Language,
+		"theme_name":   t.ThemeName,
+		"creator_id":   t.CreatorID,
+		"settings":     t.Settings,
+	})
+}
+
+// PublicListSiteContents returns published contents for a creator sub-site.
+// GET /site/:slug/contents?page=1&per_page=20&type=article
+func (h *Handler) PublicListSiteContents(c *gin.Context) {
+	t := h.resolveTenant(c)
+	if t == nil {
+		response.NotFound(c, "站点不存在")
+		return
+	}
+
+	page := 1
+	perPage := 20
+	if p := c.Query("page"); p != "" {
+		if v, err := strconv.Atoi(p); err == nil && v > 0 {
+			page = v
+		}
+	}
+	if pp := c.Query("per_page"); pp != "" {
+		if v, err := strconv.Atoi(pp); err == nil && v > 0 && v <= 100 {
+			perPage = v
+		}
+	}
+	contentType := c.Query("type")
+
+	var contents []struct {
+		ID            uint64  `json:"id"`
+		UUID          string  `json:"uuid"`
+		Title         string  `json:"title"`
+		Slug          string  `json:"slug"`
+		Excerpt       string  `json:"excerpt"`
+		CoverImageURL *string `json:"cover_image_url"`
+		Type          string  `json:"type"`
+		Visibility    string  `json:"visibility"`
+		AuthorID      uint64  `json:"author_id"`
+		CreatedAt     string  `json:"created_at"`
+		PublishedAt   *string `json:"published_at"`
+	}
+	var total int64
+
+	query := h.db.Table("contents").
+		Where("tenant_id = ? AND status = 'published' AND deleted_at IS NULL", t.ID)
+	if contentType != "" {
+		query = query.Where("type = ?", contentType)
+	}
+	query.Count(&total)
+	query.Order("created_at DESC").
+		Offset((page - 1) * perPage).
+		Limit(perPage).
+		Find(&contents)
+
+	response.SuccessWithMeta(c, contents, &response.Meta{
+		Page:    page,
+		PerPage: perPage,
+		Total:   total,
+	})
+}
+
+// ─────────────────────────── Admin: Site Moderation & Control ───────────────────────────
+
+// AdminListTenants handles GET /admin/tenants?page=1&per_page=20&status=active
+func (h *Handler) AdminListTenants(c *gin.Context) {
+	page, perPage := parsePagination(c)
+	status := c.Query("status")
+
+	var tenants []Tenant
+	var total int64
+
+	q := h.db.Model(&Tenant{})
+	if status != "" {
+		q = q.Where("status = ?", status)
+	}
+	q.Count(&total)
+	q.Order("id DESC").Offset((page - 1) * perPage).Limit(perPage).Find(&tenants)
+
+	response.SuccessWithMeta(c, tenants, &response.Meta{Page: page, PerPage: perPage, Total: total})
+}
+
+// AdminUpdateModeration handles PUT /admin/tenants/:id/moderation
+func (h *Handler) AdminUpdateModeration(c *gin.Context) {
+	tenantID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		response.BadRequest(c, "无效的站点 ID")
+		return
+	}
+
+	var req UpdateModerationRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	var t Tenant
+	if err := h.db.First(&t, tenantID).Error; err != nil {
+		response.NotFound(c, "站点不存在")
+		return
+	}
+
+	if req.ContentModeration != nil {
+		t.ContentModeration = *req.ContentModeration
+	}
+	if req.CommentModeration != nil {
+		t.CommentModeration = *req.CommentModeration
+	}
+
+	if err := h.db.Save(&t).Error; err != nil {
+		response.InternalError(c, "更新审核配置失败")
+		return
+	}
+	response.Success(c, t)
+}
+
+// AdminSuspendTenant handles POST /admin/tenants/:id/suspend
+func (h *Handler) AdminSuspendTenant(c *gin.Context) {
+	tenantID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		response.BadRequest(c, "无效的站点 ID")
+		return
+	}
+
+	var req SuspendTenantRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	var t Tenant
+	if err := h.db.First(&t, tenantID).Error; err != nil {
+		response.NotFound(c, "站点不存在")
+		return
+	}
+
+	t.Status = "suspended"
+	t.SuspendReason = &req.Reason
+	t.SuspendMessage = &req.Message
+
+	if err := h.db.Save(&t).Error; err != nil {
+		response.InternalError(c, "暂停站点失败")
+		return
+	}
+	response.Success(c, t)
+}
+
+// AdminUnsuspendTenant handles POST /admin/tenants/:id/unsuspend
+func (h *Handler) AdminUnsuspendTenant(c *gin.Context) {
+	tenantID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		response.BadRequest(c, "无效的站点 ID")
+		return
+	}
+
+	var t Tenant
+	if err := h.db.First(&t, tenantID).Error; err != nil {
+		response.NotFound(c, "站点不存在")
+		return
+	}
+
+	if t.Status != "suspended" {
+		response.BadRequest(c, "站点当前状态非暂停，无法恢复")
+		return
+	}
+
+	t.Status = "active"
+	t.SuspendReason = nil
+	t.SuspendMessage = nil
+
+	if err := h.db.Save(&t).Error; err != nil {
+		response.InternalError(c, "恢复站点失败")
+		return
+	}
+	response.Success(c, t)
+}
+
+// AdminSetContentNote handles PUT /admin/contents/:id/admin-note
+func (h *Handler) AdminSetContentNote(c *gin.Context) {
+	contentID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		response.BadRequest(c, "无效的内容 ID")
+		return
+	}
+
+	var req AdminNoteRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	updates := map[string]interface{}{
+		"admin_note": req.AdminNote,
+	}
+	if req.Hidden != nil && *req.Hidden {
+		updates["status"] = "hidden"
+	}
+
+	result := h.db.Table("contents").Where("id = ? AND deleted_at IS NULL", contentID).Updates(updates)
+	if result.Error != nil {
+		response.InternalError(c, "更新管理员备注失败")
+		return
+	}
+	if result.RowsAffected == 0 {
+		response.NotFound(c, "内容不存在")
+		return
+	}
+	response.Success(c, nil)
 }

@@ -1,0 +1,85 @@
+package build
+
+import (
+	"os"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+// BuilderConfig is the configuration for the standalone build service.
+type BuilderConfig struct {
+	Database DatabaseConfig  `yaml:"database"`
+	RabbitMQ RabbitMQConfig  `yaml:"rabbitmq"`
+	Git      GitConfig       `yaml:"git"`
+	Build    BuildConfig     `yaml:"build"`
+	Template TemplateSection `yaml:"template"`
+}
+
+type DatabaseConfig struct {
+	DSN          string `yaml:"dsn"`
+	MaxOpenConns int    `yaml:"max_open_conns"`
+	MaxIdleConns int    `yaml:"max_idle_conns"`
+}
+
+type RabbitMQConfig struct {
+	URL string `yaml:"url"`
+}
+
+type GitConfig struct {
+	RepoBasePath string `yaml:"repo_base_path"`
+}
+
+type BuildConfig struct {
+	OutputPath  string        `yaml:"output_path"`
+	TmpPath     string        `yaml:"tmp_path"`
+	WorkerCount int           `yaml:"worker_count"`
+	Timeout     time.Duration `yaml:"timeout"`
+}
+
+type TemplateSection struct {
+	ThemesDir string `yaml:"themes_dir"`
+}
+
+func LoadBuilderConfig(path string) (*BuilderConfig, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	expanded := os.ExpandEnv(string(data))
+
+	cfg := &BuilderConfig{}
+	if err := yaml.Unmarshal([]byte(expanded), cfg); err != nil {
+		return nil, err
+	}
+
+	setBuilderDefaults(cfg)
+	return cfg, nil
+}
+
+func setBuilderDefaults(cfg *BuilderConfig) {
+	if cfg.Git.RepoBasePath == "" {
+		cfg.Git.RepoBasePath = "./repos"
+	}
+	if cfg.Build.OutputPath == "" {
+		cfg.Build.OutputPath = "./public"
+	}
+	if cfg.Build.TmpPath == "" {
+		cfg.Build.TmpPath = "./tmp"
+	}
+	if cfg.Build.WorkerCount == 0 {
+		cfg.Build.WorkerCount = 4
+	}
+	if cfg.Build.Timeout == 0 {
+		cfg.Build.Timeout = 5 * time.Minute
+	}
+	if cfg.Template.ThemesDir == "" {
+		cfg.Template.ThemesDir = "./themes"
+	}
+	if cfg.Database.MaxOpenConns == 0 {
+		cfg.Database.MaxOpenConns = 20
+	}
+	if cfg.Database.MaxIdleConns == 0 {
+		cfg.Database.MaxIdleConns = 5
+	}
+}

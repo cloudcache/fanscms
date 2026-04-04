@@ -100,6 +100,11 @@ func (m *ThemeManager) SetActiveTheme(name string) error {
 	return nil
 }
 
+// GetThemesDir returns the base themes directory.
+func (m *ThemeManager) GetThemesDir() string {
+	return m.themesDir
+}
+
 // GetThemePath returns the full filesystem path to the active theme directory.
 func (m *ThemeManager) GetThemePath() string {
 	return filepath.Join(m.themesDir, m.active)

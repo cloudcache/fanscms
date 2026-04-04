@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -107,6 +108,9 @@ func (s *Service) UpdateSite(ctx context.Context, tenantID uint64, req *UpdateSi
 	}
 	if req.PerPage != nil {
 		updates["per_page"] = *req.PerPage
+	}
+	if req.Settings != nil {
+		updates["settings"] = *req.Settings
 	}
 
 	if len(updates) == 0 {
@@ -391,9 +395,10 @@ func (s *Service) InstallTheme(ctx context.Context, tenantID, themeID uint64) (*
 	}
 
 	install := &ThemeInstallation{
-		TenantID: tenantID,
-		ThemeID:  themeID,
-		Version:  theme.Version,
+		TenantID:    tenantID,
+		ThemeID:     themeID,
+		Version:     theme.Version,
+		InstalledAt: time.Now(),
 	}
 
 	err = s.db.WithContext(ctx).Create(install).Error

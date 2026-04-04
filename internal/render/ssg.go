@@ -2,6 +2,7 @@ package render
 
 import (
 	"bytes"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	stdhtml "html"
@@ -39,6 +40,29 @@ type SSGConfig struct {
 	BaseURL     string
 	ContentDir  string
 	PerPage     int
+	TenantID    uint64 // 0 = global build, >0 = per-tenant build
+	TenantSlug  string // e.g. "alice" → output to public/@alice/
+}
+
+// TenantBuildConfig holds tenant-specific overrides loaded from the tenants table.
+type TenantBuildConfig struct {
+	TenantID    uint64
+	Slug        string
+	Name        string
+	Tagline     string
+	Description string
+	LogoURL     string
+	FaviconURL  string
+	CoverURL    string
+	AccentColor string
+	Language    string
+	PerPage     int
+	ThemeMode   string
+	ThemeEngine string
+	ThemeName   string
+	ThemeID     *uint64
+	CustomCSS   string
+	Settings    string // JSON
 }
 
 // ContentRecord is the denormalised row fetched from the database for each
@@ -89,6 +113,9 @@ type SSGBuilder struct {
 	baseURL      string
 	contentDir   string
 	perPage      int
+	tenantID     uint64
+	tenantSlug   string
+	tenantCfg    *TenantBuildConfig // nil for main site
 	md           goldmark.Markdown
 }
 
@@ -121,6 +148,8 @@ func NewSSGBuilder(db *gorm.DB, cfg *SSGConfig) *SSGBuilder {
 		baseURL:      strings.TrimRight(cfg.BaseURL, "/"),
 		contentDir:   cfg.ContentDir,
 		perPage:      cfg.PerPage,
+		tenantID:     cfg.TenantID,
+		tenantSlug:   cfg.TenantSlug,
 		md:           md,
 	}
 }
@@ -130,9 +159,43 @@ func (b *SSGBuilder) Build(req BuildRequest) (*BuildResult, error) {
 	start := time.Now()
 	buildID := uuid.New().String()
 
+	// Use request-level tenant_id if set (overrides config-level)
+	tenantID := b.tenantID
+	if req.TenantID > 0 {
+		tenantID = req.TenantID
+	}
+
 	result := &BuildResult{
 		BuildID:   buildID,
 		OutputDir: b.outputDir,
+	}
+
+	// 0. Load tenant config if building for a specific tenant
+	if tenantID > 0 {
+		tcfg, err := b.loadTenantConfig(tenantID)
+		if err != nil {
+			return nil, fmt.Errorf("load tenant config: %w", err)
+		}
+		b.tenantCfg = tcfg
+		b.tenantID = tenantID
+		b.tenantSlug = tcfg.Slug
+
+		// Override output dir and base URL from tenant
+		b.outputDir = filepath.Join(b.outputDir, "@"+tcfg.Slug)
+		b.baseURL = strings.TrimRight(b.baseURL, "/") + "/@" + tcfg.Slug
+
+		// Override theme if tenant has a custom one
+		if tcfg.ThemeName != "" && tcfg.ThemeName != "default" {
+			b.themeManager = template.NewThemeManager(
+				b.themeManager.GetThemesDir(),
+				tcfg.ThemeName,
+			)
+		}
+
+		// Override per_page
+		if tcfg.PerPage > 0 {
+			b.perPage = tcfg.PerPage
+		}
 	}
 
 	// 1. Load theme
@@ -155,7 +218,7 @@ func (b *SSGBuilder) Build(req BuildRequest) (*BuildResult, error) {
 		return nil, fmt.Errorf("build site context: %w", err)
 	}
 
-	// 4. Query content records
+	// 4. Query content records (filtered by tenant_id)
 	var contents []ContentRecord
 	if req.FullRebuild || len(req.ContentIDs) == 0 {
 		contents, err = b.queryAllPublished()
@@ -229,8 +292,19 @@ type goEngine struct {
 func (b *SSGBuilder) initEngine() (template.Engine, error) {
 	layoutsPath := b.themeManager.GetLayoutsPath()
 
+	// Tenant builds use a sandboxed safeHTML that does NOT bypass auto-escaping.
+	// This prevents XSS from malicious tenant templates.
+	safeHTMLFunc := func(s string) htmltemplate.HTML { return htmltemplate.HTML(s) }
+	if b.tenantID > 0 && b.tenantID != 1 { // tenant != main site → sandbox
+		safeHTMLFunc = func(s string) htmltemplate.HTML {
+			// Return as plain string type so html/template auto-escapes it.
+			// We wrap in HTML only after escaping.
+			return htmltemplate.HTML(htmltemplate.HTMLEscapeString(s))
+		}
+	}
+
 	funcMap := htmltemplate.FuncMap{
-		"safeHTML": func(s string) htmltemplate.HTML { return htmltemplate.HTML(s) },
+		"safeHTML": safeHTMLFunc,
 		"now":      func() time.Time { return time.Now() },
 		"upper":    strings.ToUpper,
 		"lower":    strings.ToLower,
@@ -333,6 +407,31 @@ func (e *goEngine) RenderString(tmplStr string, ctx interface{}) (string, error)
 // Site context
 // ---------------------------------------------------------------------------
 
+// loadTenantConfig fetches tenant-specific configuration from the database.
+func (b *SSGBuilder) loadTenantConfig(tenantID uint64) (*TenantBuildConfig, error) {
+	var cfg TenantBuildConfig
+	err := b.db.Raw(`
+		SELECT id AS tenant_id, slug, name,
+		       COALESCE(tagline, '') AS tagline,
+		       COALESCE(description, '') AS description,
+		       COALESCE(logo_url, '') AS logo_url,
+		       COALESCE(favicon_url, '') AS favicon_url,
+		       COALESCE(cover_url, '') AS cover_url,
+		       accent_color, language, per_page,
+		       theme_mode, theme_engine, theme_name, theme_id,
+		       COALESCE(custom_css, '') AS custom_css,
+		       COALESCE(settings, '{}') AS settings
+		FROM tenants WHERE id = ? AND deleted_at IS NULL
+	`, tenantID).Scan(&cfg).Error
+	if err != nil {
+		return nil, err
+	}
+	if cfg.TenantID == 0 {
+		return nil, fmt.Errorf("tenant %d not found", tenantID)
+	}
+	return &cfg, nil
+}
+
 func (b *SSGBuilder) buildSiteContext() (*template.SiteContext, error) {
 	site := &template.SiteContext{
 		BaseURL:   b.baseURL,
@@ -341,51 +440,110 @@ func (b *SSGBuilder) buildSiteContext() (*template.SiteContext, error) {
 		Menus:     make(map[string][]template.MenuItem),
 	}
 
-	// Load site title/description from site_configs table
-	type siteKV struct {
-		Key   string `gorm:"column:config_key"`
-		Value string `gorm:"column:config_value"`
-	}
-	var kvs []siteKV
-	b.db.Raw("SELECT config_key, config_value FROM site_configs WHERE config_key IN ('site_title','site_description','language')").Scan(&kvs)
-	for _, kv := range kvs {
-		switch kv.Key {
-		case "site_title":
-			site.Title = kv.Value
-		case "site_description":
-			site.Description = kv.Value
-		case "language":
-			site.Language = kv.Value
+	// Per-tenant build: load from tenant record
+	if b.tenantCfg != nil {
+		tcfg := b.tenantCfg
+		site.Title = tcfg.Name
+		site.Tagline = tcfg.Tagline
+		site.Description = tcfg.Description
+		site.Logo = tcfg.LogoURL
+		site.Favicon = tcfg.FaviconURL
+		site.Cover = tcfg.CoverURL
+		site.AccentColor = tcfg.AccentColor
+		site.Language = tcfg.Language
+		if site.Language == "" {
+			site.Language = "zh"
+		}
+
+		// Parse navigation from tenant settings JSON
+		b.loadTenantNavigation(site, tcfg.Settings)
+	} else {
+		// Global build: load from site_configs table
+		type siteKV struct {
+			Key   string `gorm:"column:config_key"`
+			Value string `gorm:"column:config_value"`
+		}
+		var kvs []siteKV
+		b.db.Raw("SELECT config_key, config_value FROM site_configs WHERE config_key IN ('site_title','site_description','language')").Scan(&kvs)
+		for _, kv := range kvs {
+			switch kv.Key {
+			case "site_title":
+				site.Title = kv.Value
+			case "site_description":
+				site.Description = kv.Value
+			case "language":
+				site.Language = kv.Value
+			}
+		}
+		if site.Title == "" {
+			site.Title = "My Site"
+		}
+		if site.Language == "" {
+			site.Language = "en"
 		}
 	}
-	if site.Title == "" {
-		site.Title = "My Site"
-	}
-	if site.Language == "" {
-		site.Language = "en"
-	}
 
-	// Load categories
-	b.db.Raw(`
+	// Load categories (filtered by tenant if applicable)
+	catQuery := `
 		SELECT c.id, c.name, c.slug, c.parent_id,
 		       COUNT(cc.content_id) AS count
 		FROM categories c
 		LEFT JOIN content_categories cc ON cc.category_id = c.id
+		%s
 		GROUP BY c.id
-		ORDER BY c.name
-	`).Scan(&site.Categories)
+		ORDER BY c.name`
+	if b.tenantID > 0 {
+		catQuery = fmt.Sprintf(catQuery, fmt.Sprintf("WHERE c.tenant_id = %d", b.tenantID))
+	} else {
+		catQuery = fmt.Sprintf(catQuery, "")
+	}
+	b.db.Raw(catQuery).Scan(&site.Categories)
 
-	// Load tags
-	b.db.Raw(`
+	// Load tags (filtered by tenant if applicable)
+	tagQuery := `
 		SELECT t.id, t.name, t.slug,
 		       COUNT(ct.content_id) AS count
 		FROM tags t
 		LEFT JOIN content_tags ct ON ct.tag_id = t.id
+		%s
 		GROUP BY t.id
-		ORDER BY t.name
-	`).Scan(&site.Tags)
+		ORDER BY t.name`
+	if b.tenantID > 0 {
+		tagQuery = fmt.Sprintf(tagQuery, fmt.Sprintf("WHERE t.tenant_id = %d", b.tenantID))
+	} else {
+		tagQuery = fmt.Sprintf(tagQuery, "")
+	}
+	b.db.Raw(tagQuery).Scan(&site.Tags)
 
 	return site, nil
+}
+
+// loadTenantNavigation parses the navigation array from tenant settings JSON.
+func (b *SSGBuilder) loadTenantNavigation(site *template.SiteContext, settingsJSON string) {
+	if settingsJSON == "" || settingsJSON == "{}" {
+		return
+	}
+	var settings struct {
+		Navigation []struct {
+			Label string `json:"label"`
+			URL   string `json:"url"`
+		} `json:"navigation"`
+	}
+	if err := json.Unmarshal([]byte(settingsJSON), &settings); err != nil {
+		log.Printf("[ssg] warn: failed to parse tenant settings: %v", err)
+		return
+	}
+	main := make([]template.MenuItem, 0, len(settings.Navigation))
+	for i, nav := range settings.Navigation {
+		main = append(main, template.MenuItem{
+			Name:   nav.Label,
+			URL:    nav.URL,
+			Weight: i + 1,
+		})
+	}
+	if len(main) > 0 {
+		site.Menus["main"] = main
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -393,11 +551,23 @@ func (b *SSGBuilder) buildSiteContext() (*template.SiteContext, error) {
 // ---------------------------------------------------------------------------
 
 func (b *SSGBuilder) queryAllPublished() ([]ContentRecord, error) {
-	return b.queryContents("c.status = 'published'", nil)
+	where := "c.status = 'published'"
+	var args []interface{}
+	if b.tenantID > 0 {
+		where += " AND c.tenant_id = ?"
+		args = append(args, b.tenantID)
+	}
+	return b.queryContents(where, args)
 }
 
 func (b *SSGBuilder) queryByIDs(ids []uint64) ([]ContentRecord, error) {
-	return b.queryContents("c.id IN ?", []interface{}{ids})
+	where := "c.id IN ?"
+	args := []interface{}{ids}
+	if b.tenantID > 0 {
+		where += " AND c.tenant_id = ?"
+		args = append(args, b.tenantID)
+	}
+	return b.queryContents(where, args)
 }
 
 func (b *SSGBuilder) queryContents(where string, args []interface{}) ([]ContentRecord, error) {
@@ -494,86 +664,98 @@ func (b *SSGBuilder) queryContents(where string, args []interface{}) ([]ContentR
 
 func (b *SSGBuilder) buildSinglePages(site *template.SiteContext, contents []ContentRecord) error {
 	for i, c := range contents {
-		rawMD, err := b.readContentFile(c)
-		if err != nil {
-			log.Printf("[ssg] warn: cannot read content file for %q: %v", c.Slug, err)
-			continue
-		}
-
-		// Process shortcodes
-		processed, _ := b.processShortcodes(rawMD, nil)
-
-		// Convert markdown to HTML
-		rendered := b.renderMarkdown(processed)
-
-		publishedAt := time.Time{}
-		if c.PublishedAt != nil {
-			publishedAt = *c.PublishedAt
-		}
-
-		ctx := &template.PageContext{
-			Site:         site,
-			Title:        c.Title,
-			Slug:         c.Slug,
-			Content:      htmltemplate.HTML(rendered),
-			RawContent:   rawMD,
-			Excerpt:      c.Excerpt,
-			CoverImage:   c.CoverImage,
-			Author: template.AuthorContext{
-				ID:          uint(c.AuthorID),
-				DisplayName: c.AuthorName,
-				AvatarURL:   c.AuthorAvatar,
-			},
-			Type:         c.Type,
-			PublishedAt:  publishedAt,
-			UpdatedAt:    c.UpdatedAt,
-			Categories:   c.Categories,
-			Tags:         c.Tags,
-			ReadTime:     estimateReadTime(rawMD),
-			Reactions:    c.Reactions,
-			CommentCount: c.CommentCount,
-			Visibility:   c.Visibility,
-			RequiredTier: c.RequiredTier,
-			Language:     c.Language,
-			Version:      c.Version,
-			Params:       make(map[string]interface{}),
-		}
-
-		// Prev / next links
-		if i > 0 {
-			p := contents[i-1]
-			pa := time.Time{}
-			if p.PublishedAt != nil {
-				pa = *p.PublishedAt
-			}
-			ctx.NextPost = &template.PageSummary{Title: p.Title, Slug: p.Slug, PublishedAt: pa}
-		}
-		if i < len(contents)-1 {
-			n := contents[i+1]
-			na := time.Time{}
-			if n.PublishedAt != nil {
-				na = *n.PublishedAt
-			}
-			ctx.PrevPost = &template.PageSummary{Title: n.Title, Slug: n.Slug, PublishedAt: na}
-		}
-
-		// Choose layout: {type}/single.html or _default/single.html
-		layoutName := c.Type + "/single.html"
-		if !b.engine.HasTemplate(layoutName) {
-			layoutName = "_default/single.html"
-		}
-
-		out, err := b.engine.Render(layoutName, ctx)
-		if err != nil {
-			return fmt.Errorf("render single %q: %w", c.Slug, err)
-		}
-
-		outPath := filepath.Join(b.outputDir, c.Slug, "index.html")
-		if err := writeFile(outPath, out); err != nil {
-			return err
+		if err := b.buildOneSinglePage(site, contents, i, c); err != nil {
+			// Log but continue — one page failure must not halt the build.
+			log.Printf("[ssg] warn: failed to build page %q (tenant %d): %v", c.Slug, b.tenantID, err)
 		}
 	}
 	return nil
+}
+
+// buildOneSinglePage renders a single content page. Isolated with defer/recover
+// so a template panic in one page cannot crash the build loop.
+func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []ContentRecord, i int, c ContentRecord) (retErr error) {
+	defer func() {
+		if r := recover(); r != nil {
+			retErr = fmt.Errorf("PANIC rendering %q: %v", c.Slug, r)
+		}
+	}()
+
+	rawMD, err := b.readContentFile(c)
+	if err != nil {
+		return fmt.Errorf("read content file: %w", err)
+	}
+
+	// Process shortcodes
+	processed, _ := b.processShortcodes(rawMD, nil)
+
+	// Convert markdown to HTML
+	rendered := b.renderMarkdown(processed)
+
+	publishedAt := time.Time{}
+	if c.PublishedAt != nil {
+		publishedAt = *c.PublishedAt
+	}
+
+	ctx := &template.PageContext{
+		Site:         site,
+		Title:        c.Title,
+		Slug:         c.Slug,
+		Content:      htmltemplate.HTML(rendered),
+		RawContent:   rawMD,
+		Excerpt:      c.Excerpt,
+		CoverImage:   c.CoverImage,
+		Author: template.AuthorContext{
+			ID:          uint(c.AuthorID),
+			DisplayName: c.AuthorName,
+			AvatarURL:   c.AuthorAvatar,
+		},
+		Type:         c.Type,
+		PublishedAt:  publishedAt,
+		UpdatedAt:    c.UpdatedAt,
+		Categories:   c.Categories,
+		Tags:         c.Tags,
+		ReadTime:     estimateReadTime(rawMD),
+		Reactions:    c.Reactions,
+		CommentCount: c.CommentCount,
+		Visibility:   c.Visibility,
+		RequiredTier: c.RequiredTier,
+		Language:     c.Language,
+		Version:      c.Version,
+		Params:       make(map[string]interface{}),
+	}
+
+	// Prev / next links
+	if i > 0 {
+		p := contents[i-1]
+		pa := time.Time{}
+		if p.PublishedAt != nil {
+			pa = *p.PublishedAt
+		}
+		ctx.NextPost = &template.PageSummary{Title: p.Title, Slug: p.Slug, PublishedAt: pa}
+	}
+	if i < len(contents)-1 {
+		n := contents[i+1]
+		na := time.Time{}
+		if n.PublishedAt != nil {
+			na = *n.PublishedAt
+		}
+		ctx.PrevPost = &template.PageSummary{Title: n.Title, Slug: n.Slug, PublishedAt: na}
+	}
+
+	// Choose layout: {type}/single.html or _default/single.html
+	layoutName := c.Type + "/single.html"
+	if !b.engine.HasTemplate(layoutName) {
+		layoutName = "_default/single.html"
+	}
+
+	out, err := b.engine.Render(layoutName, ctx)
+	if err != nil {
+		return fmt.Errorf("render single %q: %w", c.Slug, err)
+	}
+
+	outPath := filepath.Join(b.outputDir, c.Slug, "index.html")
+	return writeFile(outPath, out)
 }
 
 // ---------------------------------------------------------------------------
