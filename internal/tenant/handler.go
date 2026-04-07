@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"cms/internal/build"
+	"cms/internal/caddy"
+	"cms/internal/plangate"
 	"cms/pkg/middleware"
 	"cms/pkg/response"
 
@@ -21,11 +23,28 @@ type Handler struct {
 	db             *gorm.DB
 	themesDir      string // base themes directory, e.g. "themes/"
 	buildPublisher *build.BuildPublisher
+	gate           *plangate.Gate
+	caddy          *caddy.Manager
 }
 
 // NewHandler creates a new tenant handler.
-func NewHandler(service *Service, db *gorm.DB, themesDir string, buildPublisher *build.BuildPublisher) *Handler {
-	return &Handler{service: service, db: db, themesDir: themesDir, buildPublisher: buildPublisher}
+func NewHandler(service *Service, db *gorm.DB, themesDir string, buildPublisher *build.BuildPublisher, gate *plangate.Gate, caddyMgr *caddy.Manager) *Handler {
+	return &Handler{service: service, db: db, themesDir: themesDir, buildPublisher: buildPublisher, gate: gate, caddy: caddyMgr}
+}
+
+// gateError sends a 403 response with plan gate details.
+func gateError(c *gin.Context, result *plangate.GateResult) {
+	c.JSON(http.StatusForbidden, response.Response{
+		Code:    40310,
+		Message: result.Message,
+		Data: gin.H{
+			"feature":     result.Feature,
+			"current":     result.Current,
+			"limit":       result.Limit,
+			"plan_name":   result.PlanName,
+			"upgrade_url": result.UpgradeURL,
+		},
+	})
 }
 
 // RegisterRoutes registers all tenant-related routes on the given groups.
@@ -33,7 +52,16 @@ func (h *Handler) RegisterRoutes(
 	creatorGroup *gin.RouterGroup,
 	publicGroup *gin.RouterGroup,
 	adminGroup *gin.RouterGroup,
+	authedGroup ...*gin.RouterGroup,
 ) {
+	// --- Authed: Visitor subscription endpoints (requires login, not creator) ---
+	if len(authedGroup) > 0 && authedGroup[0] != nil {
+		ag := authedGroup[0]
+		ag.POST("/site/:slug/subscribe", h.VisitorSubscribe)
+		ag.GET("/my-subscriptions", h.VisitorMySubscriptions)
+		ag.POST("/my-subscriptions/:id/cancel", h.VisitorCancelSubscription)
+	}
+
 	// --- Creator: Site Management ---
 	creatorGroup.GET("/site", h.GetSite)
 	creatorGroup.PUT("/site", h.UpdateSite)
@@ -78,6 +106,30 @@ func (h *Handler) RegisterRoutes(
 	adminGroup.POST("/tenants/:id/suspend", h.AdminSuspendTenant)
 	adminGroup.POST("/tenants/:id/unsuspend", h.AdminUnsuspendTenant)
 	adminGroup.PUT("/contents/:id/admin-note", h.AdminSetContentNote)
+
+	// --- Admin: Creator Plans ---
+	adminGroup.GET("/creator-plans", h.AdminListCreatorPlans)
+	adminGroup.POST("/creator-plans", h.AdminCreateCreatorPlan)
+	adminGroup.PUT("/creator-plans/:id", h.AdminUpdateCreatorPlan)
+	adminGroup.PUT("/creator-plans/:id/status", h.AdminUpdateCreatorPlanStatus)
+	adminGroup.GET("/creator-plans/:id/subscribers", h.AdminListPlanSubscribers)
+	adminGroup.POST("/tenants/:id/assign-plan", h.AdminAssignPlan)
+
+	// --- Creator: Plan Info & Visitor Plans ---
+	creatorGroup.GET("/plan", h.CreatorGetPlan)
+	creatorGroup.GET("/visitor-plans", h.CreatorListVisitorPlans)
+	creatorGroup.POST("/visitor-plans", h.CreatorCreateVisitorPlan)
+	creatorGroup.PUT("/visitor-plans/:id", h.CreatorUpdateVisitorPlan)
+	creatorGroup.PUT("/visitor-plans/:id/status", h.CreatorUpdateVisitorPlanStatus)
+	creatorGroup.DELETE("/visitor-plans/:id", h.CreatorDeleteVisitorPlan)
+
+	// --- Creator: Payment Gateway Settings ---
+	creatorGroup.GET("/payment-settings", h.CreatorGetPaymentSettings)
+	creatorGroup.PUT("/payment-settings", h.CreatorUpdatePaymentSettings)
+
+	// --- Public: Creator Plans & Visitor Plans ---
+	publicGroup.GET("/creator-plans", h.PublicListCreatorPlans)
+	publicGroup.GET("/site/:slug/plans", h.PublicListVisitorPlans)
 }
 
 // ─────────────────────────── Helper ───────────────────────────
@@ -159,6 +211,14 @@ func (h *Handler) UpdateDesign(c *gin.Context) {
 		return
 	}
 
+	// Plan gate: check custom_branding when custom_css is provided
+	if req.CustomCSS != nil && *req.CustomCSS != "" {
+		if result, err := h.gate.CanUseFeature(c.Request.Context(), tenant.ID, "custom_branding"); err == nil && !result.Allowed {
+			gateError(c, result)
+			return
+		}
+	}
+
 	updated, err := h.service.UpdateDesign(c.Request.Context(), tenant.ID, &req)
 	if err != nil {
 		response.InternalError(c, "更新设计配置失败")
@@ -233,6 +293,12 @@ func (h *Handler) AddDomain(c *gin.Context) {
 		return
 	}
 
+	// Plan gate: check custom_domains quota
+	if result, err := h.gate.CheckQuota(c.Request.Context(), tenant.ID, "custom_domains"); err == nil && !result.Allowed {
+		gateError(c, result)
+		return
+	}
+
 	var req AddDomainRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "请求参数无效: "+err.Error())
@@ -260,10 +326,20 @@ func (h *Handler) DeleteDomain(c *gin.Context) {
 		return
 	}
 
+	// Get domain name before deleting (for Caddy removal)
+	var domainName string
+	h.db.Raw("SELECT domain FROM tenant_domains WHERE id = ? AND tenant_id = ?", domainID, tenant.ID).Scan(&domainName)
+
 	if err := h.service.DeleteDomain(c.Request.Context(), tenant.ID, domainID); err != nil {
 		response.InternalError(c, "删除域名失败")
 		return
 	}
+
+	// Remove from Caddy
+	if domainName != "" && h.caddy != nil {
+		h.caddy.RemoveDomain(domainName)
+	}
+
 	response.Success(c, nil)
 }
 
@@ -285,6 +361,15 @@ func (h *Handler) VerifyDomain(c *gin.Context) {
 		response.InternalError(c, "验证域名失败")
 		return
 	}
+
+	// If domain is now verified/active, add to Caddy for auto-SSL
+	if domain.SSLStatus == "active" && h.caddy != nil {
+		if caddyErr := h.caddy.AddDomain(domain.Domain); caddyErr != nil {
+			// Non-fatal: log but don't fail the request
+			c.Set("caddy_warning", caddyErr.Error())
+		}
+	}
+
 	response.Success(c, domain)
 }
 
@@ -697,6 +782,19 @@ func (h *Handler) PublicListSiteContents(c *gin.Context) {
 	t := h.resolveTenant(c)
 	if t == nil {
 		response.NotFound(c, "站点不存在")
+		return
+	}
+
+	// Block access if site is suspended or closed
+	if t.Status == "suspended" || t.Status == "closed" {
+		msg := "该站点已暂停服务"
+		if t.SuspendMessage != nil && *t.SuspendMessage != "" {
+			msg = *t.SuspendMessage
+		}
+		c.JSON(http.StatusForbidden, response.Response{
+			Code:    40301,
+			Message: msg,
+		})
 		return
 	}
 

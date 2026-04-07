@@ -388,12 +388,42 @@ func (s *Service) ListInstalledThemes(ctx context.Context, tenantID uint64) ([]T
 }
 
 // InstallTheme installs a marketplace theme for a tenant.
+// If the theme was previously uninstalled, it re-activates the existing record.
 func (s *Service) InstallTheme(ctx context.Context, tenantID, themeID uint64) (*ThemeInstallation, error) {
 	theme, err := s.getThemeByID(ctx, themeID)
 	if err != nil {
 		return nil, fmt.Errorf("主题不存在")
 	}
 
+	// Check for existing record (including previously uninstalled)
+	var existing ThemeInstallation
+	err = s.db.WithContext(ctx).
+		Where("tenant_id = ? AND theme_id = ?", tenantID, themeID).
+		First(&existing).Error
+
+	if err == nil {
+		// Record exists
+		if existing.UninstalledAt == nil {
+			// Already installed and active — return as-is (idempotent)
+			_ = s.db.WithContext(ctx).Preload("Theme").First(&existing, existing.ID).Error
+			return &existing, nil
+		}
+		// Previously uninstalled — re-activate
+		existing.UninstalledAt = nil
+		existing.Version = theme.Version
+		existing.InstalledAt = time.Now()
+		if err := s.db.WithContext(ctx).Save(&existing).Error; err != nil {
+			return nil, err
+		}
+		// Increment install count
+		s.db.WithContext(ctx).Model(&ThemeMarketplace{}).
+			Where("id = ?", themeID).
+			UpdateColumn("install_count", gorm.Expr("install_count + 1"))
+		_ = s.db.WithContext(ctx).Preload("Theme").First(&existing, existing.ID).Error
+		return &existing, nil
+	}
+
+	// No existing record — create new
 	install := &ThemeInstallation{
 		TenantID:    tenantID,
 		ThemeID:     themeID,
@@ -401,8 +431,7 @@ func (s *Service) InstallTheme(ctx context.Context, tenantID, themeID uint64) (*
 		InstalledAt: time.Now(),
 	}
 
-	err = s.db.WithContext(ctx).Create(install).Error
-	if err != nil {
+	if err := s.db.WithContext(ctx).Create(install).Error; err != nil {
 		return nil, err
 	}
 
@@ -411,6 +440,7 @@ func (s *Service) InstallTheme(ctx context.Context, tenantID, themeID uint64) (*
 		Where("id = ?", themeID).
 		UpdateColumn("install_count", gorm.Expr("install_count + 1"))
 
+	_ = s.db.WithContext(ctx).Preload("Theme").First(install, install.ID).Error
 	return install, nil
 }
 

@@ -1,9 +1,11 @@
 package subscription
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"cms/pkg/middleware"
 	"cms/pkg/response"
@@ -43,6 +45,67 @@ func (h *Handler) RegisterRoutes(public, authed, admin *gin.RouterGroup) {
 // RegisterWebhookRoutes registers webhook routes that do not require authentication.
 func (h *Handler) RegisterWebhookRoutes(rg *gin.RouterGroup) {
 	rg.POST("/webhooks/payment", h.PaymentWebhook)
+	rg.POST("/webhooks/x402", h.X402PaymentVerify)
+}
+
+// X402PaymentVerify handles POST /webhooks/x402
+// Called by the frontend after a wallet payment is completed.
+// Payload: {"order_no": "...", "tx_hash": "0x...", "chain": "base", "payer_address": "0x..."}
+func (h *Handler) X402PaymentVerify(c *gin.Context) {
+	body, err := c.GetRawData()
+	if err != nil {
+		response.BadRequest(c, "读取请求体失败")
+		return
+	}
+
+	var proof struct {
+		OrderNo      string `json:"order_no"`
+		TxHash       string `json:"tx_hash"`
+		Chain        string `json:"chain"`
+		PayerAddress string `json:"payer_address"`
+	}
+	if err := json.Unmarshal(body, &proof); err != nil {
+		response.BadRequest(c, "请求参数无效")
+		return
+	}
+
+	if proof.OrderNo == "" || proof.TxHash == "" {
+		response.BadRequest(c, "缺少 order_no 或 tx_hash")
+		return
+	}
+
+	// Build PaidAt: use X-Payment-Time header or current time
+	paidAt := c.GetHeader("X-Payment-Time")
+	if paidAt == "" {
+		paidAt = time.Now().Format(time.RFC3339)
+	}
+
+	// Process payment using existing pipeline, skip HMAC (x402 uses on-chain proof)
+	payload := &PaymentWebhookPayload{
+		OrderNo: proof.OrderNo,
+		TradeNo: proof.TxHash,
+		Status:  "paid",
+		PaidAt:  paidAt,
+	}
+
+	err = h.svc.processPaymentNoSig(c.Request.Context(), payload)
+	if err != nil {
+		if errors.Is(err, ErrOrderAlreadyHandled) {
+			response.Success(c, nil) // idempotent
+			return
+		}
+		if errors.Is(err, ErrOrderNotFound) {
+			response.NotFound(c, "订单不存在")
+			return
+		}
+		response.InternalError(c, "支付处理失败: "+err.Error())
+		return
+	}
+
+	response.Success(c, map[string]string{
+		"message": "支付确认成功",
+		"tx_hash": proof.TxHash,
+	})
 }
 
 // ListAllProducts handles GET /admin/subscription-products (admin, all products).

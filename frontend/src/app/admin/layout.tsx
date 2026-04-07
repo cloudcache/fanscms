@@ -28,6 +28,9 @@ import {
   Hammer,
   ClipboardList,
   Ticket,
+  Globe,
+  Crown,
+  Wallet,
 } from 'lucide-react';
 
 const ALLOWED_ROLES = ['admin', 'editor', 'super_admin'];
@@ -46,9 +49,12 @@ const NAV_ITEMS: NavItem[] = [
   { type: 'divider', label: '创作者管理' },
   { href: '/admin/creator-applications', label: '申请审批', icon: ClipboardList },
   { href: '/admin/creator-invitations', label: '邀请码', icon: Ticket },
+  { href: '/admin/tenants', label: '站点管理', icon: Globe },
+  { href: '/admin/creator-plans', label: '创作者计划', icon: Crown },
   { href: '/admin/media', label: '媒体库', icon: Image },
   { href: '/admin/products', label: '订阅产品', icon: CreditCard },
   { href: '/admin/orders', label: '订单管理', icon: ShoppingCart },
+  { href: '/admin/payment', label: '支付设置', icon: Wallet },
   { href: '/admin/configs', label: '站点配置', icon: Settings },
   { type: 'divider', label: '外观与构建' },
   { href: '/admin/themes', label: '主题管理', icon: Palette },

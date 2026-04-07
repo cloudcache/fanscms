@@ -1,0 +1,797 @@
+package tenant
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"cms/internal/plangate"
+	"cms/pkg/middleware"
+	"cms/pkg/response"
+
+	"github.com/gin-gonic/gin"
+)
+
+// ═══════════════════════════ Admin: Creator Plans ═══════════════════════════
+
+// AdminListCreatorPlans handles GET /admin/creator-plans
+func (h *Handler) AdminListCreatorPlans(c *gin.Context) {
+	var plans []plangate.CreatorPlan
+	q := h.db.Order("sort_order ASC, id ASC")
+
+	if status := c.Query("status"); status != "" {
+		q = q.Where("status = ?", status)
+	}
+
+	if err := q.Find(&plans).Error; err != nil {
+		response.InternalError(c, "查询创作者计划失败")
+		return
+	}
+	response.Success(c, plans)
+}
+
+// AdminCreateCreatorPlan handles POST /admin/creator-plans
+func (h *Handler) AdminCreateCreatorPlan(c *gin.Context) {
+	var req plangate.CreateCreatorPlanRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	featuresJSON, err := json.Marshal(req.Features)
+	if err != nil {
+		response.InternalError(c, "序列化功能配置失败")
+		return
+	}
+
+	plan := plangate.CreatorPlan{
+		Name:         req.Name,
+		Slug:         req.Slug,
+		Description:  req.Description,
+		Price:        req.Price,
+		Currency:     req.Currency,
+		BillingCycle: req.BillingCycle,
+		TrialDays:    req.TrialDays,
+		Features:     string(featuresJSON),
+		SortOrder:    req.SortOrder,
+		IsDefault:    req.IsDefault,
+		Highlight:    req.Highlight,
+		Status:       "active",
+	}
+	if plan.Currency == "" {
+		plan.Currency = "CNY"
+	}
+
+	// If this plan is marked as default, clear other defaults
+	if req.IsDefault {
+		h.db.Model(&plangate.CreatorPlan{}).Where("is_default = ?", true).Update("is_default", false)
+	}
+
+	if err := h.db.Create(&plan).Error; err != nil {
+		if isDuplicateError(err) {
+			response.BadRequest(c, "计划 slug 已存在")
+			return
+		}
+		response.InternalError(c, "创建计划失败")
+		return
+	}
+	response.Success(c, plan)
+}
+
+// AdminUpdateCreatorPlan handles PUT /admin/creator-plans/:id
+func (h *Handler) AdminUpdateCreatorPlan(c *gin.Context) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil {
+		response.BadRequest(c, "无效的计划 ID")
+		return
+	}
+
+	var plan plangate.CreatorPlan
+	if err := h.db.First(&plan, id).Error; err != nil {
+		response.NotFound(c, "计划不存在")
+		return
+	}
+
+	var req plangate.UpdateCreatorPlanRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	if req.Name != nil {
+		plan.Name = *req.Name
+	}
+	if req.Description != nil {
+		plan.Description = req.Description
+	}
+	if req.Price != nil {
+		plan.Price = *req.Price
+	}
+	if req.Currency != nil {
+		plan.Currency = *req.Currency
+	}
+	if req.BillingCycle != nil {
+		plan.BillingCycle = *req.BillingCycle
+	}
+	if req.TrialDays != nil {
+		plan.TrialDays = *req.TrialDays
+	}
+	if req.Features != nil {
+		featuresJSON, err := json.Marshal(req.Features)
+		if err != nil {
+			response.InternalError(c, "序列化功能配置失败")
+			return
+		}
+		plan.Features = string(featuresJSON)
+	}
+	if req.SortOrder != nil {
+		plan.SortOrder = *req.SortOrder
+	}
+	if req.IsDefault != nil {
+		if *req.IsDefault {
+			h.db.Model(&plangate.CreatorPlan{}).Where("is_default = ? AND id != ?", true, plan.ID).Update("is_default", false)
+		}
+		plan.IsDefault = *req.IsDefault
+	}
+	if req.Highlight != nil {
+		plan.Highlight = *req.Highlight
+	}
+
+	if err := h.db.Save(&plan).Error; err != nil {
+		response.InternalError(c, "更新计划失败")
+		return
+	}
+	response.Success(c, plan)
+}
+
+// AdminUpdateCreatorPlanStatus handles PUT /admin/creator-plans/:id/status
+func (h *Handler) AdminUpdateCreatorPlanStatus(c *gin.Context) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil {
+		response.BadRequest(c, "无效的计划 ID")
+		return
+	}
+
+	var req struct {
+		Status string `json:"status" binding:"required,oneof=active inactive archived"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	result := h.db.Model(&plangate.CreatorPlan{}).Where("id = ?", id).Update("status", req.Status)
+	if result.Error != nil {
+		response.InternalError(c, "更新计划状态失败")
+		return
+	}
+	if result.RowsAffected == 0 {
+		response.NotFound(c, "计划不存在")
+		return
+	}
+	response.Success(c, nil)
+}
+
+// AdminListPlanSubscribers handles GET /admin/creator-plans/:id/subscribers
+func (h *Handler) AdminListPlanSubscribers(c *gin.Context) {
+	planID, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil {
+		response.BadRequest(c, "无效的计划 ID")
+		return
+	}
+
+	page, perPage := parsePagination(c)
+
+	var subs []plangate.CreatorPlanSubscription
+	var total int64
+
+	q := h.db.Where("plan_id = ?", planID)
+	q.Model(&plangate.CreatorPlanSubscription{}).Count(&total)
+	if err := q.Offset((page - 1) * perPage).Limit(perPage).
+		Order("created_at DESC").Find(&subs).Error; err != nil {
+		response.InternalError(c, "查询订阅者失败")
+		return
+	}
+
+	c.JSON(http.StatusOK, response.Response{
+		Code:    0,
+		Message: "ok",
+		Data:    subs,
+		Meta:    &response.Meta{Total: total, Page: page, PerPage: perPage},
+	})
+}
+
+// AdminAssignPlan handles POST /admin/tenants/:id/assign-plan
+func (h *Handler) AdminAssignPlan(c *gin.Context) {
+	tenantID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		response.BadRequest(c, "无效的站点 ID")
+		return
+	}
+
+	var req plangate.AssignPlanRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	// Verify plan exists and is active
+	var plan plangate.CreatorPlan
+	if err := h.db.First(&plan, req.PlanID).Error; err != nil {
+		response.NotFound(c, "计划不存在")
+		return
+	}
+	if plan.Status != "active" {
+		response.BadRequest(c, "计划已停用，无法分配")
+		return
+	}
+
+	// Verify tenant exists
+	var t Tenant
+	if err := h.db.First(&t, tenantID).Error; err != nil {
+		response.NotFound(c, "站点不存在")
+		return
+	}
+
+	now := time.Now()
+
+	// Create subscription record
+	sub := plangate.CreatorPlanSubscription{
+		TenantID:  tenantID,
+		PlanID:    req.PlanID,
+		Status:    "active",
+		StartedAt: now,
+	}
+	if err := h.db.Create(&sub).Error; err != nil {
+		response.InternalError(c, "创建订阅记录失败")
+		return
+	}
+
+	// Update tenant plan fields
+	planIDUint := req.PlanID
+	h.db.Model(&Tenant{}).Where("id = ?", tenantID).Updates(map[string]interface{}{
+		"plan":    plan.Slug,
+		"plan_id": planIDUint,
+	})
+
+	response.Success(c, gin.H{
+		"subscription": sub,
+		"plan":         plan,
+	})
+}
+
+// ═══════════════════════════ Creator: Plan Info ═══════════════════════════
+
+// CreatorGetPlan handles GET /creator/plan
+func (h *Handler) CreatorGetPlan(c *gin.Context) {
+	t, ok := h.getTenant(c)
+	if !ok {
+		return
+	}
+
+	plan, err := h.gate.GetTenantPlan(c.Request.Context(), t.ID)
+	if err != nil {
+		response.InternalError(c, "查询计划失败")
+		return
+	}
+
+	features, _ := plangate.ParseFeatures(plan.Features)
+	usage, _ := h.gate.GetUsageSummary(c.Request.Context(), t.ID)
+
+	// Get subscription info
+	var sub plangate.CreatorPlanSubscription
+	subFound := h.db.Where("tenant_id = ? AND status IN ('active','trialing')", t.ID).
+		Order("created_at DESC").First(&sub).Error == nil
+
+	result := gin.H{
+		"plan":     plan,
+		"features": features,
+		"usage":    usage,
+	}
+	if subFound {
+		result["subscription"] = sub
+	}
+
+	response.Success(c, result)
+}
+
+// ═══════════════════════════ Creator: Visitor Plans ═══════════════════════════
+
+// CreatorListVisitorPlans handles GET /creator/visitor-plans
+func (h *Handler) CreatorListVisitorPlans(c *gin.Context) {
+	t, ok := h.getTenant(c)
+	if !ok {
+		return
+	}
+
+	var plans []plangate.VisitorPlan
+	if err := h.db.Where("tenant_id = ?", t.ID).
+		Order("sort_order ASC, id ASC").Find(&plans).Error; err != nil {
+		response.InternalError(c, "查询访客计划失败")
+		return
+	}
+	response.Success(c, plans)
+}
+
+// CreatorCreateVisitorPlan handles POST /creator/visitor-plans
+func (h *Handler) CreatorCreateVisitorPlan(c *gin.Context) {
+	t, ok := h.getTenant(c)
+	if !ok {
+		return
+	}
+
+	// Plan gate: check visitor_plans quota
+	if result, err := h.gate.CheckQuota(c.Request.Context(), t.ID, "visitor_plans"); err == nil && !result.Allowed {
+		gateError(c, result)
+		return
+	}
+
+	var req plangate.CreateVisitorPlanRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	vp := plangate.VisitorPlan{
+		TenantID:     t.ID,
+		Name:         req.Name,
+		Slug:         req.Slug,
+		Description:  req.Description,
+		Price:        req.Price,
+		Currency:     req.Currency,
+		BillingCycle: req.BillingCycle,
+		TrialDays:    req.TrialDays,
+		AccessScope:  req.AccessScope,
+		AccessFilter: req.AccessFilter,
+		SortOrder:    req.SortOrder,
+		Highlight:    req.Highlight,
+		Status:       "active",
+	}
+	if vp.Currency == "" {
+		vp.Currency = "CNY"
+	}
+
+	if err := h.db.Create(&vp).Error; err != nil {
+		if isDuplicateError(err) {
+			response.BadRequest(c, "访客计划 slug 已存在")
+			return
+		}
+		response.InternalError(c, "创建访客计划失败")
+		return
+	}
+	response.Success(c, vp)
+}
+
+// CreatorUpdateVisitorPlan handles PUT /creator/visitor-plans/:id
+func (h *Handler) CreatorUpdateVisitorPlan(c *gin.Context) {
+	t, ok := h.getTenant(c)
+	if !ok {
+		return
+	}
+
+	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil {
+		response.BadRequest(c, "无效的计划 ID")
+		return
+	}
+
+	var vp plangate.VisitorPlan
+	if err := h.db.Where("id = ? AND tenant_id = ?", id, t.ID).First(&vp).Error; err != nil {
+		response.NotFound(c, "访客计划不存在")
+		return
+	}
+
+	var req plangate.UpdateVisitorPlanRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	if req.Name != nil {
+		vp.Name = *req.Name
+	}
+	if req.Description != nil {
+		vp.Description = req.Description
+	}
+	if req.Price != nil {
+		vp.Price = *req.Price
+	}
+	if req.Currency != nil {
+		vp.Currency = *req.Currency
+	}
+	if req.BillingCycle != nil {
+		vp.BillingCycle = *req.BillingCycle
+	}
+	if req.TrialDays != nil {
+		vp.TrialDays = *req.TrialDays
+	}
+	if req.AccessScope != nil {
+		vp.AccessScope = *req.AccessScope
+	}
+	if req.AccessFilter != nil {
+		vp.AccessFilter = req.AccessFilter
+	}
+	if req.SortOrder != nil {
+		vp.SortOrder = *req.SortOrder
+	}
+	if req.Highlight != nil {
+		vp.Highlight = *req.Highlight
+	}
+
+	if err := h.db.Save(&vp).Error; err != nil {
+		response.InternalError(c, "更新访客计划失败")
+		return
+	}
+	response.Success(c, vp)
+}
+
+// CreatorUpdateVisitorPlanStatus handles PUT /creator/visitor-plans/:id/status
+func (h *Handler) CreatorUpdateVisitorPlanStatus(c *gin.Context) {
+	t, ok := h.getTenant(c)
+	if !ok {
+		return
+	}
+
+	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil {
+		response.BadRequest(c, "无效的计划 ID")
+		return
+	}
+
+	var req struct {
+		Status string `json:"status" binding:"required,oneof=active inactive archived"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	result := h.db.Model(&plangate.VisitorPlan{}).
+		Where("id = ? AND tenant_id = ?", id, t.ID).
+		Update("status", req.Status)
+	if result.Error != nil {
+		response.InternalError(c, "更新计划状态失败")
+		return
+	}
+	if result.RowsAffected == 0 {
+		response.NotFound(c, "访客计划不存在")
+		return
+	}
+	response.Success(c, nil)
+}
+
+// CreatorDeleteVisitorPlan handles DELETE /creator/visitor-plans/:id
+func (h *Handler) CreatorDeleteVisitorPlan(c *gin.Context) {
+	t, ok := h.getTenant(c)
+	if !ok {
+		return
+	}
+
+	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil {
+		response.BadRequest(c, "无效的计划 ID")
+		return
+	}
+
+	// Check for active subscribers
+	var activeCount int64
+	h.db.Model(&plangate.VisitorSubscription{}).
+		Where("plan_id = ? AND tenant_id = ? AND status IN ('active','trialing','grace_period')", id, t.ID).
+		Count(&activeCount)
+	if activeCount > 0 {
+		response.BadRequest(c, "该计划仍有活跃订阅者，无法删除")
+		return
+	}
+
+	result := h.db.Where("id = ? AND tenant_id = ?", id, t.ID).Delete(&plangate.VisitorPlan{})
+	if result.Error != nil {
+		response.InternalError(c, "删除访客计划失败")
+		return
+	}
+	if result.RowsAffected == 0 {
+		response.NotFound(c, "访客计划不存在")
+		return
+	}
+	response.Success(c, nil)
+}
+
+// ═══════════════════════════ Public: Plans ═══════════════════════════
+
+// PublicListCreatorPlans handles GET /creator-plans (public pricing page)
+func (h *Handler) PublicListCreatorPlans(c *gin.Context) {
+	var plans []plangate.CreatorPlan
+	if err := h.db.Where("status = ?", "active").
+		Order("sort_order ASC, id ASC").Find(&plans).Error; err != nil {
+		response.InternalError(c, "查询计划失败")
+		return
+	}
+	response.Success(c, plans)
+}
+
+// PublicListVisitorPlans handles GET /site/:slug/plans
+func (h *Handler) PublicListVisitorPlans(c *gin.Context) {
+	t := h.resolveTenant(c)
+	if t == nil {
+		response.NotFound(c, "站点不存在")
+		return
+	}
+
+	var plans []plangate.VisitorPlan
+	if err := h.db.Where("tenant_id = ? AND status = ?", t.ID, "active").
+		Order("sort_order ASC, id ASC").Find(&plans).Error; err != nil {
+		response.InternalError(c, "查询访客计划失败")
+		return
+	}
+	response.Success(c, plans)
+}
+
+// ═══════════════════════════ Visitor: Subscriptions ═══════════════════════════
+
+// VisitorSubscribe handles POST /site/:slug/subscribe
+// Creates a visitor subscription (free plans activate immediately; paid plans create order).
+func (h *Handler) VisitorSubscribe(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "请先登录")
+		return
+	}
+
+	slug := c.Param("slug")
+	var t Tenant
+	if err := h.db.Where("slug = ? AND deleted_at IS NULL", slug).First(&t).Error; err != nil {
+		response.NotFound(c, "站点不存在")
+		return
+	}
+
+	if t.Status == "suspended" || t.Status == "closed" {
+		response.BadRequest(c, "该站点已暂停服务")
+		return
+	}
+
+	var req struct {
+		PlanID uint `json:"plan_id" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	// Verify plan exists, belongs to this tenant, and is active
+	var vp plangate.VisitorPlan
+	if err := h.db.Where("id = ? AND tenant_id = ? AND status = ?", req.PlanID, t.ID, "active").First(&vp).Error; err != nil {
+		response.NotFound(c, "订阅计划不存在或已停用")
+		return
+	}
+
+	// Check if user already has active subscription for this tenant
+	var existingCount int64
+	h.db.Model(&plangate.VisitorSubscription{}).
+		Where("user_id = ? AND tenant_id = ? AND status IN ('active','trialing','grace_period')", userID, t.ID).
+		Count(&existingCount)
+	if existingCount > 0 {
+		response.BadRequest(c, "你已订阅该站点，如需更换计划请先取消当前订阅")
+		return
+	}
+
+	now := time.Now()
+
+	// Free plans activate immediately
+	if vp.Price == 0 || vp.BillingCycle == "free" {
+		sub := plangate.VisitorSubscription{
+			TenantID:  t.ID,
+			UserID:    int64(userID),
+			PlanID:    vp.ID,
+			Status:    "active",
+			StartedAt: now,
+		}
+		if err := h.db.Create(&sub).Error; err != nil {
+			response.InternalError(c, "创建订阅失败")
+			return
+		}
+		response.Success(c, gin.H{
+			"subscription": sub,
+			"message":      "订阅成功",
+		})
+		return
+	}
+
+	// Paid plans: create order, return payment info
+	// The actual payment flow depends on the creator's payment gateway
+	// For now, create a pending order
+	orderNo := fmt.Sprintf("VSO-%s", strings.ReplaceAll(time.Now().Format("20060102150405.000"), ".", ""))
+
+	extraJSON, _ := json.Marshal(map[string]interface{}{
+		"source":    "visitor_plan",
+		"plan_id":   vp.ID,
+		"tenant_id": t.ID,
+		"plan_name": vp.Name,
+	})
+	extraStr := string(extraJSON)
+
+	// Insert order via raw SQL to match existing orders table
+	h.db.Exec(
+		`INSERT INTO orders (order_no, user_id, product_id, tenant_id, amount, currency, status, source, extra, created_at, updated_at)
+		 VALUES (?, ?, 0, ?, ?, ?, 'pending', 'creator', ?, NOW(), NOW())`,
+		orderNo, userID, t.ID, vp.Price, vp.Currency, extraStr,
+	)
+
+	response.Success(c, gin.H{
+		"order_no": orderNo,
+		"amount":   vp.Price,
+		"currency": vp.Currency,
+		"plan":     vp,
+		"message":  "订单已创建，请完成支付",
+		// TODO: return checkout_url when payment gateway is configured
+	})
+}
+
+// VisitorMySubscriptions handles GET /my-subscriptions
+func (h *Handler) VisitorMySubscriptions(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "请先登录")
+		return
+	}
+
+	var subs []plangate.VisitorSubscription
+	if err := h.db.Where("user_id = ?", userID).
+		Preload("Plan").
+		Order("created_at DESC").Find(&subs).Error; err != nil {
+		response.InternalError(c, "查询订阅失败")
+		return
+	}
+	response.Success(c, subs)
+}
+
+// VisitorCancelSubscription handles POST /my-subscriptions/:id/cancel
+func (h *Handler) VisitorCancelSubscription(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "请先登录")
+		return
+	}
+
+	subID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		response.BadRequest(c, "无效的订阅 ID")
+		return
+	}
+
+	var sub plangate.VisitorSubscription
+	if err := h.db.Where("id = ? AND user_id = ?", subID, userID).First(&sub).Error; err != nil {
+		response.NotFound(c, "订阅不存在")
+		return
+	}
+
+	if sub.Status != "active" && sub.Status != "trialing" {
+		response.BadRequest(c, "当前订阅状态无法取消")
+		return
+	}
+
+	now := time.Now()
+	h.db.Model(&sub).Updates(map[string]interface{}{
+		"status":      "canceled",
+		"canceled_at": now,
+	})
+
+	response.Success(c, gin.H{"message": "订阅已取消"})
+}
+
+// ═══════════════════════════ Creator: Payment Settings ═══════════════════════════
+
+// PaymentGatewayConfig represents the payment gateway settings stored in tenant settings JSON.
+type PaymentGatewayConfig struct {
+	Provider       string `json:"provider"`        // "stripe", "paypal", or "x402"
+	SecretKey      string `json:"secret_key"`      // Stripe secret key
+	WebhookSecret  string `json:"webhook_secret"`  // Stripe webhook secret
+	PublishableKey string `json:"publishable_key"` // Stripe publishable key (for frontend)
+	ClientID       string `json:"client_id"`       // PayPal client ID
+	ClientSecret   string `json:"client_secret"`   // PayPal client secret
+	Sandbox        bool   `json:"sandbox"`         // PayPal sandbox mode
+	// x402 fields
+	X402Address      string `json:"x402_address"`        // wallet address
+	X402Chain        string `json:"x402_chain"`           // "base", "ethereum", etc.
+	X402Facilitator  string `json:"x402_facilitator_url"` // optional facilitator URL
+}
+
+type TenantSettings struct {
+	PaymentGateway *PaymentGatewayConfig `json:"payment_gateway,omitempty"`
+	// Other settings preserved as-is
+}
+
+// CreatorGetPaymentSettings handles GET /creator/payment-settings
+func (h *Handler) CreatorGetPaymentSettings(c *gin.Context) {
+	t, ok := h.getTenant(c)
+	if !ok {
+		return
+	}
+
+	// Plan gate: check custom_payment
+	if result, err := h.gate.CanUseFeature(c.Request.Context(), t.ID, "custom_payment"); err == nil && !result.Allowed {
+		gateError(c, result)
+		return
+	}
+
+	var settings map[string]interface{}
+	if t.Settings != nil && *t.Settings != "" {
+		json.Unmarshal([]byte(*t.Settings), &settings)
+	}
+
+	pg, _ := settings["payment_gateway"]
+	if pg == nil {
+		response.Success(c, gin.H{"configured": false})
+		return
+	}
+
+	// Mask sensitive keys for display
+	pgMap, ok := pg.(map[string]interface{})
+	if !ok {
+		response.Success(c, gin.H{"configured": false})
+		return
+	}
+
+	masked := make(map[string]interface{})
+	for k, v := range pgMap {
+		str, isStr := v.(string)
+		if isStr && (strings.Contains(k, "secret") || strings.Contains(k, "key")) && len(str) > 8 {
+			masked[k] = str[:4] + "****" + str[len(str)-4:]
+		} else {
+			masked[k] = v
+		}
+	}
+	response.Success(c, gin.H{"configured": true, "payment_gateway": masked})
+}
+
+// CreatorUpdatePaymentSettings handles PUT /creator/payment-settings
+func (h *Handler) CreatorUpdatePaymentSettings(c *gin.Context) {
+	t, ok := h.getTenant(c)
+	if !ok {
+		return
+	}
+
+	// Plan gate: check custom_payment
+	if result, err := h.gate.CanUseFeature(c.Request.Context(), t.ID, "custom_payment"); err == nil && !result.Allowed {
+		gateError(c, result)
+		return
+	}
+
+	var req PaymentGatewayConfig
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	if req.Provider != "stripe" && req.Provider != "paypal" && req.Provider != "x402" {
+		response.BadRequest(c, "不支持的支付网关，仅支持 stripe、paypal 或 x402")
+		return
+	}
+
+	// Read existing settings
+	var settings map[string]interface{}
+	if t.Settings != nil && *t.Settings != "" {
+		json.Unmarshal([]byte(*t.Settings), &settings)
+	}
+	if settings == nil {
+		settings = make(map[string]interface{})
+	}
+
+	settings["payment_gateway"] = req
+	settingsJSON, _ := json.Marshal(settings)
+	settingsStr := string(settingsJSON)
+
+	h.db.Model(&Tenant{}).Where("id = ?", t.ID).Update("settings", settingsStr)
+	response.Success(c, gin.H{"message": "支付网关配置已更新"})
+}
+
+// ═══════════════════════════ Helpers ═══════════════════════════
+
+func isDuplicateError(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := err.Error()
+	return strings.Contains(s, "Duplicate entry") || strings.Contains(s, "UNIQUE constraint")
+}

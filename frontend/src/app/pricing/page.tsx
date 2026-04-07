@@ -1,131 +1,124 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
-import { Crown, ChevronDown } from 'lucide-react';
+import Link from 'next/link';
+import { Check, X, Crown, Sparkles } from 'lucide-react';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
-import PricingCard from '@/components/PricingCard';
 import { api } from '@/lib/api';
-import { useAuth } from '@/lib/auth-context';
-import type { SubscriptionProduct, UserAccessInfo, ApiResponse } from '@/types';
+import type { CreatorPlan, PlanFeatures, ApiResponse } from '@/types';
 
-const FAQ_ITEMS = [
-  {
-    q: '订阅后可以退款吗？',
-    a: '订阅后 7 天内如未使用付费内容，可申请全额退款。超过 7 天将不再支持退款。',
-  },
-  {
-    q: '一次性购买和订阅有什么区别？',
-    a: '订阅会按月/年自动续费，到期前可随时取消。一次性购买则在有效期内享受权益，到期后需重新购买。',
-  },
-  {
-    q: '可以随时升级或降级方案吗？',
-    a: '可以随时升级方案，差价将按剩余天数折算。降级将在当前周期结束后生效。',
-  },
-  {
-    q: '支持哪些支付方式？',
-    a: '目前支持 Stripe 信用卡/借记卡支付，后续将支持更多支付方式。',
-  },
-];
+const BILLING_CYCLE_LABELS: Record<string, string> = {
+  free: '免费',
+  monthly: '/ 月',
+  quarterly: '/ 季',
+  yearly: '/ 年',
+  lifetime: '永久',
+};
+
+const FEATURE_LABELS: Record<string, string> = {
+  storage_mb: '存储空间',
+  custom_domains: '自定义域名',
+  visitor_plans: '访客订阅计划',
+  custom_pages: '自定义页面',
+  collaborators: '协作者',
+  custom_payment: '自定义支付渠道',
+  custom_ads: '自定义广告',
+  custom_branding: '自定义品牌',
+  paid_themes: '付费主题',
+  api_access: 'API 访问',
+  priority_build: '优先构建',
+};
+
+const NUMERIC_FEATURES = ['storage_mb', 'custom_domains', 'visitor_plans', 'custom_pages', 'collaborators'] as const;
+const BOOLEAN_FEATURES = ['custom_payment', 'custom_ads', 'custom_branding', 'paid_themes', 'api_access', 'priority_build'] as const;
+
+function parseFeatures(raw: string | PlanFeatures): PlanFeatures | null {
+  if (typeof raw === 'object') return raw;
+  try {
+    return JSON.parse(raw) as PlanFeatures;
+  } catch {
+    return null;
+  }
+}
+
+function formatStorage(mb: number): string {
+  if (mb === -1) return '不限';
+  if (mb === 0) return '不支持';
+  if (mb >= 1024) return `${(mb / 1024).toFixed(mb % 1024 === 0 ? 0 : 1)} GB`;
+  return `${mb} MB`;
+}
+
+function formatNumericValue(key: string, value: number): string {
+  if (value === -1) return '不限';
+  if (value === 0) return '不支持';
+  if (key === 'storage_mb') return formatStorage(value);
+  return String(value);
+}
 
 export default function PricingPage() {
-  const router = useRouter();
-  const { isLoggedIn, isLoading: authLoading } = useAuth();
-  const [products, setProducts] = useState<SubscriptionProduct[]>([]);
-  const [access, setAccess] = useState<UserAccessInfo | null>(null);
+  const [plans, setPlans] = useState<CreatorPlan[]>([]);
   const [loading, setLoading] = useState(true);
-  const [subscribing, setSubscribing] = useState<number | null>(null);
-  const [openFaq, setOpenFaq] = useState<number | null>(null);
 
   useEffect(() => {
-    async function fetchData() {
+    async function fetchPlans() {
       try {
-        const res = await api.getProducts() as ApiResponse<SubscriptionProduct[]>;
-        const activeProducts = (res.data || []).filter((p) => p.status === 'active');
-        setProducts(activeProducts);
-
-        if (isLoggedIn) {
-          try {
-            const accessRes = await api.getMyAccess() as ApiResponse<UserAccessInfo>;
-            setAccess(accessRes.data);
-          } catch {
-            // Not subscribed
-          }
-        }
+        const res = (await api.getCreatorPlans()) as ApiResponse<CreatorPlan[]>;
+        const active = (res.data || [])
+          .filter((p) => p.status === 'active')
+          .sort((a, b) => a.sort_order - b.sort_order);
+        setPlans(active);
       } catch (err) {
-        console.error('Failed to load products:', err);
+        console.error('Failed to load plans:', err);
       } finally {
         setLoading(false);
       }
     }
+    fetchPlans();
+  }, []);
 
-    if (!authLoading) {
-      fetchData();
-    }
-  }, [isLoggedIn, authLoading]);
-
-  const handleSubscribe = async (product: SubscriptionProduct) => {
-    if (!isLoggedIn) {
-      router.push('/login');
-      return;
-    }
-
-    setSubscribing(product.id);
-    try {
-      const res = await api.createOrder(product.id, 'stripe') as ApiResponse<{ id: number; order_no: string }>;
-      const order = res.data;
-      router.push(`/pricing/success?order_no=${order.order_no}&product=${encodeURIComponent(product.name)}&price=${product.price}&currency=${product.currency}`);
-    } catch (err: any) {
-      alert(err.message || '订阅失败，请稍后重试');
-    } finally {
-      setSubscribing(null);
-    }
-  };
-
-  const isCurrentPlan = (product: SubscriptionProduct) => {
-    if (!access) return false;
-    return access.tier === product.tier && (access.has_recurring || access.has_one_time);
-  };
-
-  // Determine which card to highlight as "popular" (prefer gold tier)
-  const popularIndex = products.findIndex((p) => p.tier === 'gold');
-  const popularProductId = popularIndex >= 0 ? products[popularIndex].id : (products.length >= 2 ? products[Math.floor(products.length / 2)].id : -1);
+  const gridCols =
+    plans.length === 1
+      ? 'grid-cols-1 max-w-md mx-auto'
+      : plans.length === 2
+        ? 'grid-cols-1 md:grid-cols-2 max-w-3xl mx-auto'
+        : plans.length === 3
+          ? 'grid-cols-1 md:grid-cols-2 lg:grid-cols-3'
+          : 'grid-cols-1 md:grid-cols-2 lg:grid-cols-4';
 
   return (
     <div className="min-h-screen flex flex-col bg-bg">
       <Header />
 
       <main className="flex-1 pt-14">
-        {/* Hero Section */}
+        {/* Hero */}
         <section className="relative overflow-hidden">
           <div className="absolute inset-0 bg-gradient-to-b from-bg-secondary to-bg" />
           <div className="relative max-w-4xl mx-auto px-4 pt-16 pb-12 text-center">
             <div className="inline-flex items-center gap-2 rounded-full bg-primary/10 px-4 py-1.5 text-sm font-medium text-primary mb-6">
-              <Crown className="w-4 h-4" />
-              会员计划
+              <Sparkles className="w-4 h-4" />
+              创作者计划
             </div>
             <h1 className="text-4xl sm:text-5xl font-extrabold text-text tracking-tight mb-4">
-              成为会员
+              选择适合你的计划
             </h1>
             <p className="text-lg text-text-secondary max-w-2xl mx-auto leading-relaxed">
-              解锁全部优质内容，获得专属权益与更好的阅读体验。选择适合你的方案，开始你的深度阅读之旅。
+              从免费开始，随时升级。解锁更多存储空间、自定义域名、高级主题等强大功能，打造你的专属创作站点。
             </p>
           </div>
         </section>
 
-        {/* Pricing Cards */}
-        <section className="max-w-6xl mx-auto px-4 pb-20">
+        {/* Plans Grid */}
+        <section className="max-w-7xl mx-auto px-4 pb-20">
           {loading ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 lg:gap-8">
+            <div className={`grid gap-6 lg:gap-8 grid-cols-1 md:grid-cols-2 lg:grid-cols-3`}>
               {[1, 2, 3].map((i) => (
                 <div key={i} className="rounded-2xl border border-border p-8 animate-pulse">
-                  <div className="h-6 w-16 bg-bg-tertiary rounded-full mb-4" />
-                  <div className="h-7 w-32 bg-bg-tertiary rounded mb-2" />
-                  <div className="h-10 w-24 bg-bg-tertiary rounded mb-4" />
-                  <div className="h-4 w-full bg-bg-tertiary rounded mb-6" />
+                  <div className="h-6 w-20 bg-bg-tertiary rounded-full mb-4" />
+                  <div className="h-8 w-32 bg-bg-tertiary rounded mb-2" />
+                  <div className="h-10 w-24 bg-bg-tertiary rounded mb-6" />
                   <div className="space-y-3">
-                    {[1, 2, 3, 4].map((j) => (
+                    {[1, 2, 3, 4, 5].map((j) => (
                       <div key={j} className="h-4 w-3/4 bg-bg-tertiary rounded" />
                     ))}
                   </div>
@@ -133,63 +126,130 @@ export default function PricingPage() {
                 </div>
               ))}
             </div>
-          ) : products.length === 0 ? (
+          ) : plans.length === 0 ? (
             <div className="text-center py-16">
-              <p className="text-text-secondary text-lg">暂无可用的订阅方案</p>
+              <p className="text-text-secondary text-lg">暂无可用的创作者计划</p>
             </div>
           ) : (
-            <div className={`grid gap-6 lg:gap-8 ${
-              products.length === 1
-                ? 'grid-cols-1 max-w-md mx-auto'
-                : products.length === 2
-                  ? 'grid-cols-1 md:grid-cols-2 max-w-3xl mx-auto'
-                  : 'grid-cols-1 md:grid-cols-2 lg:grid-cols-3'
-            }`}>
-              {products.map((product) => (
-                <PricingCard
-                  key={product.id}
-                  product={product}
-                  isCurrentPlan={isCurrentPlan(product)}
-                  isPopular={product.id === popularProductId}
-                  onSubscribe={() => handleSubscribe(product)}
-                />
-              ))}
+            <div className={`grid gap-6 lg:gap-8 ${gridCols}`}>
+              {plans.map((plan) => {
+                const features = parseFeatures(plan.features);
+                const isFree = plan.billing_cycle === 'free' || plan.price === 0;
+
+                return (
+                  <div
+                    key={plan.id}
+                    className={`relative rounded-2xl border p-8 flex flex-col transition-shadow ${
+                      plan.highlight
+                        ? 'border-primary ring-2 ring-primary/20 shadow-lg'
+                        : 'border-border hover:shadow-md'
+                    }`}
+                  >
+                    {/* Badges */}
+                    <div className="flex items-center gap-2 mb-4">
+                      {plan.highlight && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-3 py-1 text-xs font-semibold text-primary">
+                          <Crown className="w-3 h-3" />
+                          推荐
+                        </span>
+                      )}
+                      {plan.is_default && (
+                        <span className="inline-flex rounded-full bg-bg-tertiary px-3 py-1 text-xs font-medium text-text-secondary">
+                          默认
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Name & Description */}
+                    <h3 className="text-xl font-bold text-text mb-1">{plan.name}</h3>
+                    {plan.description && (
+                      <p className="text-sm text-text-secondary mb-4 leading-relaxed">{plan.description}</p>
+                    )}
+
+                    {/* Price */}
+                    <div className="mb-6">
+                      {isFree ? (
+                        <span className="text-4xl font-extrabold text-text">免费</span>
+                      ) : (
+                        <div className="flex items-baseline gap-1">
+                          <span className="text-sm text-text-secondary">
+                            {plan.currency === 'CNY' ? '¥' : plan.currency === 'USD' ? '$' : plan.currency}
+                          </span>
+                          <span className="text-4xl font-extrabold text-text">{plan.price}</span>
+                          <span className="text-sm text-text-secondary">
+                            {BILLING_CYCLE_LABELS[plan.billing_cycle] || plan.billing_cycle}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Features */}
+                    {features && (
+                      <ul className="space-y-3 flex-1 mb-8">
+                        {NUMERIC_FEATURES.map((key) => {
+                          const val = features[key];
+                          const isUnsupported = val === 0;
+                          return (
+                            <li key={key} className="flex items-center gap-2.5 text-sm">
+                              {isUnsupported ? (
+                                <X className="w-4 h-4 text-text-muted shrink-0" />
+                              ) : (
+                                <Check className="w-4 h-4 text-green-500 shrink-0" />
+                              )}
+                              <span className={isUnsupported ? 'text-text-muted' : 'text-text'}>
+                                <span className="font-medium">{formatNumericValue(key, val)}</span>{' '}
+                                {FEATURE_LABELS[key]}
+                              </span>
+                            </li>
+                          );
+                        })}
+                        {BOOLEAN_FEATURES.map((key) => {
+                          const enabled = features[key];
+                          return (
+                            <li key={key} className="flex items-center gap-2.5 text-sm">
+                              {enabled ? (
+                                <Check className="w-4 h-4 text-green-500 shrink-0" />
+                              ) : (
+                                <X className="w-4 h-4 text-text-muted shrink-0" />
+                              )}
+                              <span className={enabled ? 'text-text' : 'text-text-muted'}>
+                                {FEATURE_LABELS[key]}
+                              </span>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+
+                    {/* CTA Button */}
+                    {isFree ? (
+                      <Link
+                        href="/register"
+                        className={`block w-full text-center py-3 px-6 rounded-full text-sm font-semibold transition-colors ${
+                          plan.highlight
+                            ? 'bg-primary text-white hover:bg-primary/90'
+                            : 'border border-border text-text hover:bg-bg-secondary'
+                        }`}
+                      >
+                        开始使用
+                      </Link>
+                    ) : (
+                      <button
+                        onClick={() => alert('支付功能即将上线')}
+                        className={`w-full py-3 px-6 rounded-full text-sm font-semibold transition-colors cursor-pointer ${
+                          plan.highlight
+                            ? 'bg-primary text-white hover:bg-primary/90'
+                            : 'border border-border text-text hover:bg-bg-secondary'
+                        }`}
+                      >
+                        升级
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
-        </section>
-
-        {/* FAQ Section */}
-        <section className="max-w-3xl mx-auto px-4 pb-20">
-          <h2 className="text-2xl font-bold text-text text-center mb-8">常见问题</h2>
-          <div className="space-y-3">
-            {FAQ_ITEMS.map((item, index) => (
-              <div
-                key={index}
-                className="border border-border rounded-xl overflow-hidden transition-colors"
-              >
-                <button
-                  onClick={() => setOpenFaq(openFaq === index ? null : index)}
-                  className="w-full flex items-center justify-between px-6 py-4 text-left cursor-pointer hover:bg-bg-secondary transition-colors"
-                >
-                  <span className="text-sm font-medium text-text">{item.q}</span>
-                  <ChevronDown
-                    className={`w-4 h-4 text-text-muted shrink-0 ml-4 transition-transform duration-200 ${
-                      openFaq === index ? 'rotate-180' : ''
-                    }`}
-                  />
-                </button>
-                <div
-                  className={`overflow-hidden transition-all duration-200 ${
-                    openFaq === index ? 'max-h-40' : 'max-h-0'
-                  }`}
-                >
-                  <p className="px-6 pb-4 text-sm text-text-secondary leading-relaxed">
-                    {item.a}
-                  </p>
-                </div>
-              </div>
-            ))}
-          </div>
         </section>
       </main>
 

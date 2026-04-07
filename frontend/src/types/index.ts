@@ -35,6 +35,9 @@ export interface Content {
   tags?: Tag[];
   reaction_counts?: { like: number; dislike: number };
   comment_count?: number;
+  reading_time?: number;
+  body?: string;
+  admin_note?: string;
 }
 
 export interface Author {
@@ -49,6 +52,8 @@ export interface Category {
   name: string;
   slug: string;
   parent_id?: number;
+  description?: string;
+  sort_order: number;
   children?: Category[];
 }
 
@@ -333,14 +338,21 @@ export interface Tenant {
   git_repo_url?: string;
   git_branch: string;
   git_sync_enabled: boolean;
-  plan: 'free' | 'creator_pro' | 'enterprise';
-  status: 'active' | 'suspended' | 'archived';
+  plan: string;
+  plan_id?: number;
+  plan_expires_at?: string;
+  status: 'active' | 'suspended' | 'closed';
   language: string;
   timezone: string;
   locale: string;
   per_page: number;
+  content_moderation: 'inherit' | 'required' | 'off';
+  comment_moderation: 'inherit' | 'required' | 'off';
+  suspend_reason?: string;
+  suspend_message?: string;
   settings?: string;
   domains?: TenantDomain[];
+  creator?: { id: number; username: string; display_name: string; avatar_url: string };
   created_at: string;
   updated_at: string;
 }
@@ -411,4 +423,86 @@ export interface ThemeInstallation {
 export interface NavigationItem {
   label: string;
   url: string;
+}
+
+// ─────────────────────────── Creator Plans ───────────────────────────
+
+export interface PlanFeatures {
+  storage_mb: number;
+  custom_domains: number;
+  visitor_plans: number;
+  custom_pages: number;
+  collaborators: number;
+  custom_payment: boolean;
+  custom_ads: boolean;
+  custom_branding: boolean;
+  paid_themes: boolean;
+  api_access: boolean;
+  priority_build: boolean;
+}
+
+export interface CreatorPlan {
+  id: number;
+  name: string;
+  slug: string;
+  description?: string;
+  price: number;
+  currency: string;
+  billing_cycle: 'monthly' | 'quarterly' | 'yearly' | 'lifetime' | 'free';
+  trial_days: number;
+  features: string | PlanFeatures; // JSON string from backend, parsed on frontend
+  sort_order: number;
+  is_default: boolean;
+  highlight: boolean;
+  status: 'active' | 'inactive' | 'archived';
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreatorPlanInfo {
+  plan: CreatorPlan;
+  features: PlanFeatures;
+  usage: Record<string, number>;
+  subscription?: {
+    id: number;
+    status: string;
+    started_at: string;
+    expires_at?: string;
+    canceled_at?: string;
+  };
+}
+
+export interface VisitorPlan {
+  id: number;
+  tenant_id: number;
+  name: string;
+  slug: string;
+  description?: string;
+  price: number;
+  currency: string;
+  billing_cycle: 'monthly' | 'quarterly' | 'yearly' | 'lifetime' | 'free';
+  trial_days: number;
+  access_scope: 'all' | 'tagged';
+  access_filter?: string;
+  sort_order: number;
+  highlight: boolean;
+  status: 'active' | 'inactive' | 'archived';
+  created_at: string;
+  updated_at: string;
+}
+
+export interface VisitorSubscription {
+  id: number;
+  tenant_id: number;
+  user_id: number;
+  plan_id: number;
+  order_id?: number;
+  status: 'active' | 'trialing' | 'grace_period' | 'expired' | 'canceled' | 'past_due';
+  started_at: string;
+  expires_at?: string;
+  canceled_at?: string;
+  trial_ends_at?: string;
+  created_at: string;
+  updated_at: string;
+  plan?: VisitorPlan;
 }

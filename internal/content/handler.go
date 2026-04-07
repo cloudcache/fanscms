@@ -393,11 +393,37 @@ func (h *ContentHandler) PublicGetContent(c *gin.Context) {
 	userID, _ := middleware.GetUserID(c)
 	role := middleware.GetRole(c)
 	if !h.svc.CheckAccess(content, userID, role) {
+		// For subscription-gated content, return a paywall response instead of 403
+		if isSubscriptionVisibility(content.Visibility) && content.TenantID > 0 {
+			c.JSON(http.StatusOK, response.Response{
+				Code:    0,
+				Message: "success",
+				Data: gin.H{
+					"id":              content.UUID,
+					"title":           content.Title,
+					"slug":            content.Slug,
+					"excerpt":         content.Excerpt,
+					"cover_image_url": content.CoverImageURL,
+					"author_id":       content.AuthorID,
+					"type":            content.Type,
+					"visibility":      content.Visibility,
+					"published_at":    content.PublishedAt,
+					"created_at":      content.CreatedAt,
+					"paywall":         true,
+					"tenant_id":       content.TenantID,
+				},
+			})
+			return
+		}
 		response.Forbidden(c, "无权访问该内容")
 		return
 	}
 
 	response.Success(c, content)
+}
+
+func isSubscriptionVisibility(v string) bool {
+	return v == "subscribed" || v == "subscribers_only" || v == "subscription_required" || v == "tier_required"
 }
 
 // GetDynamicBlock handles GET /contents/:slug/blocks/:block_id.

@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
 import { api } from '@/lib/api';
 import type { UserProfile, Content, ApiResponse } from '@/types';
+import { ApiError } from '@/lib/api';
 import Avatar from '@/components/Avatar';
 import ArticleCard from '@/components/ArticleCard';
 import {
@@ -16,6 +17,7 @@ import {
   FileText,
   Globe,
   ExternalLink,
+  ShieldOff,
 } from 'lucide-react';
 
 interface SiteInfo {
@@ -40,6 +42,7 @@ export default function CreatorSitePage() {
   const [site, setSite] = useState<SiteInfo | null>(null);
   const [contents, setContents] = useState<Content[]>([]);
   const [loading, setLoading] = useState(true);
+  const [suspended, setSuspended] = useState<{ message: string } | null>(null);
   const [isFollowing, setIsFollowing] = useState(false);
   const [followLoading, setFollowLoading] = useState(false);
   const [page, setPage] = useState(1);
@@ -55,12 +58,27 @@ export default function CreatorSitePage() {
         // Load profile and site info in parallel
         const [profileRes, siteRes, contentsRes] = await Promise.all([
           api.getUserProfile(username) as Promise<ApiResponse<UserProfile>>,
-          api.getPublicSite(username).catch(() => null) as Promise<ApiResponse<SiteInfo> | null>,
+          api.getPublicSite(username).catch((err: unknown) => {
+            // Check if this is a 403 suspended response
+            if (err instanceof ApiError && err.code === 40301) {
+              return { suspended: true, message: err.message || '该站点已暂停服务' };
+            }
+            return null;
+          }) as Promise<ApiResponse<SiteInfo> | { suspended: true; message: string } | null>,
           api.getPublicSiteContents(username, 1, perPage).catch(() => ({ data: [], meta: { total: 0 } })) as Promise<ApiResponse<Content[]> & { meta?: { total: number } }>,
         ]);
         if (cancelled) return;
+
+        // Check if site is suspended
+        if (siteRes && 'suspended' in siteRes && siteRes.suspended) {
+          setSuspended({ message: siteRes.message });
+          setProfile(profileRes.data);
+          setLoading(false);
+          return;
+        }
+
         setProfile(profileRes.data);
-        if (siteRes && (siteRes as ApiResponse<SiteInfo>).data) {
+        if (siteRes && 'data' in siteRes && (siteRes as ApiResponse<SiteInfo>).data) {
           setSite((siteRes as ApiResponse<SiteInfo>).data);
         }
         setContents(contentsRes.data || []);
@@ -138,6 +156,18 @@ export default function CreatorSitePage() {
               </div>
             ))}
           </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (suspended) {
+    return (
+      <div className="min-h-screen bg-bg pt-14">
+        <div className="max-w-3xl mx-auto px-4 py-20 text-center">
+          <ShieldOff size={48} className="mx-auto text-red-400 mb-4" />
+          <h1 className="text-xl font-bold text-text mb-3">站点已暂停</h1>
+          <p className="text-text-secondary">{suspended.message}</p>
         </div>
       </div>
     );

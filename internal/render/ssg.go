@@ -493,11 +493,12 @@ func (b *SSGBuilder) buildSiteContext() (*template.SiteContext, error) {
 		GROUP BY c.id
 		ORDER BY c.name`
 	if b.tenantID > 0 {
-		catQuery = fmt.Sprintf(catQuery, fmt.Sprintf("WHERE c.tenant_id = %d", b.tenantID))
+		catQuery = fmt.Sprintf(catQuery, "WHERE c.tenant_id = ?")
+		b.db.Raw(catQuery, b.tenantID).Scan(&site.Categories)
 	} else {
 		catQuery = fmt.Sprintf(catQuery, "")
+		b.db.Raw(catQuery).Scan(&site.Categories)
 	}
-	b.db.Raw(catQuery).Scan(&site.Categories)
 
 	// Load tags (filtered by tenant if applicable)
 	tagQuery := `
@@ -509,11 +510,12 @@ func (b *SSGBuilder) buildSiteContext() (*template.SiteContext, error) {
 		GROUP BY t.id
 		ORDER BY t.name`
 	if b.tenantID > 0 {
-		tagQuery = fmt.Sprintf(tagQuery, fmt.Sprintf("WHERE t.tenant_id = %d", b.tenantID))
+		tagQuery = fmt.Sprintf(tagQuery, "WHERE t.tenant_id = ?")
+		b.db.Raw(tagQuery, b.tenantID).Scan(&site.Tags)
 	} else {
 		tagQuery = fmt.Sprintf(tagQuery, "")
+		b.db.Raw(tagQuery).Scan(&site.Tags)
 	}
-	b.db.Raw(tagQuery).Scan(&site.Tags)
 
 	return site, nil
 }

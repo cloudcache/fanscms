@@ -120,6 +120,11 @@ func (r *TagRepository) Create(tag *Tag) error {
 	return r.db.Create(tag).Error
 }
 
+// Update saves changes to a tag.
+func (r *TagRepository) Update(tag *Tag) error {
+	return r.db.Save(tag).Error
+}
+
 // Delete removes a tag by ID.
 func (r *TagRepository) Delete(id uint) error {
 	return r.db.Delete(&Tag{}, id).Error

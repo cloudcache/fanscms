@@ -2,11 +2,12 @@
 
 import { useEffect, useState } from 'react';
 import { api } from '@/lib/api';
-import type { MarketplaceTheme, ApiResponse } from '@/types';
-import { Loader2, Download, Star, Search, Filter } from 'lucide-react';
+import type { MarketplaceTheme, ThemeInstallation, ApiResponse } from '@/types';
+import { Loader2, Download, Star, Search, Filter, Check } from 'lucide-react';
 
 export default function ThemeMarketplacePage() {
   const [themes, setThemes] = useState<MarketplaceTheme[]>([]);
+  const [installedIds, setInstalledIds] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState(true);
   const [installing, setInstalling] = useState<number | null>(null);
   const [message, setMessage] = useState('');
@@ -30,9 +31,16 @@ export default function ThemeMarketplacePage() {
       if (engine) params.engine = engine;
       if (pricing) params.pricing = pricing;
 
-      const res = (await api.getMarketplaceThemes(params)) as ApiResponse<MarketplaceTheme[]>;
+      const [res, installedRes] = await Promise.all([
+        api.getMarketplaceThemes(params) as Promise<ApiResponse<MarketplaceTheme[]>>,
+        api.creatorGetInstalledThemes().catch(() => ({ data: [] })) as Promise<ApiResponse<ThemeInstallation[]>>,
+      ]);
       setThemes(res.data || []);
       setTotal(res.meta?.total || 0);
+
+      const ids = new Set<number>();
+      (installedRes.data || []).forEach((inst) => ids.add(inst.theme_id));
+      setInstalledIds(ids);
     } catch {
       setMessage('加载失败');
     } finally {
@@ -44,6 +52,7 @@ export default function ThemeMarketplacePage() {
     setInstalling(themeId);
     try {
       await api.creatorInstallTheme(themeId);
+      setInstalledIds((prev) => new Set(prev).add(themeId));
       setMessage('主题安装成功！前往「主题管理」页面启用。');
     } catch (err: unknown) {
       setMessage('安装失败: ' + (err instanceof Error ? err.message : '未知错误'));
@@ -184,18 +193,25 @@ export default function ThemeMarketplacePage() {
                   </div>
                   <div className="mt-3 pt-3 border-t border-border flex items-center justify-between">
                     <span className="text-xs text-text-muted">{theme.author_name}</span>
-                    <button
-                      onClick={() => handleInstall(theme.id)}
-                      disabled={installing === theme.id}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 bg-primary text-white rounded-lg text-xs font-medium hover:bg-primary/90 disabled:opacity-50"
-                    >
-                      {installing === theme.id ? (
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                      ) : (
-                        <Download className="w-3 h-3" />
-                      )}
-                      安装
-                    </button>
+                    {installedIds.has(theme.id) ? (
+                      <span className="inline-flex items-center gap-1 px-3 py-1.5 bg-green-50 text-green-600 rounded-lg text-xs font-medium">
+                        <Check className="w-3 h-3" />
+                        已安装
+                      </span>
+                    ) : (
+                      <button
+                        onClick={() => handleInstall(theme.id)}
+                        disabled={installing === theme.id}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 bg-primary text-white rounded-lg text-xs font-medium hover:bg-primary/90 disabled:opacity-50"
+                      >
+                        {installing === theme.id ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Download className="w-3 h-3" />
+                        )}
+                        安装
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>

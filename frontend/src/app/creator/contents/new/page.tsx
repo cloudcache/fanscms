@@ -56,7 +56,7 @@ function CategoryCheckboxTree({
 export default function CreatorNewContentPage() {
   const router = useRouter();
   const [title, setTitle] = useState('');
-  const [type, setType] = useState('article');
+  const [type, setType] = useState('post');
   const [excerpt, setExcerpt] = useState('');
   const [coverImageUrl, setCoverImageUrl] = useState('');
   const [visibility, setVisibility] = useState('public');
@@ -162,7 +162,9 @@ export default function CreatorNewContentPage() {
               onChange={(e) => setType(e.target.value)}
               className="w-full h-9 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary"
             >
+              <option value="post">博文</option>
               <option value="article">文章</option>
+              <option value="page">页面</option>
             </select>
           </div>
           <div>

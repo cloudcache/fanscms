@@ -32,6 +32,20 @@ func (h *TaxonomyHandler) RegisterAdminRoutes(rg *gin.RouterGroup) {
 	rg.PUT("/categories/:id", h.UpdateCategory)
 	rg.DELETE("/categories/:id", h.DeleteCategory)
 	rg.POST("/tags", h.CreateTag)
+	rg.PUT("/tags/:id", h.UpdateTag)
+	rg.DELETE("/tags/:id", h.DeleteTag)
+}
+
+// RegisterCreatorRoutes registers taxonomy CRUD routes for creators.
+// Creators can manage their own categories, tags, and content types.
+func (h *TaxonomyHandler) RegisterCreatorRoutes(rg *gin.RouterGroup) {
+	rg.GET("/categories", h.ListCategories)
+	rg.POST("/categories", h.CreateCategory)
+	rg.PUT("/categories/:id", h.UpdateCategory)
+	rg.DELETE("/categories/:id", h.DeleteCategory)
+	rg.GET("/tags", h.ListTags)
+	rg.POST("/tags", h.CreateTag)
+	rg.PUT("/tags/:id", h.UpdateTag)
 	rg.DELETE("/tags/:id", h.DeleteTag)
 }
 
@@ -115,6 +129,30 @@ func (h *TaxonomyHandler) ListTags(c *gin.Context) {
 		return
 	}
 	response.Success(c, tags)
+}
+
+// UpdateTag handles PUT /admin/tags/:id or /creator/tags/:id.
+func (h *TaxonomyHandler) UpdateTag(c *gin.Context) {
+	idParam := c.Param("id")
+	id, err := strconv.ParseUint(idParam, 10, 32)
+	if err != nil {
+		response.BadRequest(c, "无效的标签ID")
+		return
+	}
+
+	var req CreateTagRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "参数校验失败: "+err.Error())
+		return
+	}
+
+	tag, err := h.svc.UpdateTag(uint(id), &req)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+
+	response.Success(c, tag)
 }
 
 // CreateTag handles POST /admin/tags.

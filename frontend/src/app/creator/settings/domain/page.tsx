@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { api } from '@/lib/api';
-import type { Tenant, TenantDomain, ApiResponse } from '@/types';
+import type { Tenant, TenantDomain, CreatorPlanInfo, ApiResponse } from '@/types';
 import { Loader2, Plus, Trash2, RefreshCw, CheckCircle2, Clock, AlertCircle, Globe } from 'lucide-react';
 
 const STATUS_CONFIG: Record<string, { icon: typeof CheckCircle2; color: string; label: string }> = {
@@ -20,6 +20,8 @@ export default function DomainSettingsPage() {
   const [newDomain, setNewDomain] = useState('');
   const [adding, setAdding] = useState(false);
   const [message, setMessage] = useState('');
+  const [domainQuota, setDomainQuota] = useState(0); // 0=disabled, -1=unlimited, N=limit
+  const [planName, setPlanName] = useState('');
 
   useEffect(() => {
     loadData();
@@ -27,12 +29,18 @@ export default function DomainSettingsPage() {
 
   async function loadData() {
     try {
-      const [siteRes, domainRes] = await Promise.all([
+      const [siteRes, domainRes, planRes] = await Promise.all([
         api.creatorGetSite() as Promise<ApiResponse<Tenant>>,
         api.creatorGetDomains() as Promise<ApiResponse<TenantDomain[]>>,
+        api.creatorGetPlan().catch(() => null) as Promise<ApiResponse<CreatorPlanInfo> | null>,
       ]);
       setSite(siteRes.data);
       setDomains(domainRes.data || []);
+      if (planRes?.data) {
+        const features = planRes.data.features;
+        setDomainQuota(features?.custom_domains ?? 0);
+        setPlanName(planRes.data.plan?.name ?? '');
+      }
     } catch {
       setMessage('加载失败');
     } finally {
@@ -84,7 +92,8 @@ export default function DomainSettingsPage() {
     );
   }
 
-  const isPro = site?.plan === 'creator_pro' || site?.plan === 'enterprise';
+  // Allow custom domains if plan quota > 0 or unlimited (-1)
+  const canAddDomains = domainQuota !== 0;
 
   return (
     <div className="max-w-2xl">
@@ -116,9 +125,9 @@ export default function DomainSettingsPage() {
       <div className="bg-white rounded-xl border border-border p-6">
         <div className="flex items-center justify-between mb-4">
           <h2 className="text-sm font-medium text-text">自定义域名</h2>
-          {!isPro && (
+          {!canAddDomains && (
             <span className="text-xs text-amber-600 bg-amber-50 px-2 py-1 rounded">
-              升级到 Creator Pro 解锁
+              当前「{planName || '免费'}」计划不支持，请升级套餐
             </span>
           )}
         </div>
@@ -165,7 +174,7 @@ export default function DomainSettingsPage() {
           </div>
         )}
 
-        {isPro && (
+        {canAddDomains && (
           <div className="flex items-center gap-2">
             <input
               type="text"
@@ -186,7 +195,7 @@ export default function DomainSettingsPage() {
           </div>
         )}
 
-        {isPro && domains.length === 0 && (
+        {canAddDomains && domains.length === 0 && (
           <p className="text-sm text-text-muted mt-2">
             添加自定义域名后，需要在 DNS 中添加 CNAME 记录指向平台域名，并添加 TXT 记录进行验证。
           </p>

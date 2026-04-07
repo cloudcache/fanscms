@@ -1,0 +1,25 @@
+# Development Caddyfile
+# In production, the CMS manages Caddy via its admin API (/load endpoint).
+# This file is provided for local development convenience only.
+#
+# Usage:
+#   caddy run --config Caddyfile
+#
+# NOTE: The CMS server must be running on :8080 (backend) and :3000 (frontend).
+
+{
+	# Enable the admin API so the CMS can manage routes dynamically.
+	admin localhost:2019
+}
+
+localhost {
+	# API requests -> Go backend
+	handle /api/* {
+		reverse_proxy localhost:8080
+	}
+
+	# Everything else -> Next.js frontend
+	handle {
+		reverse_proxy localhost:3000
+	}
+}

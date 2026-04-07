@@ -31,12 +31,34 @@ import type {
   MarketplaceTheme,
   ThemeReview,
   ThemeInstallation,
+  CreatorPlan,
+  CreatorPlanInfo,
+  VisitorPlan,
+  VisitorSubscription,
 } from '@/types';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE || '/api/v1';
 
 class ApiClient {
   private token: string | null = null;
+
+  // ── Token refresh 三层防御 ──────────────────────────────────
+  //
+  // 问题场景：用户疯狂 F5 / 多 tab 并行 / 页面内 N 个接口同时 401
+  //
+  // 层 1: refreshPromise — 同页面内多个 401 共享一个 Promise，不重复发请求
+  // 层 2: localStorage 互斥锁 — 跨 tab/跨页面，同一时刻只有一个 refresh 请求在飞
+  // 层 3: 冷却窗口 — 刚刷新成功 < COOLDOWN_MS 内再收到 401，直接从 localStorage 拿新 token 重试
+  //
+  private refreshPromise: Promise<boolean> | null = null;
+
+  /** 冷却窗口 ms — 在此时间内不会重复发 refresh 请求 */
+  private static REFRESH_COOLDOWN_MS = 5000;
+  /** 锁最大存活 ms — 防止 tab 崩溃后锁永远不释放 */
+  private static REFRESH_LOCK_TTL_MS = 15000;
+  /** localStorage key 常量 */
+  private static LS_LOCK = '_token_refresh_lock';
+  private static LS_REFRESH_AT = '_token_refresh_at';
 
   setToken(token: string | null) {
     this.token = token;
@@ -66,19 +88,26 @@ class ApiClient {
       headers['Authorization'] = `Bearer ${token}`;
     }
 
+    // 记住本次请求携带的 token，用于后面判断是否已被别人刷新
+    const tokenAtRequest = token;
+
     const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
 
     if (!res.ok && res.status === 401) {
-      // Token expired — try to refresh
+      // 先检查：在我们等待响应的期间，token 是否已经被其他调用刷新过了？
+      const freshToken = localStorage.getItem('access_token');
+      if (freshToken && freshToken !== tokenAtRequest) {
+        // 别人（同页面其他请求 / 其他 tab）已经刷新成功，直接用新 token 重试
+        this.token = freshToken;
+        headers['Authorization'] = `Bearer ${freshToken}`;
+        return this.retryRequest<T>(path, options, headers);
+      }
+
+      // 没人刷新过，自己来
       const refreshed = await this.tryRefresh();
       if (refreshed) {
         headers['Authorization'] = `Bearer ${this.token}`;
-        const retryRes = await fetch(`${API_BASE}${path}`, { ...options, headers });
-        const retryData = await retryRes.json();
-        if (retryData.code !== 0) {
-          throw new ApiError(retryData.code, retryData.message, retryData.errors);
-        }
-        return retryData;
+        return this.retryRequest<T>(path, options, headers);
       }
     }
 
@@ -97,6 +126,16 @@ class ApiClient {
     return data;
   }
 
+  /** 用新 token 重试一次请求，失败直接抛异常不再递归 */
+  private async retryRequest<T>(path: string, options: RequestInit, headers: Record<string, string>): Promise<T> {
+    const retryRes = await fetch(`${API_BASE}${path}`, { ...options, headers });
+    const retryData = await retryRes.json();
+    if (retryData.code !== 0) {
+      throw new ApiError(retryData.code, retryData.message, retryData.errors);
+    }
+    return retryData;
+  }
+
   /** Upload helper — does NOT set Content-Type (browser adds multipart boundary automatically) */
   private async upload<T>(path: string, formData: FormData): Promise<T> {
     const headers: Record<string, string> = {};
@@ -113,20 +152,131 @@ class ApiClient {
     return data;
   }
 
-  /** Try silent token refresh */
+  // ── 层 1: 同页面 Promise 去重 ──────────────────────────────
+
   private async tryRefresh(): Promise<boolean> {
+    // 同一个 ApiClient 实例内，多个并发 401 共享一个 Promise
+    if (this.refreshPromise) return this.refreshPromise;
+
+    this.refreshPromise = this._refreshWithLock();
     try {
-      const rt = typeof window !== 'undefined' ? localStorage.getItem('refresh_token') : null;
+      return await this.refreshPromise;
+    } finally {
+      this.refreshPromise = null;
+    }
+  }
+
+  // ── 层 2 + 3: 跨 tab localStorage 互斥锁 + 冷却窗口 ──────
+
+  private async _refreshWithLock(): Promise<boolean> {
+    if (typeof window === 'undefined') return false;
+
+    // ── 层 3: 冷却窗口检查 ──
+    // 如果最近一次成功刷新就在几秒内，直接从 localStorage 拿 token
+    const lastRefreshAt = parseInt(localStorage.getItem(ApiClient.LS_REFRESH_AT) || '0', 10);
+    if (Date.now() - lastRefreshAt < ApiClient.REFRESH_COOLDOWN_MS) {
+      const freshToken = localStorage.getItem('access_token');
+      if (freshToken) {
+        this.token = freshToken;
+        return true;
+      }
+    }
+
+    // ── 层 2: 跨 tab 互斥锁 ──
+    // 检查是否有其他 tab 正在刷新
+    const existingLock = localStorage.getItem(ApiClient.LS_LOCK);
+    if (existingLock) {
+      const lockTime = parseInt(existingLock, 10);
+      if (Date.now() - lockTime < ApiClient.REFRESH_LOCK_TTL_MS) {
+        // 有其他 tab 持锁且未超时，等它完成
+        return this._waitForExternalRefresh();
+      }
+      // 锁已超时（tab 崩溃等），强制接管
+    }
+
+    // 获取锁
+    localStorage.setItem(ApiClient.LS_LOCK, String(Date.now()));
+
+    try {
+      return await this._doRefresh();
+    } finally {
+      localStorage.removeItem(ApiClient.LS_LOCK);
+    }
+  }
+
+  /**
+   * 等待其他 tab 完成 refresh。
+   * 监听 storage 事件（其他 tab 写 localStorage 时触发）或轮询兜底。
+   */
+  private _waitForExternalRefresh(): Promise<boolean> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const settle = (val: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        clearInterval(poll);
+        window.removeEventListener('storage', onStorage);
+        resolve(val);
+      };
+
+      // 最多等 6 秒
+      const timeout = setTimeout(() => settle(false), 6000);
+
+      // 监听 storage 事件 — 其他 tab 释放锁或写入新 token 时触发
+      const onStorage = (e: StorageEvent) => {
+        if (e.key === 'access_token' && e.newValue) {
+          this.token = e.newValue;
+          settle(true);
+        }
+        if (e.key === ApiClient.LS_LOCK && !e.newValue) {
+          // 锁释放了，看看是否拿到新 token
+          const t = localStorage.getItem('access_token');
+          if (t) {
+            this.token = t;
+            settle(true);
+          } else {
+            settle(false);
+          }
+        }
+      };
+      window.addEventListener('storage', onStorage);
+
+      // 轮询兜底 — storage 事件在同 tab 内不触发，同 tab 靠 refreshPromise 去重
+      // 这里主要防 edge case（某些浏览器 storage 事件不可靠）
+      const poll = setInterval(() => {
+        const lock = localStorage.getItem(ApiClient.LS_LOCK);
+        if (!lock) {
+          const t = localStorage.getItem('access_token');
+          if (t) {
+            this.token = t;
+            settle(true);
+          } else {
+            settle(false);
+          }
+        }
+      }, 300);
+    });
+  }
+
+  /** 真正发 refresh 请求 */
+  private async _doRefresh(): Promise<boolean> {
+    try {
+      const rt = localStorage.getItem('refresh_token');
       if (!rt) return false;
+
       const res = await fetch(`${API_BASE}/auth/refresh`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ refresh_token: rt }),
       });
       const data = await res.json();
+
       if (data.code === 0 && data.data?.access_token) {
         this.setToken(data.data.access_token);
         localStorage.setItem('refresh_token', data.data.refresh_token);
+        // 记录刷新时间戳，供冷却窗口判断
+        localStorage.setItem(ApiClient.LS_REFRESH_AT, String(Date.now()));
         return true;
       }
       return false;
@@ -264,7 +414,53 @@ class ApiClient {
     return this.request<ApiResponse<Tag[]>>('/tags');
   }
 
-  // ═══════════════════════════ ADMIN ═══════════════════════════
+  // ─────────────────────────── Creator: Categories & Tags ───────────────────────────
+
+  async creatorGetCategories() {
+    return this.request<ApiResponse<Category[]>>('/creator/categories');
+  }
+
+  async creatorCreateCategory(data: { name: string; slug?: string; parent_id?: number; description?: string; sort_order?: number }) {
+    return this.request<ApiResponse<Category>>('/creator/categories', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async creatorUpdateCategory(id: number, data: { name: string; slug?: string; parent_id?: number; description?: string; sort_order?: number }) {
+    return this.request<ApiResponse<Category>>(`/creator/categories/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async creatorDeleteCategory(id: number) {
+    return this.request<ApiResponse<null>>(`/creator/categories/${id}`, { method: 'DELETE' });
+  }
+
+  async creatorGetTags() {
+    return this.request<ApiResponse<Tag[]>>('/creator/tags');
+  }
+
+  async creatorCreateTag(data: { name: string; slug?: string }) {
+    return this.request<ApiResponse<Tag>>('/creator/tags', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async creatorUpdateTag(id: number, data: { name: string; slug?: string }) {
+    return this.request<ApiResponse<Tag>>(`/creator/tags/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async creatorDeleteTag(id: number) {
+    return this.request<ApiResponse<null>>(`/creator/tags/${id}`, { method: 'DELETE' });
+  }
+
+  // ═══════════════════════════ ADMIN ════════════════════════��══
 
   // ─────────────────────────── Admin Dashboard ───────────────────────────
 
@@ -500,6 +696,40 @@ class ApiClient {
     return this.request<ApiResponse<SiteConfig>>(`/admin/configs/${key}`, {
       method: 'PUT',
       body: JSON.stringify({ config_value: value }),
+    });
+  }
+
+  // ─────────────────────────── Admin Tenants (Site Management) ───────────────────────────
+
+  async adminGetTenants(params?: Record<string, string>) {
+    return this.request<ApiResponse<Tenant[]>>(`/admin/tenants${this.buildQs(params)}`);
+  }
+
+  async adminUpdateTenantModeration(id: number, data: { content_moderation?: string; comment_moderation?: string }) {
+    return this.request<ApiResponse<Tenant>>(`/admin/tenants/${id}/moderation`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async adminSuspendTenant(id: number, reason: string, message: string) {
+    return this.request<ApiResponse<Tenant>>(`/admin/tenants/${id}/suspend`, {
+      method: 'POST',
+      body: JSON.stringify({ reason, message }),
+    });
+  }
+
+  async adminUnsuspendTenant(id: number) {
+    return this.request<ApiResponse<Tenant>>(`/admin/tenants/${id}/unsuspend`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  }
+
+  async adminSetContentNote(id: number, adminNote: string, hidden?: boolean) {
+    return this.request<ApiResponse<null>>(`/admin/contents/${id}/admin-note`, {
+      method: 'PUT',
+      body: JSON.stringify({ admin_note: adminNote, hidden }),
     });
   }
 
@@ -840,6 +1070,123 @@ class ApiClient {
     return this.request<ApiResponse<{ path: string }>>(`/creator/templates/${path}`, {
       method: 'PUT',
       body: JSON.stringify({ content }),
+    });
+  }
+
+  // ─────────────────────────── Admin: Creator Plans ───────────────────────────
+
+  async adminGetCreatorPlans(status?: string) {
+    const qs = status ? `?status=${status}` : '';
+    return this.request<ApiResponse<CreatorPlan[]>>(`/admin/creator-plans${qs}`);
+  }
+
+  async adminCreateCreatorPlan(data: Partial<CreatorPlan>) {
+    return this.request<ApiResponse<CreatorPlan>>('/admin/creator-plans', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async adminUpdateCreatorPlan(id: number, data: Partial<CreatorPlan>) {
+    return this.request<ApiResponse<CreatorPlan>>(`/admin/creator-plans/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async adminUpdateCreatorPlanStatus(id: number, status: string) {
+    return this.request<ApiResponse<null>>(`/admin/creator-plans/${id}/status`, {
+      method: 'PUT',
+      body: JSON.stringify({ status }),
+    });
+  }
+
+  async adminAssignPlan(tenantId: number, planId: number, reason?: string) {
+    return this.request<ApiResponse<unknown>>(`/admin/tenants/${tenantId}/assign-plan`, {
+      method: 'POST',
+      body: JSON.stringify({ plan_id: planId, reason: reason || '' }),
+    });
+  }
+
+  // ─────────────────────────── Creator: Plan & Visitor Plans ───────────────────────────
+
+  async creatorGetPlan() {
+    return this.request<ApiResponse<CreatorPlanInfo>>('/creator/plan');
+  }
+
+  async creatorGetVisitorPlans() {
+    return this.request<ApiResponse<VisitorPlan[]>>('/creator/visitor-plans');
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  async creatorCreateVisitorPlan(data: Record<string, any>) {
+    return this.request<ApiResponse<VisitorPlan>>('/creator/visitor-plans', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  async creatorUpdateVisitorPlan(id: number, data: Record<string, any>) {
+    return this.request<ApiResponse<VisitorPlan>>(`/creator/visitor-plans/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async creatorUpdateVisitorPlanStatus(id: number, status: string) {
+    return this.request<ApiResponse<null>>(`/creator/visitor-plans/${id}/status`, {
+      method: 'PUT',
+      body: JSON.stringify({ status }),
+    });
+  }
+
+  async creatorDeleteVisitorPlan(id: number) {
+    return this.request<ApiResponse<null>>(`/creator/visitor-plans/${id}`, {
+      method: 'DELETE',
+    });
+  }
+
+  // ─────────────────────────── Public: Plans ───────────────────────────
+
+  async getCreatorPlans() {
+    return this.request<ApiResponse<CreatorPlan[]>>('/creator-plans');
+  }
+
+  async getVisitorPlans(slug: string) {
+    return this.request<ApiResponse<VisitorPlan[]>>(`/site/${slug}/plans`);
+  }
+
+  // ─────────────────────────── Visitor: Subscriptions ───────────────────────────
+
+  async visitorSubscribe(slug: string, planId: number) {
+    return this.request<ApiResponse<Record<string, unknown>>>(`/site/${slug}/subscribe`, {
+      method: 'POST',
+      body: JSON.stringify({ plan_id: planId }),
+    });
+  }
+
+  async getMyVisitorSubscriptions() {
+    return this.request<ApiResponse<VisitorSubscription[]>>('/my-subscriptions');
+  }
+
+  async cancelMySubscription(id: number) {
+    return this.request<ApiResponse<null>>(`/my-subscriptions/${id}/cancel`, {
+      method: 'POST',
+    });
+  }
+
+  // ─────────────────────────── Creator: Payment Settings ───────────────────────────
+
+  async creatorGetPaymentSettings() {
+    return this.request<ApiResponse<Record<string, unknown>>>('/creator/payment-settings');
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  async creatorUpdatePaymentSettings(data: Record<string, any>) {
+    return this.request<ApiResponse<Record<string, unknown>>>('/creator/payment-settings', {
+      method: 'PUT',
+      body: JSON.stringify(data),
     });
   }
 }

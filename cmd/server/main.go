@@ -15,7 +15,9 @@ import (
 	"cms/internal/content"
 	"cms/internal/creator"
 	"cms/internal/media"
+	"cms/internal/caddy"
 	"cms/internal/moderation"
+	"cms/internal/plangate"
 	"cms/internal/reaction"
 	"cms/internal/render"
 	"cms/internal/siteconfig"
@@ -88,6 +90,25 @@ func main() {
 	auditService := audit.NewService(db)
 	siteConfigService := siteconfig.NewService(db)
 	moderationResolver := moderation.NewResolver(db, siteConfigService)
+	featureGate := plangate.NewGate(db)
+
+	// Init Caddy manager for custom domain SSL provisioning
+	caddyManager := caddy.NewManager(caddy.Config{
+		AdminAPI:    cfg.Caddy.AdminAPI,
+		BackendAddr: cfg.Caddy.BackendAddr,
+		FrontendAddr: cfg.Caddy.FrontendAddr,
+		Enabled:     cfg.Caddy.Enabled,
+	})
+	// Sync existing verified domains on startup
+	if cfg.Caddy.Enabled {
+		var verifiedDomains []string
+		db.Raw("SELECT domain FROM tenant_domains WHERE ssl_status = 'active'").Scan(&verifiedDomains)
+		if err := caddyManager.SyncDomains(verifiedDomains); err != nil {
+			log.Printf("WARNING: failed to sync Caddy domains: %v", err)
+		} else {
+			log.Printf("Caddy: synced %d domains", len(verifiedDomains))
+		}
+	}
 	contentService.SetModerator(moderationResolver)
 	commentService.SetModerator(moderationResolver)
 
@@ -154,7 +175,7 @@ func main() {
 
 	// Tenant / sub-site system
 	tenantService := tenant.NewService(db)
-	tenantHandler := tenant.NewHandler(tenantService, db, cfg.Template.ThemesDir, buildPublisher)
+	tenantHandler := tenant.NewHandler(tenantService, db, cfg.Template.ThemesDir, buildPublisher, featureGate, caddyManager)
 
 	// Setup Gin
 	if cfg.Server.Mode == "release" {
@@ -208,6 +229,7 @@ func main() {
 	mediaHandler.RegisterRoutes(authedGroup, publicGroup)
 	taxonomyHandler.RegisterPublicRoutes(publicGroup)
 	taxonomyHandler.RegisterAdminRoutes(adminGroup)
+	taxonomyHandler.RegisterCreatorRoutes(creatorGroup)
 	commentHandler.RegisterPublicRoutes(publicGroup)
 	commentHandler.RegisterAdminRoutes(adminGroup)
 	reactionHandler.RegisterRoutes(authedGroup)
@@ -220,7 +242,7 @@ func main() {
 	creatorHandler.RegisterRoutes(authedGroup, creatorGroup, adminGroup)
 	buildHandler.RegisterRoutes(creatorGroup)
 	webhookHandler.RegisterRoutes(publicGroup)
-	tenantHandler.RegisterRoutes(creatorGroup, publicGroup, adminGroup)
+	tenantHandler.RegisterRoutes(creatorGroup, publicGroup, adminGroup, authedGroup)
 
 	// Internal routes (no auth, uses internal key)
 	internal := v1.Group("/internal")

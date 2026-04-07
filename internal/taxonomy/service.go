@@ -171,6 +171,38 @@ func (s *TaxonomyService) CreateTag(req *CreateTagRequest) (*Tag, error) {
 	return tag, nil
 }
 
+// UpdateTag updates an existing tag.
+func (s *TaxonomyService) UpdateTag(id uint, req *CreateTagRequest) (*Tag, error) {
+	tag, err := s.tagRepo.FindByID(id)
+	if err != nil {
+		return nil, errors.New("tag not found")
+	}
+
+	slug := req.Slug
+	if slug == "" {
+		slug = utils.Slugify(req.Name)
+	}
+
+	// Check slug uniqueness (excluding current tag)
+	if slug != tag.Slug {
+		exists, err := s.tagRepo.SlugExists(slug)
+		if err != nil {
+			return nil, fmt.Errorf("failed to check slug: %w", err)
+		}
+		if exists {
+			return nil, errors.New("tag slug already exists")
+		}
+	}
+
+	tag.Name = req.Name
+	tag.Slug = slug
+
+	if err := s.tagRepo.Update(tag); err != nil {
+		return nil, fmt.Errorf("failed to update tag: %w", err)
+	}
+	return tag, nil
+}
+
 // DeleteTag deletes a tag by ID.
 func (s *TaxonomyService) DeleteTag(id uint) error {
 	if _, err := s.tagRepo.FindByID(id); err != nil {

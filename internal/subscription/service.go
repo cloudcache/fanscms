@@ -326,8 +326,21 @@ func (s *Service) ProcessPayment(_ context.Context, payload *PaymentWebhookPaylo
 
 		// If paid, create subscription and grant access
 		if payload.Status == "paid" {
-			if err := s.activateSubscription(txRepo, order); err != nil {
-				return err
+			source := s.getOrderSource(order)
+			switch source {
+			case "visitor_plan":
+				if err := s.activateVisitorSubscription(tx, order); err != nil {
+					return err
+				}
+			case "creator_plan":
+				if err := s.activateCreatorPlanSubscription(tx, order); err != nil {
+					return err
+				}
+			default:
+				// Legacy platform subscription
+				if err := s.activateSubscription(txRepo, order); err != nil {
+					return err
+				}
 			}
 		}
 
@@ -468,6 +481,182 @@ func (s *Service) GetUserAccessInfo(_ context.Context, userID uint64) (*UserAcce
 	}
 
 	return info, nil
+}
+
+// getOrderSource extracts the source from the order's extra JSON.
+func (s *Service) getOrderSource(order *Order) string {
+	if order.Extra == nil || *order.Extra == "" {
+		return "platform"
+	}
+	var extra map[string]interface{}
+	if err := json.Unmarshal([]byte(*order.Extra), &extra); err != nil {
+		return "platform"
+	}
+	if src, ok := extra["source"].(string); ok {
+		return src
+	}
+	return "platform"
+}
+
+// activateVisitorSubscription creates a visitor_subscription for a paid visitor plan order.
+func (s *Service) activateVisitorSubscription(tx *gorm.DB, order *Order) error {
+	if order.Extra == nil {
+		return fmt.Errorf("order missing extra data for visitor subscription")
+	}
+	var extra struct {
+		PlanID   uint   `json:"plan_id"`
+		TenantID uint64 `json:"tenant_id"`
+	}
+	if err := json.Unmarshal([]byte(*order.Extra), &extra); err != nil {
+		return fmt.Errorf("failed to parse order extra: %w", err)
+	}
+
+	now := time.Now()
+
+	// Look up the visitor plan for duration calculation
+	var billingCycle string
+	tx.Raw("SELECT billing_cycle FROM visitor_plans WHERE id = ?", extra.PlanID).Scan(&billingCycle)
+
+	var expiresAt *time.Time
+	switch billingCycle {
+	case "monthly":
+		t := now.AddDate(0, 1, 0)
+		expiresAt = &t
+	case "quarterly":
+		t := now.AddDate(0, 3, 0)
+		expiresAt = &t
+	case "yearly":
+		t := now.AddDate(1, 0, 0)
+		expiresAt = &t
+	case "lifetime":
+		// No expiry
+	}
+
+	return tx.Exec(
+		`INSERT INTO visitor_subscriptions (tenant_id, user_id, plan_id, order_id, status, started_at, expires_at, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, 'active', ?, ?, NOW(), NOW())`,
+		extra.TenantID, order.UserID, extra.PlanID, order.ID, now, expiresAt,
+	).Error
+}
+
+// activateCreatorPlanSubscription creates a creator_plan_subscription for a paid creator plan order.
+func (s *Service) activateCreatorPlanSubscription(tx *gorm.DB, order *Order) error {
+	if order.Extra == nil {
+		return fmt.Errorf("order missing extra data for creator plan subscription")
+	}
+	var extra struct {
+		PlanID uint `json:"plan_id"`
+	}
+	if err := json.Unmarshal([]byte(*order.Extra), &extra); err != nil {
+		return fmt.Errorf("failed to parse order extra: %w", err)
+	}
+
+	// Get tenant for this creator
+	var tenantID uint64
+	tx.Raw("SELECT id FROM tenants WHERE creator_id = ? AND deleted_at IS NULL LIMIT 1", order.UserID).Scan(&tenantID)
+	if tenantID == 0 {
+		return fmt.Errorf("no tenant found for creator %d", order.UserID)
+	}
+
+	// Get plan details for billing cycle
+	var billingCycle, planSlug string
+	tx.Raw("SELECT billing_cycle, slug FROM creator_plans WHERE id = ?", extra.PlanID).Row().Scan(&billingCycle, &planSlug)
+
+	now := time.Now()
+	var expiresAt *time.Time
+	switch billingCycle {
+	case "monthly":
+		t := now.AddDate(0, 1, 0)
+		expiresAt = &t
+	case "quarterly":
+		t := now.AddDate(0, 3, 0)
+		expiresAt = &t
+	case "yearly":
+		t := now.AddDate(1, 0, 0)
+		expiresAt = &t
+	case "lifetime":
+		// No expiry
+	}
+
+	// Create subscription
+	if err := tx.Exec(
+		`INSERT INTO creator_plan_subscriptions (tenant_id, plan_id, order_id, status, started_at, expires_at, created_at, updated_at)
+		 VALUES (?, ?, ?, 'active', ?, ?, NOW(), NOW())`,
+		tenantID, extra.PlanID, order.ID, now, expiresAt,
+	).Error; err != nil {
+		return err
+	}
+
+	// Update tenant plan
+	return tx.Exec(
+		`UPDATE tenants SET plan = ?, plan_id = ?, plan_expires_at = ? WHERE id = ? AND deleted_at IS NULL`,
+		planSlug, extra.PlanID, expiresAt, tenantID,
+	).Error
+}
+
+// processPaymentNoSig handles payment processing without HMAC signature verification.
+// Used by x402 payments which rely on on-chain transaction proof instead of HMAC signatures.
+func (s *Service) processPaymentNoSig(ctx context.Context, payload *PaymentWebhookPayload) error {
+	order, err := s.repo.FindOrderByOrderNo(payload.OrderNo)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrOrderNotFound
+		}
+		return err
+	}
+
+	// Idempotency: if already processed, return success
+	if order.Status != "pending" {
+		return ErrOrderAlreadyHandled
+	}
+
+	// Validate status transition
+	if !isValidOrderTransition(order.Status, payload.Status) {
+		return ErrInvalidTransition
+	}
+
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		txRepo := &Repository{db: tx}
+
+		// Update order status
+		order.Status = payload.Status
+		order.PaymentTradeNo = &payload.TradeNo
+
+		if payload.Status == "paid" {
+			paidAt, parseErr := time.Parse(time.RFC3339, payload.PaidAt)
+			if parseErr != nil {
+				now := time.Now()
+				order.PaidAt = &now
+			} else {
+				order.PaidAt = &paidAt
+			}
+		}
+
+		if err := txRepo.UpdateOrder(order); err != nil {
+			return fmt.Errorf("failed to update order: %w", err)
+		}
+
+		// If paid, create subscription and grant access
+		if payload.Status == "paid" {
+			source := s.getOrderSource(order)
+			switch source {
+			case "visitor_plan":
+				if err := s.activateVisitorSubscription(tx, order); err != nil {
+					return err
+				}
+			case "creator_plan":
+				if err := s.activateCreatorPlanSubscription(tx, order); err != nil {
+					return err
+				}
+			default:
+				if err := s.activateSubscription(txRepo, order); err != nil {
+					return err
+				}
+			}
+		}
+
+		return nil
+	})
 }
 
 // isValidOrderTransition checks if an order status transition is allowed.

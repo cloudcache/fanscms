@@ -39,9 +39,9 @@ const VISIBILITY_LABELS: Record<string, string> = {
   hidden: '隐藏',
 };
 
-// Creator status transitions: draft→review→published
-const STATUS_TRANSITIONS: Record<string, { status: string; label: string }[]> = {
-  draft: [{ status: 'review', label: '提交审核' }],
+// Creator status transitions: draft→published (backend auto-redirects to review if moderation required)
+const STATUS_TRANSITIONS: Record<string, { status: string; label: string; primary?: boolean }[]> = {
+  draft: [{ status: 'published', label: '发布', primary: true }],
   review: [{ status: 'draft', label: '撤回草稿' }],
   published: [{ status: 'hidden', label: '隐藏' }, { status: 'draft', label: '撤回草稿' }],
   hidden: [{ status: 'draft', label: '撤回草稿' }],
@@ -239,7 +239,11 @@ export default function CreatorEditContentPage() {
   // Status change
   const handleStatusChange = async (newStatus: string) => {
     try {
-      await api.creatorUpdateContentStatus(id, newStatus);
+      const statusRes = await api.creatorUpdateContentStatus(id, newStatus) as ApiResponse<Content>;
+      // Backend may redirect to review and return a moderation message
+      if (statusRes.message && statusRes.message !== 'success') {
+        alert(statusRes.message);
+      }
       const res = (await api.creatorGetContent(id)) as ApiResponse<Content>;
       setContent(res.data);
     } catch (err) {
@@ -312,7 +316,11 @@ export default function CreatorEditContentPage() {
             <button
               key={t.status}
               onClick={() => handleStatusChange(t.status)}
-              className="px-3 py-1.5 text-xs font-medium border border-border rounded-lg text-text-secondary hover:bg-bg-secondary hover:text-text transition-colors"
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors ${
+                (t as { primary?: boolean }).primary
+                  ? 'bg-primary text-white hover:bg-primary/90'
+                  : 'border border-border text-text-secondary hover:bg-bg-secondary hover:text-text'
+              }`}
             >
               {t.label}
             </button>

@@ -1,0 +1,42 @@
+package payment
+
+import "time"
+
+// Gateway defines the interface for payment providers.
+type Gateway interface {
+	// CreateCheckoutSession creates a payment session and returns a redirect URL.
+	CreateCheckoutSession(params *CheckoutParams) (*CheckoutResult, error)
+	// VerifyWebhook verifies and parses an incoming webhook payload.
+	VerifyWebhook(payload []byte, signature string) (*WebhookEvent, error)
+	// Name returns the gateway name (e.g. "stripe", "paypal").
+	Name() string
+}
+
+// CheckoutParams holds the parameters for creating a checkout session.
+type CheckoutParams struct {
+	OrderNo       string
+	Amount        int64  // in smallest currency unit (cents)
+	Currency      string // "usd", "cny", etc.
+	ProductName   string
+	SuccessURL    string
+	CancelURL     string
+	CustomerEmail string
+	Metadata      map[string]string // extra data (source, plan_id, tenant_id, etc.)
+}
+
+// CheckoutResult holds the result of a checkout session creation.
+type CheckoutResult struct {
+	SessionID   string
+	RedirectURL string
+	ProviderRef string // external reference ID
+}
+
+// WebhookEvent represents a parsed webhook event from a payment provider.
+type WebhookEvent struct {
+	Type    string // "checkout.completed", "payment.failed", etc.
+	OrderNo string // from metadata
+	TradeNo string // provider's transaction ID
+	Status  string // "paid" | "failed"
+	PaidAt  *time.Time
+	RawData map[string]interface{}
+}

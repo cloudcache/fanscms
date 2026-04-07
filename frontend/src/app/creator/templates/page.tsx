@@ -7,7 +7,7 @@ import { api } from '@/lib/api';
 import { FileCode, Save, RotateCcw, ChevronRight, FolderOpen, File } from 'lucide-react';
 
 export default function CreatorTemplatesPage() {
-  const { user, loading: authLoading } = useAuth();
+  const { user, isLoading: authLoading } = useAuth();
   const router = useRouter();
 
   const [files, setFiles] = useState<string[]>([]);

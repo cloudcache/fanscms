@@ -327,12 +327,39 @@ func (s *ContentService) CheckAccess(content *Content, userID uint64, role strin
 	case "login_required":
 		return userID > 0
 	case "hidden":
-		// Only editors and above can see hidden content.
 		return isEditorOrAbove(role)
+	case "subscribed", "subscribers_only", "subscription_required":
+		if userID == 0 {
+			return false
+		}
+		// Check visitor subscription for creator site content
+		if content.TenantID > 0 {
+			return s.hasActiveVisitorSubscription(userID, content.TenantID)
+		}
+		return userID > 0
+	case "tier_required":
+		if userID == 0 {
+			return false
+		}
+		if content.TenantID > 0 {
+			return s.hasActiveVisitorSubscription(userID, content.TenantID)
+		}
+		return userID > 0
 	default:
-		// For tier_required, subscribed, purchased: require login at minimum.
 		return userID > 0
 	}
+}
+
+// hasActiveVisitorSubscription checks if a user has an active visitor subscription for a tenant.
+func (s *ContentService) hasActiveVisitorSubscription(userID uint64, tenantID uint64) bool {
+	var count int64
+	s.db.Raw(
+		`SELECT COUNT(*) FROM visitor_subscriptions
+		 WHERE user_id = ? AND tenant_id = ? AND status IN ('active','trialing','grace_period')
+		 AND (expires_at IS NULL OR expires_at > NOW())`,
+		userID, tenantID,
+	).Scan(&count)
+	return count > 0
 }
 
 // isValidTransition checks if the status transition is allowed.

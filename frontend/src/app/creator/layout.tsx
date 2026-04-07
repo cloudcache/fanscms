@@ -25,6 +25,9 @@ import {
   Plug,
   CreditCard,
   FileCode,
+  Users,
+  FolderTree,
+  Wallet,
 } from 'lucide-react';
 
 const CREATOR_ROLES = ['creator', 'editor', 'admin', 'super_admin'];
@@ -39,6 +42,7 @@ const NAV_ITEMS: NavItem[] = [
   { type: 'divider', label: '内容' },
   { href: '/creator/contents', label: '全部内容', icon: FileText },
   { href: '/creator/contents/new', label: '写文章', icon: PenLine },
+  { href: '/creator/taxonomy', label: '分类与标签', icon: FolderTree },
   { href: '/creator/stats', label: '数据分析', icon: TrendingUp },
   { type: 'divider', label: '外观' },
   { href: '/creator/themes', label: '主题管理', icon: Palette },
@@ -53,6 +57,9 @@ const NAV_ITEMS: NavItem[] = [
   { href: '/creator/settings/social', label: '社交链接', icon: Share2 },
   { href: '/creator/settings/integrations', label: '集成', icon: Plug },
   { href: '/creator/settings/billing', label: '套餐管理', icon: CreditCard },
+  { type: 'divider', label: '变现' },
+  { href: '/creator/visitor-plans', label: '访客订阅', icon: Users },
+  { href: '/creator/settings/payment', label: '支付设置', icon: Wallet },
 ];
 
 export default function CreatorLayout({ children }: { children: React.ReactNode }) {
