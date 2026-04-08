@@ -10,12 +10,26 @@ until mysqladmin ping -h "$DB_HOST" -u "$DB_USER" -p"$DB_PASS" --ssl=FALSE 2>/de
 done
 
 # 执行自动化迁移逻辑
-# 按照文件名顺序执行 migrations/ 目录下的所有 SQL 文件
-echo "Running database migrations from /app/migrations..."
-for sql in /app/migrations/*.sql; do
-    if [ -f "$sql" ]; then
-        echo "Applying migration: $(basename "$sql")"
-        mysql -h "$DB_HOST" -u "$DB_USER" -p"$DB_PASS" "$DB_NAME" --ssl=FALSE < "$sql"
+echo "Ensuring migration tracker table exists..."
+mysql -h "$DB_HOST" -u "$DB_USER" -p"$DB_PASS" "$DB_NAME" --ssl=FALSE -e "CREATE TABLE IF NOT EXISTS _migrations (filename VARCHAR(255) PRIMARY KEY, executed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);"
+
+echo "Checking for pending migrations in /app/migrations..."
+for sql in $(ls /app/migrations/*.sql | sort); do
+    filename=$(basename "$sql")
+    # 检查该文件是否已经执行过
+    is_executed=$(mysql -h "$DB_HOST" -u "$DB_USER" -p"$DB_PASS" "$DB_NAME" --ssl=FALSE -N -s -e "SELECT count(*) FROM _migrations WHERE filename='$filename'")
+    
+    if [ "$is_executed" -eq 0 ]; then
+        echo "Applying migration: $filename"
+        if mysql -h "$DB_HOST" -u "$DB_USER" -p"$DB_PASS" "$DB_NAME" --ssl=FALSE < "$sql"; then
+            mysql -h "$DB_HOST" -u "$DB_USER" -p"$DB_PASS" "$DB_NAME" --ssl=FALSE -e "INSERT INTO _migrations (filename) VALUES ('$filename')"
+            echo "Successfully applied $filename"
+        else
+            echo "Error applying $filename, stopping."
+            exit 1
+        fi
+    else
+        echo "Migration $filename already applied, skipping."
     fi
 done
 
