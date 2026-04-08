@@ -3,9 +3,9 @@
 set -e
 
 # 等待 MySQL 到达就绪状态
-echo "Waiting for MySQL at $DB_HOST:3306..."
-# 隐藏 mysqladmin 的 Deprecated 警告和连接失败报错
-until mysqladmin ping -h "$DB_HOST" -u "$DB_USER" -p"$DB_PASS" 2>/dev/null; do
+echo "Waiting for MySQL at $DB_HOST:3306 (SSL Disabled)..."
+# 隐藏 mysqladmin 的 Deprecated 警告并绕过 SSL 校验
+until mysqladmin ping -h "$DB_HOST" -u "$DB_USER" -p"$DB_PASS" --ssl-mode=DISABLED 2>/dev/null; do
     sleep 2
 done
 
@@ -15,7 +15,7 @@ echo "Running database migrations from /app/migrations..."
 for sql in /app/migrations/*.sql; do
     if [ -f "$sql" ]; then
         echo "Applying migration: $(basename "$sql")"
-        mysql -h "$DB_HOST" -u "$DB_USER" -p"$DB_PASS" "$DB_NAME" < "$sql"
+        mysql -h "$DB_HOST" -u "$DB_USER" -p"$DB_PASS" "$DB_NAME" --ssl-mode=DISABLED < "$sql"
     fi
 done
 
