@@ -1,0 +1,25 @@
+{{ if gt .TotalPages 1 }}
+<nav class="pagination" aria-label="Pagination">
+  {{ if .HasPrev }}
+  <a href="{{ .PrevURL }}" class="page-link page-prev" rel="prev">&larr; Newer</a>
+  {{ else }}
+  <span class="page-link page-prev disabled">&larr; Newer</span>
+  {{ end }}
+
+  <div class="page-numbers">
+    {{ range .Pages }}
+    {{ if .IsCurrent }}
+    <span class="page-link current" aria-current="page">{{ .Number }}</span>
+    {{ else }}
+    <a href="{{ .URL }}" class="page-link">{{ .Number }}</a>
+    {{ end }}
+    {{ end }}
+  </div>
+
+  {{ if .HasNext }}
+  <a href="{{ .NextURL }}" class="page-link page-next" rel="next">Older &rarr;</a>
+  {{ else }}
+  <span class="page-link page-next disabled">Older &rarr;</span>
+  {{ end }}
+</nav>
+{{ end }}

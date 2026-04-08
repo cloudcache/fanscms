@@ -1,0 +1,38 @@
+{{ template "partials/head.html" . }}
+{{ template "partials/header.html" . }}
+
+<main class="docs-main">
+  <section class="docs-shell docs-list">
+    <header class="docs-section-head">
+      <h2>#{{ .Term }}</h2>
+      <span class="docs-taxonomy">tag</span>
+    </header>
+
+    <div class="docs-grid" data-card-list>
+      {{ range .Pages }}
+      {{ $lang := "all" }}
+      {{ $slugLower := lower .Slug }}
+      {{ if contains $slugLower "-zh" }}
+      {{ $lang = "zh" }}
+      {{ else if contains $slugLower "-en" }}
+      {{ $lang = "en" }}
+      {{ end }}
+      <article class="doc-card" data-lang-card="{{ $lang }}">
+        <a class="doc-card-link" href="/{{ .Slug }}/">
+          <h3>{{ .Title }}</h3>
+          {{ if .Excerpt }}<p>{{ .Excerpt }}</p>{{ end }}
+        </a>
+      </article>
+      {{ end }}
+    </div>
+
+    <p class="docs-empty" data-empty-hint>
+      <span class="i18n-zh">当前语言暂无可展示内容，请切换语言。</span>
+      <span class="i18n-en">No content in this language yet. Please switch language.</span>
+    </p>
+
+    {{ template "partials/pagination.html" .Paginator }}
+  </section>
+</main>
+
+{{ template "partials/footer.html" . }}

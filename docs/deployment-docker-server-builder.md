@@ -39,6 +39,31 @@ mkdir -p storage content-files public repos
 mkdir -p .docker/mysql-data .docker/rabbitmq-data
 ```
 
+### 2.1 Go 编译脚本（server + builder）
+
+仓库已提供编译脚本：
+
+```bash
+# 编译 server
+./scripts/build-server.sh
+
+# 编译 builder
+./scripts/build-builder.sh
+
+# 一次编译两个二进制
+./scripts/build-all.sh
+```
+
+默认输出目录：`./bin`
+- `./bin/cms-server`
+- `./bin/cms-builder`
+
+可选参数（交叉编译）：
+
+```bash
+GOOS=linux GOARCH=amd64 OUTPUT_DIR=./bin-linux ./scripts/build-all.sh
+```
+
 ---
 
 ## 3. 环境变量（数据库 / RabbitMQ / 安全）

@@ -1,0 +1,381 @@
+'use client';
+
+import { useState, useEffect, useCallback } from 'react';
+import { api } from '@/lib/api';
+import type { Category, ApiResponse } from '@/types';
+import {
+  Plus,
+  X,
+  Pencil,
+  Trash2,
+  FolderTree,
+  ChevronRight,
+  ChevronDown,
+} from 'lucide-react';
+
+function slugify(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[\s_]+/g, '-')
+    .replace(/[^\w\u4e00-\u9fff-]/g, '')
+    .replace(/--+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+interface CategoryFormData {
+  name: string;
+  slug: string;
+  parent_id?: number;
+}
+
+function CategoryModal({
+  open,
+  category,
+  allCategories,
+  onClose,
+  onSave,
+}: {
+  open: boolean;
+  category: Category | null;
+  allCategories: Category[];
+  onClose: () => void;
+  onSave: (data: CategoryFormData, id?: number) => Promise<void>;
+}) {
+  const [form, setForm] = useState<CategoryFormData>({ name: '', slug: '' });
+  const [saving, setSaving] = useState(false);
+  const [autoSlug, setAutoSlug] = useState(true);
+
+  useEffect(() => {
+    if (category) {
+      setForm({ name: category.name, slug: category.slug, parent_id: category.parent_id });
+      setAutoSlug(false);
+    } else {
+      setForm({ name: '', slug: '' });
+      setAutoSlug(true);
+    }
+  }, [category, open]);
+
+  if (!open) return null;
+
+  const handleNameChange = (name: string) => {
+    setForm((prev) => ({
+      ...prev,
+      name,
+      slug: autoSlug ? slugify(name) : prev.slug,
+    }));
+  };
+
+  const flatCategories = flattenCategories(allCategories).filter(
+    (c) => !category || c.id !== category.id
+  );
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await onSave(form, category?.id);
+      onClose();
+    } catch (err) {
+      console.error('Failed to save category:', err);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50">
+      <div className="bg-white rounded-xl shadow-xl w-full max-w-md mx-4">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-border">
+          <h2 className="text-lg font-semibold text-text">
+            {category ? '编辑分类' : '新建分类'}
+          </h2>
+          <button onClick={onClose} className="p-1 rounded hover:bg-bg-secondary transition-colors">
+            <X size={18} className="text-text-muted" />
+          </button>
+        </div>
+        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          <div>
+            <label className="block text-sm font-medium text-text mb-1">分类名称</label>
+            <input
+              type="text"
+              required
+              value={form.name}
+              onChange={(e) => handleNameChange(e.target.value)}
+              className="w-full h-9 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary"
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-text mb-1">Slug</label>
+            <input
+              type="text"
+              required
+              value={form.slug}
+              onChange={(e) => {
+                setAutoSlug(false);
+                setForm({ ...form, slug: e.target.value });
+              }}
+              className="w-full h-9 px-3 rounded-lg border border-border bg-white text-sm text-text font-mono focus:outline-none focus:border-primary"
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-text mb-1">父分类</label>
+            <select
+              value={form.parent_id || ''}
+              onChange={(e) =>
+                setForm({ ...form, parent_id: e.target.value ? Number(e.target.value) : undefined })
+              }
+              className="w-full h-9 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary"
+            >
+              <option value="">无（顶级分类）</option>
+              {flatCategories.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex justify-end gap-3 pt-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 text-sm font-medium text-text-secondary rounded-lg border border-border hover:bg-bg-secondary transition-colors"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="px-4 py-2 text-sm font-medium text-white bg-primary rounded-lg hover:bg-primary/90 transition-colors disabled:opacity-50"
+            >
+              {saving ? '保存中...' : '保存'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function flattenCategories(categories: Category[]): Category[] {
+  const result: Category[] = [];
+  function walk(cats: Category[]) {
+    for (const cat of cats) {
+      result.push(cat);
+      if (cat.children?.length) walk(cat.children);
+    }
+  }
+  walk(categories);
+  return result;
+}
+
+function CategoryRow({
+  category,
+  depth,
+  onEdit,
+  onDelete,
+  expandedIds,
+  toggleExpand,
+}: {
+  category: Category;
+  depth: number;
+  onEdit: (cat: Category) => void;
+  onDelete: (cat: Category) => void;
+  expandedIds: Set<number>;
+  toggleExpand: (id: number) => void;
+}) {
+  const hasChildren = category.children && category.children.length > 0;
+  const isExpanded = expandedIds.has(category.id);
+
+  return (
+    <>
+      <div className="flex items-center px-5 py-3 border-b border-border-light hover:bg-bg-secondary transition-colors">
+        <div className="flex items-center gap-1 flex-1" style={{ paddingLeft: `${depth * 24}px` }}>
+          {hasChildren ? (
+            <button
+              onClick={() => toggleExpand(category.id)}
+              className="p-0.5 rounded hover:bg-bg-tertiary transition-colors"
+            >
+              {isExpanded ? (
+                <ChevronDown size={16} className="text-text-muted" />
+              ) : (
+                <ChevronRight size={16} className="text-text-muted" />
+              )}
+            </button>
+          ) : (
+            <span className="w-5" />
+          )}
+          <span className="text-sm font-medium text-text">{category.name}</span>
+          <span className="text-xs text-text-muted font-mono ml-2">{category.slug}</span>
+        </div>
+        <div className="w-40 text-xs text-text-muted truncate">
+          {category.tenant_slug || (category.tenant_id ? `Tenant #${category.tenant_id}` : '平台')}
+        </div>
+        <div className="flex items-center gap-3">
+          <button
+            onClick={() => onEdit(category)}
+            className="inline-flex items-center gap-1 px-2 py-1 text-xs text-primary hover:bg-bg-tertiary rounded transition-colors"
+          >
+            <Pencil size={13} />
+            编辑
+          </button>
+          <button
+            onClick={() => onDelete(category)}
+            className="inline-flex items-center gap-1 px-2 py-1 text-xs text-red-500 hover:bg-red-50 rounded transition-colors"
+          >
+            <Trash2 size={13} />
+            删除
+          </button>
+        </div>
+      </div>
+      {hasChildren && isExpanded &&
+        category.children!.map((child) => (
+          <CategoryRow
+            key={child.id}
+            category={child}
+            depth={depth + 1}
+            onEdit={onEdit}
+            onDelete={onDelete}
+            expandedIds={expandedIds}
+            toggleExpand={toggleExpand}
+          />
+        ))}
+    </>
+  );
+}
+
+export default function CategoriesPage() {
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingCategory, setEditingCategory] = useState<Category | null>(null);
+  const [expandedIds, setExpandedIds] = useState<Set<number>>(new Set());
+
+  const fetchCategories = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = (await api.adminGetCategories()) as ApiResponse<Category[]>;
+      setCategories(res.data || []);
+      // Auto-expand all by default
+      const allIds = new Set<number>();
+      function collectIds(cats: Category[]) {
+        for (const cat of cats) {
+          if (cat.children?.length) {
+            allIds.add(cat.id);
+            collectIds(cat.children);
+          }
+        }
+      }
+      collectIds(res.data || []);
+      setExpandedIds(allIds);
+    } catch (err) {
+      console.error('Failed to load categories:', err);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchCategories();
+  }, [fetchCategories]);
+
+  const toggleExpand = (id: number) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleSave = async (data: CategoryFormData, id?: number) => {
+    if (id) {
+      await api.adminUpdateCategory(id, { name: data.name, slug: data.slug });
+    } else {
+      await api.adminCreateCategory(data);
+    }
+    fetchCategories();
+  };
+
+  const handleDelete = async (category: Category) => {
+    if (category.children && category.children.length > 0) {
+      if (!window.confirm(`分类「${category.name}」下有子分类，删除后子分类也会被删除。确定要删除吗？`)) return;
+    } else {
+      if (!window.confirm(`确定要删除分类「${category.name}」吗？`)) return;
+    }
+    try {
+      await api.adminDeleteCategory(category.id);
+      fetchCategories();
+    } catch (err) {
+      console.error('Failed to delete category:', err);
+    }
+  };
+
+  const openEdit = (category: Category) => {
+    setEditingCategory(category);
+    setModalOpen(true);
+  };
+
+  const openCreate = () => {
+    setEditingCategory(null);
+    setModalOpen(true);
+  };
+
+  return (
+    <div className="max-w-4xl">
+      <div className="flex items-center justify-between mb-6">
+        <h1 className="text-2xl font-bold text-text">分类管理</h1>
+        <button
+          onClick={openCreate}
+          className="inline-flex items-center gap-2 px-4 py-2 bg-primary text-white text-sm font-medium rounded-lg hover:bg-primary/90 transition-colors"
+        >
+          <Plus size={16} />
+          新建分类
+        </button>
+      </div>
+
+      <div className="bg-white rounded-xl border border-border overflow-hidden">
+        <div className="px-5 py-3 border-b border-border bg-bg-secondary flex items-center">
+          <span className="flex-1 text-sm font-medium text-text-secondary">名称 / Slug</span>
+          <span className="w-40 text-sm font-medium text-text-secondary">租户</span>
+          <span className="text-sm font-medium text-text-secondary w-32 text-right">操作</span>
+        </div>
+
+        {loading ? (
+          [...Array(5)].map((_, i) => (
+            <div key={i} className="px-5 py-3 border-b border-border-light animate-pulse flex items-center">
+              <div className="h-4 w-40 bg-bg-tertiary rounded" />
+            </div>
+          ))
+        ) : categories.length === 0 ? (
+          <div className="py-12 text-center">
+            <FolderTree size={36} className="mx-auto text-text-muted mb-2" />
+            <p className="text-text-muted text-sm">暂无分类</p>
+          </div>
+        ) : (
+          categories.map((category) => (
+            <CategoryRow
+              key={category.id}
+              category={category}
+              depth={0}
+              onEdit={openEdit}
+              onDelete={handleDelete}
+              expandedIds={expandedIds}
+              toggleExpand={toggleExpand}
+            />
+          ))
+        )}
+      </div>
+
+      <CategoryModal
+        open={modalOpen}
+        category={editingCategory}
+        allCategories={categories}
+        onClose={() => {
+          setModalOpen(false);
+          setEditingCategory(null);
+        }}
+        onSave={handleSave}
+      />
+    </div>
+  );
+}

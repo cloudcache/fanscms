@@ -1,0 +1,43 @@
+<header class="docs-header">
+  <div class="docs-shell docs-header-inner">
+    <a href="/" class="docs-logo">
+      {{ if .Site }}{{ .Site.Title }}{{ else }}LookingGlass Platform{{ end }}
+    </a>
+
+    <nav class="docs-nav" aria-label="Primary Navigation">
+      {{ if .Site }}
+      {{ $main := index .Site.Menus "main" }}
+      {{ if $main }}
+      {{ range $main }}
+      {{ $url := .URL }}
+      {{ if contains $url "/posts/" }}
+      {{ $parts := split $url "/posts/" }}
+      {{ if gt (len $parts) 1 }}
+      {{ $slugPart := index $parts 1 }}
+      {{ $slug := replace $slugPart "/" "" }}
+      {{ if $slug }}
+      {{ $url = printf "/%s/" $slug }}
+      {{ end }}
+      {{ end }}
+      {{ end }}
+
+      {{ $lang := "all" }}
+      {{ $urlLower := lower $url }}
+      {{ if contains $urlLower "-zh" }}
+      {{ $lang = "zh" }}
+      {{ else if contains $urlLower "-en" }}
+      {{ $lang = "en" }}
+      {{ end }}
+
+      <a href="{{ $url }}" class="docs-nav-link" data-lang-nav="{{ $lang }}">{{ .Name }}</a>
+      {{ end }}
+      {{ end }}
+      {{ end }}
+    </nav>
+
+    <div class="lang-switch" role="group" aria-label="Language">
+      <a href="/home-zh/" class="lang-link" data-switch-lang="zh">中文</a>
+      <a href="/home-en/" class="lang-link" data-switch-lang="en">EN</a>
+    </div>
+  </div>
+</header>

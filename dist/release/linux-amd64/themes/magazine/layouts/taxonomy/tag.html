@@ -1,0 +1,24 @@
+{{ template "partials/head.html" . }}
+{{ template "partials/header.html" . }}
+
+<main class="site-main">
+  <section class="section-header">
+    <div class="container">
+      <span class="section-label">Tag</span>
+      <h1 class="section-title">#{{ .Term }}</h1>
+    </div>
+  </section>
+
+  <section class="card-section">
+    <div class="container">
+      <div class="card-grid">
+        {{ range .Pages }}
+        {{ template "partials/card.html" . }}
+        {{ end }}
+      </div>
+      {{ template "partials/pagination.html" .Paginator }}
+    </div>
+  </section>
+</main>
+
+{{ template "partials/footer.html" . }}

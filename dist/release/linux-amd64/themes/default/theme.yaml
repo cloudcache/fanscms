@@ -1,0 +1,11 @@
+name: "Default"
+version: "1.0.0"
+description: "A clean, Medium-inspired theme for LookingGlass CMS"
+author: "LookingGlass"
+license: "MIT"
+min_version: "0.1.0"
+params:
+  accent_color: "#1a8917"
+  font_family: "charter, Georgia, Cambria, 'Times New Roman', Times, serif"
+  code_font: "'Menlo', 'Monaco', 'Consolas', monospace"
+  footer_text: "Powered by LookingGlass CMS"

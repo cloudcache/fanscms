@@ -1,0 +1,456 @@
+'use client';
+
+import { useEffect, useState, useCallback, useRef } from 'react';
+import { api } from '@/lib/api';
+import type { AdminUser, ApiResponse } from '@/types';
+import Avatar from '@/components/Avatar';
+import {
+  Search,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  MoreHorizontal,
+  Shield,
+  X,
+} from 'lucide-react';
+
+const STATUS_OPTIONS = [
+  { value: '', label: '全部状态' },
+  { value: 'active', label: '正常' },
+  { value: 'disabled', label: '禁用' },
+  { value: 'banned', label: '封禁' },
+];
+
+const ROLE_OPTIONS = [
+  { value: '', label: '全部角色' },
+  { value: 'super_admin', label: '超级管理员' },
+  { value: 'admin', label: '管理员' },
+  { value: 'editor', label: '编辑' },
+  { value: 'creator', label: '创作者' },
+  { value: 'author', label: '作者' },
+  { value: 'member', label: '会员' },
+];
+
+const ALL_ROLES = [
+  { value: 'super_admin', label: '超级管理员' },
+  { value: 'admin', label: '管理员' },
+  { value: 'editor', label: '编辑' },
+  { value: 'creator', label: '创作者' },
+  { value: 'author', label: '作者' },
+  { value: 'member', label: '会员' },
+];
+
+const STATUS_LABEL: Record<string, string> = {
+  active: '正常',
+  disabled: '已禁用',
+  banned: '已封禁',
+};
+
+const STATUS_COLOR: Record<string, string> = {
+  active: 'bg-green-100 text-green-700',
+  disabled: 'bg-gray-100 text-gray-600',
+  banned: 'bg-red-100 text-red-600',
+};
+
+const ROLE_COLORS: Record<string, string> = {
+  super_admin: 'bg-purple-100 text-purple-700',
+  admin: 'bg-blue-100 text-blue-700',
+  editor: 'bg-cyan-100 text-cyan-700',
+  author: 'bg-amber-100 text-amber-700',
+  member: 'bg-gray-100 text-gray-600',
+};
+
+const ROLE_LABEL: Record<string, string> = {
+  super_admin: '超级管理员',
+  admin: '管理员',
+  editor: '编辑',
+  author: '作者',
+  member: '会员',
+};
+
+function formatDate(dateStr?: string) {
+  if (!dateStr) return '-';
+  return new Date(dateStr).toLocaleDateString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function SkeletonRow() {
+  return (
+    <tr className="animate-pulse">
+      <td className="px-4 py-3"><div className="flex items-center gap-3"><div className="w-8 h-8 rounded-full bg-bg-tertiary" /><div className="h-4 w-20 bg-bg-tertiary rounded" /></div></td>
+      <td className="px-4 py-3"><div className="h-4 w-32 bg-bg-tertiary rounded" /></td>
+      <td className="px-4 py-3"><div className="h-5 w-14 bg-bg-tertiary rounded-full" /></td>
+      <td className="px-4 py-3"><div className="h-5 w-12 bg-bg-tertiary rounded-full" /></td>
+      <td className="px-4 py-3"><div className="h-4 w-28 bg-bg-tertiary rounded" /></td>
+      <td className="px-4 py-3"><div className="h-4 w-28 bg-bg-tertiary rounded" /></td>
+      <td className="px-4 py-3"><div className="h-6 w-6 bg-bg-tertiary rounded" /></td>
+    </tr>
+  );
+}
+
+export default function AdminUsersPage() {
+  const [users, setUsers] = useState<AdminUser[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [perPage] = useState(20);
+  const [statusFilter, setStatusFilter] = useState('');
+  const [roleFilter, setRoleFilter] = useState('');
+  const [keyword, setKeyword] = useState('');
+  const [searchInput, setSearchInput] = useState('');
+  const [actionMenuId, setActionMenuId] = useState<string | null>(null);
+  const [roleModalUser, setRoleModalUser] = useState<AdminUser | null>(null);
+  const [selectedRoles, setSelectedRoles] = useState<string[]>([]);
+  const [saving, setSaving] = useState(false);
+  const actionMenuRef = useRef<HTMLDivElement>(null);
+
+  const fetchUsers = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params: Record<string, string> = {
+        page: String(page),
+        per_page: String(perPage),
+      };
+      if (statusFilter) params.status = statusFilter;
+      if (roleFilter) params.role = roleFilter;
+      if (keyword) params.keyword = keyword;
+
+      const res = (await api.adminGetUsers(params)) as ApiResponse<AdminUser[]>;
+      setUsers(res.data || []);
+      setTotal(res.meta?.total || 0);
+    } catch (err) {
+      console.error('Failed to load users:', err);
+    } finally {
+      setLoading(false);
+    }
+  }, [page, perPage, statusFilter, roleFilter, keyword]);
+
+  useEffect(() => {
+    fetchUsers();
+  }, [fetchUsers]);
+
+  useEffect(() => {
+    function handleClickOutside(e: MouseEvent) {
+      if (actionMenuRef.current && !actionMenuRef.current.contains(e.target as Node)) {
+        setActionMenuId(null);
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  const totalPages = Math.ceil(total / perPage);
+
+  const handleSearch = (e: React.FormEvent) => {
+    e.preventDefault();
+    setPage(1);
+    setKeyword(searchInput);
+  };
+
+  const handleStatusChange = async (user: AdminUser, newStatus: string) => {
+    const statusLabels: Record<string, string> = { active: '启用', disabled: '禁用', banned: '封禁' };
+    if (!confirm(`确定要将用户 "${user.display_name || user.username}" ${statusLabels[newStatus]}吗？`)) return;
+    try {
+      await api.adminUpdateUserStatus(user.id, newStatus);
+      setActionMenuId(null);
+      fetchUsers();
+    } catch (err) {
+      console.error('Failed to update user status:', err);
+      alert('操作失败，请重试');
+    }
+  };
+
+  const openRoleModal = (user: AdminUser) => {
+    setRoleModalUser(user);
+    setSelectedRoles([...user.roles]);
+    setActionMenuId(null);
+  };
+
+  const toggleRole = (role: string) => {
+    setSelectedRoles((prev) =>
+      prev.includes(role) ? prev.filter((r) => r !== role) : [...prev, role]
+    );
+  };
+
+  const saveRoles = async () => {
+    if (!roleModalUser) return;
+    setSaving(true);
+    try {
+      await api.adminUpdateUserRoles(roleModalUser.id, selectedRoles);
+      setRoleModalUser(null);
+      fetchUsers();
+    } catch (err) {
+      console.error('Failed to update roles:', err);
+      alert('保存失败，请重试');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="max-w-6xl">
+      <h1 className="text-2xl font-bold text-text mb-6">用户管理</h1>
+
+      {/* Filter bar */}
+      <div className="bg-white rounded-xl border border-border p-4 mb-4 flex flex-wrap items-center gap-3">
+        <div className="relative">
+          <select
+            value={statusFilter}
+            onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
+            className="h-9 pl-3 pr-8 rounded-lg border border-border-light bg-white text-sm text-text appearance-none cursor-pointer focus:outline-none focus:border-primary"
+          >
+            {STATUS_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>{o.label}</option>
+            ))}
+          </select>
+          <ChevronDown size={14} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" />
+        </div>
+
+        <div className="relative">
+          <select
+            value={roleFilter}
+            onChange={(e) => { setRoleFilter(e.target.value); setPage(1); }}
+            className="h-9 pl-3 pr-8 rounded-lg border border-border-light bg-white text-sm text-text appearance-none cursor-pointer focus:outline-none focus:border-primary"
+          >
+            {ROLE_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>{o.label}</option>
+            ))}
+          </select>
+          <ChevronDown size={14} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" />
+        </div>
+
+        <form onSubmit={handleSearch} className="relative flex-1 min-w-[200px]">
+          <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-text-muted" />
+          <input
+            type="text"
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            placeholder="搜索用户名、邮箱..."
+            className="w-full h-9 pl-9 pr-4 rounded-lg border border-border-light bg-white text-sm text-text placeholder:text-text-muted focus:outline-none focus:border-primary transition-colors"
+          />
+        </form>
+      </div>
+
+      {/* Table */}
+      <div className="bg-white rounded-xl border border-border overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-border bg-bg-secondary">
+                <th className="px-4 py-3 text-left font-medium text-text-secondary">用户名</th>
+                <th className="px-4 py-3 text-left font-medium text-text-secondary">邮箱</th>
+                <th className="px-4 py-3 text-left font-medium text-text-secondary">角色</th>
+                <th className="px-4 py-3 text-left font-medium text-text-secondary">状态</th>
+                <th className="px-4 py-3 text-left font-medium text-text-secondary">最后登录</th>
+                <th className="px-4 py-3 text-left font-medium text-text-secondary">注册时间</th>
+                <th className="px-4 py-3 text-left font-medium text-text-secondary w-12">操作</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border-light">
+              {loading ? (
+                [...Array(8)].map((_, i) => <SkeletonRow key={i} />)
+              ) : users.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-16 text-center text-text-muted">
+                    暂无用户数据
+                  </td>
+                </tr>
+              ) : (
+                users.map((user) => (
+                  <tr key={user.id} className="hover:bg-bg-secondary transition-colors">
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-3">
+                        <Avatar src={user.avatar_url} name={user.display_name || user.username} size="sm" />
+                        <div>
+                          <p className="font-medium text-text">{user.display_name || user.username}</p>
+                          <p className="text-xs text-text-muted">@{user.username}</p>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-text-secondary">{user.email}</td>
+                    <td className="px-4 py-3">
+                      <div className="flex flex-wrap gap-1">
+                        {user.roles.map((role) => (
+                          <span
+                            key={role}
+                            className={`inline-block px-2 py-0.5 rounded-full text-xs font-medium ${ROLE_COLORS[role] || 'bg-gray-100 text-gray-600'}`}
+                          >
+                            {ROLE_LABEL[role] || role}
+                          </span>
+                        ))}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-medium ${STATUS_COLOR[user.status] || 'bg-gray-100 text-gray-600'}`}>
+                        {STATUS_LABEL[user.status] || user.status}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-text-secondary text-xs whitespace-nowrap">
+                      {formatDate(user.last_login_at)}
+                    </td>
+                    <td className="px-4 py-3 text-text-secondary text-xs whitespace-nowrap">
+                      {formatDate(user.created_at)}
+                    </td>
+                    <td className="px-4 py-3 relative">
+                      <button
+                        onClick={() => setActionMenuId(actionMenuId === user.id ? null : user.id)}
+                        className="p-1 rounded hover:bg-bg-tertiary transition-colors text-text-muted"
+                      >
+                        <MoreHorizontal size={16} />
+                      </button>
+                      {actionMenuId === user.id && (
+                        <div ref={actionMenuRef} className="absolute right-4 top-full mt-1 w-36 bg-white rounded-lg shadow-lg border border-border py-1 z-50">
+                          {user.status === 'active' ? (
+                            <>
+                              <button
+                                onClick={() => handleStatusChange(user, 'disabled')}
+                                className="w-full text-left px-3 py-1.5 text-sm text-text-secondary hover:bg-bg-secondary transition-colors"
+                              >
+                                禁用
+                              </button>
+                              <button
+                                onClick={() => handleStatusChange(user, 'banned')}
+                                className="w-full text-left px-3 py-1.5 text-sm text-red-600 hover:bg-bg-secondary transition-colors"
+                              >
+                                封禁
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              onClick={() => handleStatusChange(user, 'active')}
+                              className="w-full text-left px-3 py-1.5 text-sm text-green-600 hover:bg-bg-secondary transition-colors"
+                            >
+                              启用
+                            </button>
+                          )}
+                          <div className="border-t border-border-light my-1" />
+                          <button
+                            onClick={() => openRoleModal(user)}
+                            className="w-full text-left px-3 py-1.5 text-sm text-text-secondary hover:bg-bg-secondary transition-colors flex items-center gap-2"
+                          >
+                            <Shield size={14} />
+                            修改角色
+                          </button>
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Pagination */}
+        {!loading && totalPages > 1 && (
+          <div className="flex items-center justify-between px-4 py-3 border-t border-border">
+            <p className="text-xs text-text-muted">
+              共 {total} 条记录，第 {page}/{totalPages} 页
+            </p>
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                disabled={page === 1}
+                className="p-1.5 rounded hover:bg-bg-secondary disabled:opacity-40 disabled:cursor-not-allowed transition-colors text-text-secondary"
+              >
+                <ChevronLeft size={16} />
+              </button>
+              {Array.from({ length: Math.min(totalPages, 7) }, (_, i) => {
+                let pageNum: number;
+                if (totalPages <= 7) {
+                  pageNum = i + 1;
+                } else if (page <= 4) {
+                  pageNum = i + 1;
+                } else if (page >= totalPages - 3) {
+                  pageNum = totalPages - 6 + i;
+                } else {
+                  pageNum = page - 3 + i;
+                }
+                return (
+                  <button
+                    key={pageNum}
+                    onClick={() => setPage(pageNum)}
+                    className={`min-w-[32px] h-8 px-2 rounded text-sm font-medium transition-colors ${
+                      page === pageNum
+                        ? 'bg-primary text-white'
+                        : 'text-text-secondary hover:bg-bg-secondary'
+                    }`}
+                  >
+                    {pageNum}
+                  </button>
+                );
+              })}
+              <button
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                disabled={page === totalPages}
+                className="p-1.5 rounded hover:bg-bg-secondary disabled:opacity-40 disabled:cursor-not-allowed transition-colors text-text-secondary"
+              >
+                <ChevronRight size={16} />
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Role Edit Modal */}
+      {roleModalUser && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50" onClick={() => setRoleModalUser(null)}>
+          <div
+            className="bg-white rounded-xl border border-border shadow-xl w-full max-w-md mx-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-4 border-b border-border">
+              <h3 className="text-base font-semibold text-text">
+                修改角色 - {roleModalUser.display_name || roleModalUser.username}
+              </h3>
+              <button
+                onClick={() => setRoleModalUser(null)}
+                className="p-1 rounded hover:bg-bg-secondary transition-colors text-text-muted"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              {ALL_ROLES.map((role) => (
+                <label
+                  key={role.value}
+                  className="flex items-center gap-3 p-2.5 rounded-lg hover:bg-bg-secondary cursor-pointer transition-colors"
+                >
+                  <input
+                    type="checkbox"
+                    checked={selectedRoles.includes(role.value)}
+                    onChange={() => toggleRole(role.value)}
+                    className="w-4 h-4 rounded border-border-light text-primary focus:ring-primary accent-primary"
+                  />
+                  <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-medium ${ROLE_COLORS[role.value]}`}>
+                    {role.label}
+                  </span>
+                </label>
+              ))}
+            </div>
+            <div className="flex items-center justify-end gap-3 px-5 py-4 border-t border-border">
+              <button
+                onClick={() => setRoleModalUser(null)}
+                className="px-4 py-2 text-sm font-medium text-text-secondary rounded-lg hover:bg-bg-secondary transition-colors"
+              >
+                取消
+              </button>
+              <button
+                onClick={saveRoles}
+                disabled={saving}
+                className="px-4 py-2 text-sm font-medium text-white bg-primary rounded-lg hover:opacity-90 transition-opacity disabled:opacity-60"
+              >
+                {saving ? '保存中...' : '保存'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
