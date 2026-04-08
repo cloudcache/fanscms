@@ -1,0 +1,48 @@
+server:
+  port: 8080
+  mode: release  # 生产环境使用 release
+
+database:
+  # 注意：这里使用了 Docker 服务名 'db'
+  dsn: "${DB_USER}:${DB_PASS}@tcp(db:3306)/${DB_NAME}?charset=utf8mb4&parseTime=True&loc=Local"
+  max_open_conns: 50
+  max_idle_conns: 10
+  conn_max_lifetime: 300s
+
+jwt:
+  secret: "${JWT_SECRET}"
+  access_token_ttl: 1h      # 生产环境稍微设长一点
+  refresh_token_ttl: 168h
+
+storage:
+  driver: local
+  local:
+    base_path: ./storage
+
+content_file:
+  base_path: ./content-files
+
+media:
+  max_image_size: 10485760   # 10MB
+  max_video_size: 524288000  # 500MB
+  allowed_image_types:
+    - image/jpeg
+    - image/png
+    - image/gif
+    - image/webp
+
+security:
+  bcrypt_cost: 12
+  login_max_failures: 5
+  account_lock_minutes: 15
+
+comment:
+  allow_guest: false
+  moderation_required: true
+
+cache:
+  driver: redis  # 生产环境开启 Redis
+  redis:
+    addr: "redis:6379"
+    ttl_content: 300s
+    ttl_static: 86400s

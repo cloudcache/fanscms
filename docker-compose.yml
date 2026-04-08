@@ -59,6 +59,7 @@ services:
       - REDIS_ADDR=redis:6379
       - RABBITMQ_URL=amqp://cms:${MQ_PASS:-cms_password}@rabbitmq:5672/
     volumes:
+      - ./config:/app/config
       - ./storage:/app/storage
       - ./content-files:/app/content-files
       - ./themes:/app/themes
@@ -79,6 +80,8 @@ services:
       - DB_USER=cms
       - DB_PASS=${DB_PASS:-cms_password}
       - DB_NAME=cms
+    volumes:
+      - ./config:/app/config
 
   frontend:
     build:
