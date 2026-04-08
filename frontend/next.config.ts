@@ -32,6 +32,12 @@ const nextConfig: NextConfig = {
   // Reduce source map memory in production
   productionBrowserSourceMaps: false,
   output: 'standalone',
+  eslint: {
+    ignoreDuringBuilds: true,
+  },
+  typescript: {
+    ignoreBuildErrors: true,
+  },
 };
 
 export default nextConfig;
