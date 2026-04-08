@@ -115,6 +115,7 @@ func (h *Handler) RegisterRoutes(
 	// --- Admin: Site Moderation & Control ---
 	adminGroup.GET("/tenants", h.AdminListTenants)
 	adminGroup.PUT("/tenants/:id/moderation", h.AdminUpdateModeration)
+	adminGroup.PUT("/tenants/:id/theme", h.AdminUpdateTenantTheme)
 	adminGroup.POST("/tenants/:id/suspend", h.AdminSuspendTenant)
 	adminGroup.POST("/tenants/:id/unsuspend", h.AdminUnsuspendTenant)
 	adminGroup.PUT("/contents/:id/admin-note", h.AdminSetContentNote)
@@ -1168,6 +1169,49 @@ func (h *Handler) AdminUpdateModeration(c *gin.Context) {
 		return
 	}
 	response.Success(c, t)
+}
+
+// AdminUpdateTenantTheme handles PUT /admin/tenants/:id/theme
+func (h *Handler) AdminUpdateTenantTheme(c *gin.Context) {
+	tenantID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		response.BadRequest(c, "无效的站点 ID")
+		return
+	}
+
+	var req UpdateTenantThemeRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	var t Tenant
+	if err := h.db.Select("id").First(&t, tenantID).Error; err != nil {
+		response.NotFound(c, "站点不存在")
+		return
+	}
+
+	// For platform/custom modes, validate that the theme exists in local themes dir.
+	if req.ThemeMode == "platform" || req.ThemeMode == "custom" {
+		cfgPath := filepath.Join(h.themesDir, req.ThemeName, "theme.yaml")
+		if _, err := os.Stat(cfgPath); err != nil {
+			response.BadRequest(c, "主题不存在: "+req.ThemeName)
+			return
+		}
+	}
+
+	updated, err := h.service.AdminUpdateTenantTheme(c.Request.Context(), tenantID, &req)
+	if err != nil {
+		response.InternalError(c, "更新站点主题失败")
+		return
+	}
+
+	// Theme changes should rebuild the full static site.
+	if h.buildPublisher != nil {
+		h.buildPublisher.PublishBuild(c.Request.Context(), tenantID, "theme_change", build.WithFullRebuild())
+	}
+
+	response.Success(c, updated)
 }
 
 // AdminSuspendTenant handles POST /admin/tenants/:id/suspend

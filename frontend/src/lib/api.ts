@@ -17,6 +17,7 @@ import type {
   SiteConfig,
   ContentVersion,
   DashboardStats,
+  BuildJob,
   MarkdownContent,
   UploadResult,
   Theme,
@@ -732,6 +733,21 @@ class ApiClient {
     });
   }
 
+  async adminUpdateTenantTheme(
+    id: number,
+    data: {
+      theme_mode: 'platform' | 'marketplace' | 'custom';
+      theme_name: string;
+      theme_engine?: 'go' | 'handlebars';
+      theme_id?: number;
+    },
+  ) {
+    return this.request<ApiResponse<Tenant>>(`/admin/tenants/${id}/theme`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
   async adminSuspendTenant(id: number, reason: string, message: string) {
     return this.request<ApiResponse<Tenant>>(`/admin/tenants/${id}/suspend`, {
       method: 'POST',
@@ -795,15 +811,20 @@ class ApiClient {
 
   // ─────────────────────────── Admin Build ───────────────────────────
 
-  async adminTriggerBuild(fullRebuild: boolean, contentIds?: number[]) {
-    return this.request<ApiResponse<{ build_id: string; status: string }>>('/internal/build', {
+  async adminListBuilds(params?: Record<string, string>) {
+    return this.request<ApiResponse<BuildJob[]>>(`/admin/builds${this.buildQs(params)}`);
+  }
+
+  async adminTriggerBuild(fullRebuild: boolean, contentIds?: number[], tenantId?: number) {
+    const tid = tenantId ?? 1;
+    return this.request<ApiResponse<{ build_job_id: number; status: string; message?: string }>>('/admin/builds/trigger', {
       method: 'POST',
-      body: JSON.stringify({ full_rebuild: fullRebuild, content_ids: contentIds || [] }),
+      body: JSON.stringify({ tenant_id: tid, full_rebuild: fullRebuild, content_ids: contentIds || [] }),
     });
   }
 
   async adminPurgeCache(keys?: string[]) {
-    return this.request<ApiResponse<null>>('/internal/cache-purge', {
+    return this.request<ApiResponse<{ status: string; keys: string[] }>>('/admin/builds/cache-purge', {
       method: 'POST',
       body: JSON.stringify({ keys: keys || [], purge_all: !keys || keys.length === 0 }),
     });

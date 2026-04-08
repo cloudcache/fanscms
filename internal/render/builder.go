@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -44,11 +47,11 @@ const (
 
 // BuildScheduler manages build concurrency with per-tenant dedup.
 type BuildScheduler struct {
-	mu           sync.Mutex
-	sem          chan struct{}          // concurrency semaphore
-	inFlight     map[uint64]bool       // tenant_id → currently building
-	db           *gorm.DB
-	ssgConfig    *SSGConfig
+	mu        sync.Mutex
+	sem       chan struct{}   // concurrency semaphore
+	inFlight  map[uint64]bool // tenant_id → currently building
+	db        *gorm.DB
+	ssgConfig *SSGConfig
 }
 
 // NewBuildScheduler creates a build scheduler.
@@ -217,8 +220,57 @@ func (h *RenderHandler) CachePurge(c *gin.Context) {
 		return
 	}
 
-	log.Printf("[render] cache purge: keys=%v purge_all=%v", req.Keys, req.PurgeAll)
-	response.Success(c, gin.H{"status": "purge_queued"})
+	wants := func(key string) bool {
+		if req.PurgeAll {
+			return true
+		}
+		for _, k := range req.Keys {
+			if k == key {
+				return true
+			}
+		}
+		return false
+	}
+
+	purged := make([]string, 0, 3)
+
+	// Purge git remote cache used by pkg/gitrepo/remote.go
+	if wants("git") {
+		gitCacheDir := filepath.Join(os.TempDir(), "cms-git-cache")
+		if err := os.RemoveAll(gitCacheDir); err != nil {
+			response.InternalError(c, "清理 git 缓存失败: "+err.Error())
+			return
+		}
+		purged = append(purged, "git")
+	}
+
+	// Purge stale staging/old dirs under output path.
+	if wants("build_staging") {
+		base := strings.TrimSpace(h.ssgConfig.OutputDir)
+		if base != "" {
+			entries, err := os.ReadDir(base)
+			if err != nil && !os.IsNotExist(err) {
+				response.InternalError(c, "读取输出目录失败: "+err.Error())
+				return
+			}
+			for _, entry := range entries {
+				if !entry.IsDir() {
+					continue
+				}
+				name := entry.Name()
+				if strings.HasSuffix(name, ".staging") || strings.HasSuffix(name, ".old") {
+					if err := os.RemoveAll(filepath.Join(base, name)); err != nil {
+						response.InternalError(c, "清理构建暂存目录失败: "+err.Error())
+						return
+					}
+				}
+			}
+		}
+		purged = append(purged, "build_staging")
+	}
+
+	log.Printf("[render] cache purged: keys=%v (request keys=%v purge_all=%v)", purged, req.Keys, req.PurgeAll)
+	response.Success(c, gin.H{"status": "purged", "keys": purged})
 }
 
 func (h *RenderHandler) verifyInternalKey(c *gin.Context) bool {

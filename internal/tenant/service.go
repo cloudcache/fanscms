@@ -475,6 +475,27 @@ func (s *Service) ActivateTheme(ctx context.Context, tenantID uint64, themeMode,
 	return s.GetByID(ctx, tenantID)
 }
 
+// AdminUpdateTenantTheme updates a tenant's theme fields from admin context.
+func (s *Service) AdminUpdateTenantTheme(ctx context.Context, tenantID uint64, req *UpdateTenantThemeRequest) (*Tenant, error) {
+	updates := map[string]interface{}{
+		"theme_mode": req.ThemeMode,
+		"theme_name": req.ThemeName,
+	}
+	if req.ThemeEngine != nil {
+		updates["theme_engine"] = *req.ThemeEngine
+	}
+	if req.ThemeID != nil {
+		updates["theme_id"] = *req.ThemeID
+	} else {
+		updates["theme_id"] = nil
+	}
+
+	if err := s.db.WithContext(ctx).Model(&Tenant{}).Where("id = ?", tenantID).Updates(updates).Error; err != nil {
+		return nil, err
+	}
+	return s.GetByID(ctx, tenantID)
+}
+
 func (s *Service) getThemeByID(ctx context.Context, id uint64) (*ThemeMarketplace, error) {
 	var theme ThemeMarketplace
 	err := s.db.WithContext(ctx).First(&theme, id).Error

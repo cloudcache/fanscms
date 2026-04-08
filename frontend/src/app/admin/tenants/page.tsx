@@ -6,6 +6,7 @@ import type { Tenant, ApiResponse } from '@/types';
 import {
   Globe,
   Loader2,
+  Palette,
   ShieldAlert,
   ShieldCheck,
   Settings2,
@@ -14,7 +15,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 
-type ModalType = 'moderation' | 'suspend' | 'none';
+type ModalType = 'moderation' | 'theme' | 'suspend' | 'none';
 
 const STATUS_STYLES: Record<string, string> = {
   active: 'bg-green-100 text-green-700',
@@ -36,6 +37,7 @@ const MODERATION_STYLES: Record<string, string> = {
 
 export default function TenantsPage() {
   const [tenants, setTenants] = useState<Tenant[]>([]);
+  const [themeOptions, setThemeOptions] = useState<Array<{ name: string; description?: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState('');
   const [page, setPage] = useState(1);
@@ -56,6 +58,11 @@ export default function TenantsPage() {
   const [suspendReason, setSuspendReason] = useState('');
   const [suspendMessage, setSuspendMessage] = useState('');
 
+  // Theme form
+  const [themeMode, setThemeMode] = useState<'platform' | 'marketplace' | 'custom'>('platform');
+  const [themeEngine, setThemeEngine] = useState<'go' | 'handlebars'>('go');
+  const [themeName, setThemeName] = useState('');
+
   const fetchTenants = useCallback(async () => {
     setLoading(true);
     try {
@@ -74,9 +81,26 @@ export default function TenantsPage() {
     }
   }, [page, statusFilter]);
 
+  const fetchThemeOptions = useCallback(async () => {
+    try {
+      const res = await api.adminGetThemes();
+      const list = Array.isArray(res.data)
+        ? (res.data as Array<{ name: string; description?: string }>)
+        : [];
+      setThemeOptions(list);
+    } catch (err) {
+      console.error('Failed to load themes:', err);
+      setThemeOptions([]);
+    }
+  }, []);
+
   useEffect(() => {
     fetchTenants();
   }, [fetchTenants]);
+
+  useEffect(() => {
+    fetchThemeOptions();
+  }, [fetchThemeOptions]);
 
   const openModeration = (t: Tenant) => {
     setActiveTenant(t);
@@ -91,6 +115,15 @@ export default function TenantsPage() {
     setSuspendReason('');
     setSuspendMessage('');
     setModalType('suspend');
+    setFeedback(null);
+  };
+
+  const openTheme = (t: Tenant) => {
+    setActiveTenant(t);
+    setThemeMode(t.theme_mode || 'platform');
+    setThemeEngine(t.theme_engine || 'go');
+    setThemeName(t.theme_name || 'default');
+    setModalType('theme');
     setFeedback(null);
   };
 
@@ -128,6 +161,25 @@ export default function TenantsPage() {
       setTimeout(closeModal, 1000);
     } catch {
       setFeedback('操作失败，请重试');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveTheme = async () => {
+    if (!activeTenant || !themeName.trim()) return;
+    setSaving(true);
+    try {
+      await api.adminUpdateTenantTheme(activeTenant.id, {
+        theme_mode: themeMode,
+        theme_engine: themeEngine,
+        theme_name: themeName.trim(),
+      });
+      setFeedback('主题已更新，构建任务已触发');
+      await fetchTenants();
+      setTimeout(closeModal, 1000);
+    } catch {
+      setFeedback('更新主题失败，请重试');
     } finally {
       setSaving(false);
     }
@@ -179,9 +231,10 @@ export default function TenantsPage() {
             <tr className="border-b border-border bg-bg-secondary">
               <th className="px-4 py-3 text-left text-xs font-semibold text-text-secondary whitespace-nowrap">站点</th>
               <th className="px-4 py-3 text-left text-xs font-semibold text-text-secondary whitespace-nowrap w-16">状态</th>
+              <th className="px-4 py-3 text-left text-xs font-semibold text-text-secondary whitespace-nowrap">主题</th>
               <th className="px-4 py-3 text-left text-xs font-semibold text-text-secondary whitespace-nowrap w-16">内容</th>
               <th className="px-4 py-3 text-left text-xs font-semibold text-text-secondary whitespace-nowrap w-16">评论</th>
-              <th className="px-4 py-3 text-right text-xs font-semibold text-text-secondary whitespace-nowrap w-32">操作</th>
+              <th className="px-4 py-3 text-right text-xs font-semibold text-text-secondary whitespace-nowrap w-40">操作</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-border-light">
@@ -190,6 +243,7 @@ export default function TenantsPage() {
                 <tr key={i} className="animate-pulse">
                   <td className="px-6 py-4"><div className="h-4 w-32 bg-bg-tertiary rounded" /></td>
                   <td className="px-6 py-4"><div className="h-5 w-16 bg-bg-tertiary rounded-full" /></td>
+                  <td className="px-6 py-4"><div className="h-4 w-24 bg-bg-tertiary rounded" /></td>
                   <td className="px-6 py-4"><div className="h-4 w-20 bg-bg-tertiary rounded" /></td>
                   <td className="px-6 py-4"><div className="h-4 w-20 bg-bg-tertiary rounded" /></td>
                   <td className="px-6 py-4"><div className="h-4 w-16 bg-bg-tertiary rounded ml-auto" /></td>
@@ -197,7 +251,7 @@ export default function TenantsPage() {
               ))
             ) : tenants.length === 0 ? (
               <tr>
-                <td colSpan={5} className="py-16 text-center">
+                <td colSpan={6} className="py-16 text-center">
                   <Globe size={36} className="mx-auto text-text-muted mb-3" />
                   <p className="text-text-muted text-sm">暂无站点</p>
                 </td>
@@ -219,6 +273,12 @@ export default function TenantsPage() {
                     </span>
                   </td>
                   <td className="px-4 py-3">
+                    <div className="text-xs">
+                      <span className="font-medium text-text">{t.theme_name || 'default'}</span>
+                      <span className="text-text-muted"> ({t.theme_mode || 'platform'})</span>
+                    </div>
+                  </td>
+                  <td className="px-4 py-3">
                     <span className={`text-xs ${MODERATION_STYLES[t.content_moderation] || 'text-text-secondary'}`}>
                       {MODERATION_LABELS[t.content_moderation] || t.content_moderation}
                     </span>
@@ -237,6 +297,14 @@ export default function TenantsPage() {
                       >
                         <Settings2 size={14} />
                         审核
+                      </button>
+                      <button
+                        onClick={() => openTheme(t)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-border text-text-secondary hover:bg-bg-secondary transition-colors"
+                        title="主题设置"
+                      >
+                        <Palette size={14} />
+                        主题
                       </button>
                       {t.status === 'active' ? (
                         <button
@@ -347,6 +415,88 @@ export default function TenantsPage() {
                   <button
                     onClick={handleSaveModeration}
                     disabled={saving}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium rounded-lg bg-primary text-white hover:bg-primary/90 disabled:opacity-50 transition-colors"
+                  >
+                    {saving ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
+                    保存
+                  </button>
+                </div>
+              </>
+            )}
+
+            {/* Theme Modal */}
+            {modalType === 'theme' && (
+              <>
+                <div className="px-6 py-4 border-b border-border flex items-center justify-between">
+                  <h3 className="text-base font-semibold text-text">主题设置 - {activeTenant.name}</h3>
+                  <button onClick={closeModal} className="text-text-muted hover:text-text"><X size={18} /></button>
+                </div>
+                <div className="px-6 py-5 space-y-5">
+                  <div>
+                    <label className="block text-sm font-medium text-text mb-2">主题模式</label>
+                    <select
+                      value={themeMode}
+                      onChange={(e) => setThemeMode(e.target.value as 'platform' | 'marketplace' | 'custom')}
+                      className="w-full h-10 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
+                    >
+                      <option value="platform">平台主题</option>
+                      <option value="custom">自定义主题</option>
+                      <option value="marketplace">主题市场</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-text mb-2">渲染引擎</label>
+                    <select
+                      value={themeEngine}
+                      onChange={(e) => setThemeEngine(e.target.value as 'go' | 'handlebars')}
+                      className="w-full h-10 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
+                    >
+                      <option value="go">Go Template</option>
+                      <option value="handlebars">Handlebars</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-text mb-2">主题名称</label>
+                    {themeOptions.length > 0 && (themeMode === 'platform' || themeMode === 'custom') ? (
+                      <select
+                        value={themeName}
+                        onChange={(e) => setThemeName(e.target.value)}
+                        className="w-full h-10 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
+                      >
+                        {themeOptions.map((item) => (
+                          <option key={item.name} value={item.name}>
+                            {item.name}{item.description ? ` - ${item.description}` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        value={themeName}
+                        onChange={(e) => setThemeName(e.target.value)}
+                        placeholder="例如: platform-docs"
+                        className="w-full h-10 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
+                      />
+                    )}
+                    <p className="text-xs text-text-muted mt-1.5">
+                      保存后会自动触发该租户全量构建。
+                    </p>
+                  </div>
+                  {feedback && (
+                    <p className={`text-sm flex items-center gap-1.5 ${
+                      feedback.includes('失败') ? 'text-red-600' : 'text-green-600'
+                    }`}>
+                      {feedback.includes('失败') ? <AlertTriangle size={14} /> : <Check size={14} />}
+                      {feedback}
+                    </p>
+                  )}
+                </div>
+                <div className="px-6 py-4 border-t border-border flex justify-end gap-3">
+                  <button onClick={closeModal} className="px-4 py-2 text-sm rounded-lg border border-border text-text-secondary hover:bg-bg-secondary transition-colors">
+                    取消
+                  </button>
+                  <button
+                    onClick={handleSaveTheme}
+                    disabled={saving || !themeName.trim()}
                     className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium rounded-lg bg-primary text-white hover:bg-primary/90 disabled:opacity-50 transition-colors"
                   >
                     {saving ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}

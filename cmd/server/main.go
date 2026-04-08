@@ -184,7 +184,7 @@ func main() {
 	adminDashHandler := admin.NewAdminHandler(db)
 
 	// Build system (API endpoints + webhook)
-	buildHandler := build.NewHandler(db, buildPublisher)
+	buildHandler := build.NewHandler(db, buildPublisher, cfg.Template.OutputDir)
 	webhookHandler := build.NewWebhookHandler(db, buildPublisher)
 
 	// Creator system
@@ -260,7 +260,7 @@ func main() {
 	themeHandler.RegisterRoutes(adminGroup)
 	creatorHandler.RegisterRoutes(authedGroup, creatorGroup, adminGroup)
 	importHandler.RegisterRoutes(creatorGroup, tenantHandler.RequireCapability)
-	buildHandler.RegisterRoutes(creatorGroup)
+	buildHandler.RegisterRoutes(creatorGroup, adminGroup)
 	webhookHandler.RegisterRoutes(publicGroup)
 	tenantHandler.RegisterRoutes(creatorGroup, publicGroup, adminGroup, authedGroup)
 

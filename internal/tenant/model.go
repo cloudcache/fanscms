@@ -10,10 +10,10 @@ import (
 
 // Tenant represents a creator's sub-site (one creator = one tenant).
 type Tenant struct {
-	ID        uint64         `json:"id" gorm:"primaryKey;autoIncrement"`
-	UUID      string         `json:"uuid" gorm:"type:varchar(36);uniqueIndex"`
-	CreatorID uint64         `json:"creator_id" gorm:"uniqueIndex"`
-	Slug      string         `json:"slug" gorm:"type:varchar(64);uniqueIndex"`
+	ID        uint64 `json:"id" gorm:"primaryKey;autoIncrement"`
+	UUID      string `json:"uuid" gorm:"type:varchar(36);uniqueIndex"`
+	CreatorID uint64 `json:"creator_id" gorm:"uniqueIndex"`
+	Slug      string `json:"slug" gorm:"type:varchar(64);uniqueIndex"`
 
 	// Brand
 	Name        string  `json:"name" gorm:"type:varchar(255)"`
@@ -33,13 +33,13 @@ type Tenant struct {
 	CustomCSS   *string `json:"custom_css" gorm:"type:text"`
 
 	// Git (reserved)
-	GitRepoURL       *string      `json:"git_repo_url" gorm:"type:varchar(512)"`
-	GitBranch        string       `json:"git_branch" gorm:"type:varchar(128);default:'main'"`
-	GitDeployKeyEnc  *string      `json:"-" gorm:"type:text"`
-	GitWebhookSecret *string      `json:"-" gorm:"type:varchar(128)"`
-	GitSyncEnabled   bool         `json:"git_sync_enabled" gorm:"default:false"`
-	GitLastSyncedAt  *time.Time   `json:"git_last_synced_at"`
-	GitLastCommit    *string      `json:"git_last_commit" gorm:"type:varchar(40)"`
+	GitRepoURL       *string    `json:"git_repo_url" gorm:"type:varchar(512)"`
+	GitBranch        string     `json:"git_branch" gorm:"type:varchar(128);default:'main'"`
+	GitDeployKeyEnc  *string    `json:"-" gorm:"type:text"`
+	GitWebhookSecret *string    `json:"-" gorm:"type:varchar(128)"`
+	GitSyncEnabled   bool       `json:"git_sync_enabled" gorm:"default:false"`
+	GitLastSyncedAt  *time.Time `json:"git_last_synced_at"`
+	GitLastCommit    *string    `json:"git_last_commit" gorm:"type:varchar(40)"`
 
 	// Config
 	Plan     string `json:"plan" gorm:"type:varchar(20);default:'free'"`
@@ -63,32 +63,32 @@ type Tenant struct {
 	DeletedAt gorm.DeletedAt `json:"-" gorm:"index"`
 
 	// Associations
-	Creator *User           `json:"creator,omitempty" gorm:"foreignKey:CreatorID"`
-	Domains []TenantDomain  `json:"domains,omitempty" gorm:"foreignKey:TenantID"`
+	Creator *User          `json:"creator,omitempty" gorm:"foreignKey:CreatorID"`
+	Domains []TenantDomain `json:"domains,omitempty" gorm:"foreignKey:TenantID"`
 }
 
 func (Tenant) TableName() string { return "tenants" }
 
 // TenantDomain represents a custom domain bound to a tenant.
 type TenantDomain struct {
-	ID          uint64       `json:"id" gorm:"primaryKey;autoIncrement"`
-	TenantID    uint64       `json:"tenant_id"`
-	Domain      string       `json:"domain" gorm:"type:varchar(255);uniqueIndex"`
-	IsPrimary   bool         `json:"is_primary" gorm:"default:false"`
-	VerifyToken string       `json:"verify_token" gorm:"type:varchar(64)"`
-	SSLStatus   string       `json:"ssl_status" gorm:"type:enum('pending','verifying','provisioning','active','failed');default:'pending'"`
-	VerifiedAt  *time.Time   `json:"verified_at"`
-	LastCheckAt *time.Time   `json:"last_check_at"`
-	CreatedAt   time.Time    `json:"created_at"`
-	UpdatedAt   time.Time    `json:"updated_at"`
+	ID          uint64     `json:"id" gorm:"primaryKey;autoIncrement"`
+	TenantID    uint64     `json:"tenant_id"`
+	Domain      string     `json:"domain" gorm:"type:varchar(255);uniqueIndex"`
+	IsPrimary   bool       `json:"is_primary" gorm:"default:false"`
+	VerifyToken string     `json:"verify_token" gorm:"type:varchar(64)"`
+	SSLStatus   string     `json:"ssl_status" gorm:"type:enum('pending','verifying','provisioning','active','failed');default:'pending'"`
+	VerifiedAt  *time.Time `json:"verified_at"`
+	LastCheckAt *time.Time `json:"last_check_at"`
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
 }
 
 func (TenantDomain) TableName() string { return "tenant_domains" }
 
 // ThemeMarketplace represents a theme available in the marketplace.
 type ThemeMarketplace struct {
-	ID              uint64  `json:"id" gorm:"primaryKey;autoIncrement"`
-	UUID            string  `json:"uuid" gorm:"type:varchar(36);uniqueIndex"`
+	ID   uint64 `json:"id" gorm:"primaryKey;autoIncrement"`
+	UUID string `json:"uuid" gorm:"type:varchar(36);uniqueIndex"`
 
 	Name            string  `json:"name" gorm:"type:varchar(128)"`
 	Slug            string  `json:"slug" gorm:"type:varchar(128);uniqueIndex"`
@@ -123,8 +123,8 @@ type ThemeMarketplace struct {
 	RatingAvg    float64 `json:"rating_avg" gorm:"type:decimal(3,2);default:0"`
 	RatingCount  uint    `json:"rating_count" gorm:"default:0"`
 
-	Status     string     `json:"status" gorm:"type:enum('draft','review','published','rejected','suspended');default:'draft'"`
-	ReviewNote *string    `json:"review_note" gorm:"type:text"`
+	Status      string     `json:"status" gorm:"type:enum('draft','review','published','rejected','suspended');default:'draft'"`
+	ReviewNote  *string    `json:"review_note" gorm:"type:text"`
 	PublishedAt *time.Time `json:"published_at"`
 
 	CreatedAt time.Time `json:"created_at"`
@@ -138,15 +138,15 @@ func (ThemeMarketplace) TableName() string { return "theme_marketplace" }
 
 // ThemeReview represents a user's review of a marketplace theme.
 type ThemeReview struct {
-	ID       uint64    `json:"id" gorm:"primaryKey;autoIncrement"`
-	ThemeID  uint64    `json:"theme_id"`
-	UserID   uint64    `json:"user_id"`
-	Rating   uint8     `json:"rating"`
-	Title    *string   `json:"title" gorm:"type:varchar(255)"`
-	Body     *string   `json:"body" gorm:"type:text"`
+	ID        uint64    `json:"id" gorm:"primaryKey;autoIncrement"`
+	ThemeID   uint64    `json:"theme_id"`
+	UserID    uint64    `json:"user_id"`
+	Rating    uint8     `json:"rating"`
+	Title     *string   `json:"title" gorm:"type:varchar(255)"`
+	Body      *string   `json:"body" gorm:"type:text"`
 	CreatedAt time.Time `json:"created_at"`
 
-	User  *User            `json:"user,omitempty" gorm:"foreignKey:UserID"`
+	User  *User             `json:"user,omitempty" gorm:"foreignKey:UserID"`
 	Theme *ThemeMarketplace `json:"-" gorm:"foreignKey:ThemeID"`
 }
 
@@ -256,6 +256,14 @@ type UpdateModerationRequest struct {
 	CommentModeration *string `json:"comment_moderation" binding:"omitempty,oneof=inherit required off"`
 }
 
+// UpdateTenantThemeRequest is the body for PUT /admin/tenants/:id/theme
+type UpdateTenantThemeRequest struct {
+	ThemeMode   string  `json:"theme_mode" binding:"required,oneof=platform marketplace custom"`
+	ThemeEngine *string `json:"theme_engine" binding:"omitempty,oneof=go handlebars"`
+	ThemeName   string  `json:"theme_name" binding:"required,max=128"`
+	ThemeID     *uint64 `json:"theme_id"`
+}
+
 // SuspendTenantRequest is the body for POST /admin/tenants/:id/suspend
 type SuspendTenantRequest struct {
 	Reason  string `json:"reason" binding:"required,max=1000"`
@@ -267,4 +275,3 @@ type AdminNoteRequest struct {
 	AdminNote string `json:"admin_note" binding:"required,max=2000"`
 	Hidden    *bool  `json:"hidden"`
 }
-

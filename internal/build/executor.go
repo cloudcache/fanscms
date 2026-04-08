@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -51,19 +52,30 @@ func NewExecutor(cfg ExecutorConfig) *Executor {
 // Execute runs a single build job.
 func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 	start := time.Now()
+	buildLogs := make([]string, 0, 24)
+	addLog := func(format string, args ...interface{}) {
+		line := fmt.Sprintf(format, args...)
+		ts := time.Now().Format("2006-01-02 15:04:05")
+		buildLogs = append(buildLogs, fmt.Sprintf("[%s] %s", ts, line))
+	}
 
 	// Update DB status to running
 	e.db.Model(&BuildJob{}).Where("id = ?", msg.BuildJobID).Updates(map[string]interface{}{
-		"status":    StatusRunning,
-		"worker_id": e.workerID,
+		"status":      StatusRunning,
+		"worker_id":   e.workerID,
 		"started_at": time.Now(),
+		"error_log":   "",
+		"error_file":  nil,
+		"error_line":  nil,
 	})
+	addLog("build started: tenant=%d reason=%s full_rebuild=%v content_ids=%d", msg.TenantID, msg.Reason, msg.FullRebuild, len(msg.ContentIDs))
 
 	// Load tenant config
 	tenantCfg, err := e.loadTenantConfig(msg.TenantID)
 	if err != nil {
-		return e.fail(msg, start, fmt.Errorf("加载租户配置失败: %w", err))
+		return e.fail(msg, start, fmt.Errorf("加载租户配置失败: %w", err), buildLogs)
 	}
+	addLog("tenant config loaded: slug=%s theme=%s per_page=%d", tenantCfg.Slug, tenantCfg.ThemeName, tenantCfg.PerPage)
 
 	// Get git provider
 	gitCfg := gitrepo.TenantConfig{
@@ -74,29 +86,39 @@ func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 	}
 	provider, err := gitrepo.NewProvider(gitCfg, e.repoBasePath)
 	if err != nil {
-		return e.fail(msg, start, fmt.Errorf("初始化 git provider 失败: %w", err))
+		return e.fail(msg, start, fmt.Errorf("初始化 git provider 失败: %w", err), buildLogs)
 	}
+	addLog("git provider ready: mode=%s", msg.GitMode)
 
 	// Checkout to work directory
 	workDir, cleanup, err := provider.Checkout(msg.CommitHash)
 	if err != nil {
-		return e.fail(msg, start, fmt.Errorf("git checkout 失败: %w", err))
+		return e.fail(msg, start, fmt.Errorf("git checkout 失败: %w", err), buildLogs)
 	}
 	defer cleanup()
+	addLog("checkout finished: workdir=%s", workDir)
 
 	// Build SSG with timeout and panic recovery
 	buildCtx, buildCancel := context.WithTimeout(ctx, e.buildTimeout)
 	defer buildCancel()
+	addLog("ssg build started")
 
 	result, err := e.runBuild(buildCtx, workDir, msg, tenantCfg)
 	if err != nil {
-		return e.fail(msg, start, err)
+		return e.fail(msg, start, err, buildLogs)
 	}
+	if result != nil && len(result.Errors) > 0 {
+		for _, w := range result.Errors {
+			addLog("build warning: %s", w)
+		}
+	}
+	addLog("ssg build finished")
 
 	// Atomic swap output directory
 	if err := e.atomicSwap(tenantCfg.Slug, workDir); err != nil {
-		return e.fail(msg, start, fmt.Errorf("输出目录替换失败: %w", err))
+		return e.fail(msg, start, fmt.Errorf("输出目录替换失败: %w", err), buildLogs)
 	}
+	addLog("output swap completed")
 
 	// Mark success
 	duration := time.Since(start)
@@ -107,12 +129,14 @@ func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 	if result != nil {
 		pagesBuilt = result.PagesBuilt
 	}
+	addLog("build success: pages=%d duration_ms=%d", pagesBuilt, durationMs)
 	e.db.Model(&BuildJob{}).Where("id = ?", msg.BuildJobID).Updates(map[string]interface{}{
 		"status":        StatusSuccess,
 		"pages_built":   pagesBuilt,
 		"output_commit": commitHash,
 		"duration_ms":   durationMs,
 		"finished_at":   now,
+		"error_log":     strings.Join(buildLogs, "\n"),
 	})
 
 	e.notifier.NotifySuccess(msg.TenantID, msg.BuildJobID, uint(pagesBuilt), durationMs)
@@ -208,11 +232,12 @@ func (e *Executor) atomicSwap(slug string, workDir string) error {
 	return nil
 }
 
-func (e *Executor) fail(msg mq.BuildMessage, start time.Time, buildErr error) error {
+func (e *Executor) fail(msg mq.BuildMessage, start time.Time, buildErr error, logs []string) error {
 	duration := time.Since(start)
 	durationMs := uint(duration.Milliseconds())
 	now := time.Now()
-	errLog := buildErr.Error()
+	logs = append(logs, fmt.Sprintf("[%s] build failed: %s", time.Now().Format("2006-01-02 15:04:05"), buildErr.Error()))
+	errLog := strings.Join(logs, "\n")
 
 	friendly := ParseBuildError(buildErr)
 

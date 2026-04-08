@@ -259,6 +259,20 @@ export interface BuildRecord {
   completed_at?: string;
 }
 
+export interface BuildJob {
+  id: number;
+  tenant_id: number;
+  status: 'queued' | 'running' | 'success' | 'failed' | 'mq_failed' | 'cancelled';
+  reason: string;
+  full_rebuild: boolean;
+  pages_built?: number;
+  duration_ms?: number;
+  created_at: string;
+  started_at?: string;
+  finished_at?: string;
+  error_log?: string;
+}
+
 export interface BuildStats {
   last_build_at?: string;
   last_duration_ms?: number;
