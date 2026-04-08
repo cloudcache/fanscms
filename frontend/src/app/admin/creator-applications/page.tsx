@@ -39,6 +39,33 @@ function formatDate(dateStr?: string) {
   });
 }
 
+function normalizePortfolioUrls(input: unknown): string[] {
+  if (Array.isArray(input)) {
+    return input.filter((url): url is string => typeof url === 'string' && url.trim().length > 0);
+  }
+
+  if (typeof input !== 'string') {
+    return [];
+  }
+
+  const raw = input.trim();
+  if (!raw) return [];
+
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter((url): url is string => typeof url === 'string' && url.trim().length > 0);
+    }
+  } catch {
+    // fallback to plain text split
+  }
+
+  return raw
+    .split(/[\n,]/)
+    .map((url) => url.trim())
+    .filter((url) => url.length > 0);
+}
+
 function SkeletonCard() {
   return (
     <div className="bg-white rounded-xl border border-border p-5 animate-pulse">
@@ -176,6 +203,7 @@ export default function AdminCreatorApplicationsPage() {
             const badge = STATUS_BADGE[app.status] || STATUS_BADGE.pending;
             const isExpanded = expandedIds.has(app.id);
             const textTruncated = app.application_text && app.application_text.length > 120;
+            const portfolioUrls = normalizePortfolioUrls(app.portfolio_urls);
 
             return (
               <div
@@ -231,9 +259,9 @@ export default function AdminCreatorApplicationsPage() {
                 )}
 
                 {/* Portfolio URLs */}
-                {app.portfolio_urls && app.portfolio_urls.length > 0 && (
+                {portfolioUrls.length > 0 && (
                   <div className="mt-3 flex flex-wrap gap-2">
-                    {app.portfolio_urls.map((url, idx) => (
+                    {portfolioUrls.map((url, idx) => (
                       <a
                         key={idx}
                         href={url}

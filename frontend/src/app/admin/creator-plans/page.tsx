@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
+import Link from 'next/link';
 import { api } from '@/lib/api';
 import type { CreatorPlan, PlanFeatures, ApiResponse } from '@/types';
 import {
@@ -337,13 +338,21 @@ export default function CreatorPlansPage() {
                     <span className="text-xs text-text-muted">{featuresSummary(plan.features)}</span>
                   </td>
                   <td className="px-4 py-3 text-right">
-                    <button
-                      onClick={() => openEdit(plan)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-border text-text-secondary hover:bg-bg-secondary transition-colors"
-                    >
-                      <Pencil size={14} />
-                      编辑
-                    </button>
+                    <div className="inline-flex items-center gap-2">
+                      <Link
+                        href={`/admin/creator-plans/${plan.id}/capabilities`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-border text-text-secondary hover:bg-bg-secondary transition-colors"
+                      >
+                        能力
+                      </Link>
+                      <button
+                        onClick={() => openEdit(plan)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-border text-text-secondary hover:bg-bg-secondary transition-colors"
+                      >
+                        <Pencil size={14} />
+                        编辑
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))

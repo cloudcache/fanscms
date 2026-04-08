@@ -1,0 +1,61 @@
+{{ template "partials/head.html" . }}
+{{ template "partials/header.html" . }}
+
+<main class="docs-main">
+  <section class="docs-hero docs-shell">
+    <p class="docs-kicker">
+      <span class="i18n-zh">平台官网子站</span>
+      <span class="i18n-en">Platform official sub-site</span>
+    </p>
+    <h1>{{ if .Site }}{{ .Site.Title }}{{ else }}LookingGlass Platform{{ end }}</h1>
+    <p class="docs-hero-desc">{{ if .Site }}{{ .Site.Description }}{{ end }}</p>
+  </section>
+
+  <section class="docs-shell docs-list">
+    {{ if .Term }}
+    <header class="docs-section-head">
+      <h2>{{ .Term }}</h2>
+      {{ if .Taxonomy }}<span class="docs-taxonomy">{{ .Taxonomy }}</span>{{ end }}
+    </header>
+    {{ else }}
+    <header class="docs-section-head">
+      <h2>
+        <span class="i18n-zh">文档列表</span>
+        <span class="i18n-en">Documentation</span>
+      </h2>
+    </header>
+    {{ end }}
+
+    <div class="docs-grid" data-card-list>
+      {{ range .Pages }}
+      {{ $lang := "all" }}
+      {{ $slugLower := lower .Slug }}
+      {{ if contains $slugLower "-zh" }}
+      {{ $lang = "zh" }}
+      {{ else if contains $slugLower "-en" }}
+      {{ $lang = "en" }}
+      {{ end }}
+
+      <article class="doc-card" data-lang-card="{{ $lang }}">
+        <a class="doc-card-link" href="/{{ .Slug }}/">
+          <h3>{{ .Title }}</h3>
+          {{ if .Excerpt }}<p>{{ .Excerpt }}</p>{{ end }}
+          <div class="doc-card-meta">
+            <span>{{ formatDate .PublishedAt "2006-01-02" }}</span>
+            <span>{{ .ReadTime }} min read</span>
+          </div>
+        </a>
+      </article>
+      {{ end }}
+    </div>
+
+    <p class="docs-empty" data-empty-hint>
+      <span class="i18n-zh">当前语言暂无可展示内容，请切换语言。</span>
+      <span class="i18n-en">No content in this language yet. Please switch language.</span>
+    </p>
+
+    {{ template "partials/pagination.html" .Paginator }}
+  </section>
+</main>
+
+{{ template "partials/footer.html" . }}

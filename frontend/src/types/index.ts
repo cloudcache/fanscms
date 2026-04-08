@@ -496,6 +496,66 @@ export interface CreatorPermissions {
   denied?: string[];
 }
 
+export interface CapabilityCatalog {
+  id: number;
+  code: string;
+  name: string;
+  layer: 'menu' | 'data' | 'action';
+  resource: string;
+  operation: string;
+  scope?: 'self' | 'tenant' | 'global' | 'all';
+  quota_key?: string;
+  description?: string;
+  status: 'active' | 'inactive';
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CapabilitiesEffectSet {
+  allows: string[];
+  denies: string[];
+}
+
+// ─────────────────────────── Creator Imports ───────────────────────────
+
+export interface ImportArtifact {
+  id: number;
+  job_id?: number;
+  storage_path: string;
+  original_name: string;
+  mime_type?: string;
+  size_bytes: number;
+  sha256: string;
+  detected_type: 'hugo' | 'ghost' | 'wordpress' | 'unknown';
+  created_at: string;
+}
+
+export interface ImportJob {
+  id: number;
+  tenant_id: number;
+  source_type: 'hugo' | 'ghost' | 'wordpress';
+  source_mode: 'upload_file' | 'remote_url' | 'api_pull';
+  status:
+    | 'draft'
+    | 'preflight_running'
+    | 'preflight_failed'
+    | 'ready'
+    | 'running'
+    | 'completed'
+    | 'failed'
+    | 'canceled'
+    | 'rolled_back';
+  artifact_id?: number;
+  options_json?: string;
+  summary_json?: string;
+  error_message?: string;
+  created_by: number;
+  started_at?: string;
+  finished_at?: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface VisitorPlan {
   id: number;
   tenant_id: number;

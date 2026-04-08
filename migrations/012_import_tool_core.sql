@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS import_jobs (
     options_json    JSON NULL,
     summary_json    JSON NULL,
     error_message   TEXT NULL,
-    created_by      BIGINT UNSIGNED NOT NULL,
+    created_by      BIGINT NOT NULL,
     started_at      TIMESTAMP NULL,
     finished_at     TIMESTAMP NULL,
     created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,

@@ -34,6 +34,10 @@ import type {
   CreatorPlan,
   CreatorPlanInfo,
   CreatorPermissions,
+  CapabilityCatalog,
+  CapabilitiesEffectSet,
+  ImportArtifact,
+  ImportJob,
   VisitorPlan,
   VisitorSubscription,
 } from '@/types';
@@ -1097,6 +1101,89 @@ class ApiClient {
     });
   }
 
+  // ─────────────────────────── Creator: Imports ───────────────────────────
+
+  async creatorImportUpload(file: File, sourceType: 'hugo' | 'ghost' | 'wordpress' | '') {
+    const form = new FormData();
+    form.append('file', file);
+    if (sourceType) form.append('source_type', sourceType);
+    return this.upload<ApiResponse<ImportArtifact>>('/creator/imports/upload', form);
+  }
+
+  async creatorImportCreateJob(payload: {
+    source_type: 'hugo' | 'ghost' | 'wordpress';
+    source_mode: 'upload_file' | 'remote_url' | 'api_pull';
+    artifact_id?: number;
+    options?: Record<string, unknown>;
+  }) {
+    return this.request<ApiResponse<ImportJob>>('/creator/imports', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async creatorImportListJobs(params?: { page?: number; per_page?: number; status?: string; source_type?: string }) {
+    const query: Record<string, string> = {};
+    if (params?.page) query.page = String(params.page);
+    if (params?.per_page) query.per_page = String(params.per_page);
+    if (params?.status) query.status = params.status;
+    if (params?.source_type) query.source_type = params.source_type;
+    return this.request<ApiResponse<ImportJob[]>>(`/creator/imports${this.buildQs(query)}`);
+  }
+
+  async creatorImportGetJob(id: number) {
+    return this.request<ApiResponse<ImportJob>>(`/creator/imports/${id}`);
+  }
+
+  async creatorImportGetReport(id: number) {
+    // report schema is flexible in current backend implementation
+    return this.request<ApiResponse<Record<string, unknown>>>(`/creator/imports/${id}/report`);
+  }
+
+  async creatorImportPreflight(
+    id: number,
+    payload = { scan_navigation: true, scan_media_links: true, scan_shortcodes: true }
+  ) {
+    return this.request<ApiResponse<Record<string, unknown>>>(`/creator/imports/${id}/preflight`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async creatorImportExecute(
+    id: number,
+    payload: {
+      confirm_token: string;
+      navigation_mode?: 'replace' | 'append' | 'skip';
+      slug_strategy?: 'suffix' | 'skip' | 'overwrite';
+      language_strategy?: 'keep_source' | 'map' | 'default';
+      default_language?: string;
+      language_map?: Record<string, string>;
+      import_comments?: boolean;
+      import_authors?: 'map_to_current' | 'create_shadow' | 'skip';
+      dry_run?: boolean;
+    }
+  ) {
+    return this.request<ApiResponse<ImportJob>>(`/creator/imports/${id}/execute`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async creatorImportCancel(id: number) {
+    return this.request<ApiResponse<ImportJob>>(`/creator/imports/${id}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  }
+
+  async creatorImportRollback(id: number, mode: 'strict' | 'best_effort', reason: string) {
+    return this.request<ApiResponse<ImportJob>>(`/creator/imports/${id}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify({ mode, reason }),
+    });
+  }
+
   // ─────────────────────────── Admin: Creator Plans ───────────────────────────
 
   async adminGetCreatorPlans(status?: string) {
@@ -1129,6 +1216,59 @@ class ApiClient {
     return this.request<ApiResponse<unknown>>(`/admin/tenants/${tenantId}/assign-plan`, {
       method: 'POST',
       body: JSON.stringify({ plan_id: planId, reason: reason || '' }),
+    });
+  }
+
+  async adminGetCreatorPlanCapabilities(id: number) {
+    return this.request<ApiResponse<{ plan_id: number; plan_slug: string; allows: string[]; denies: string[] }>>(
+      `/admin/creator-plans/${id}/capabilities`,
+    );
+  }
+
+  async adminUpdateCreatorPlanCapabilities(id: number, allows: string[], denies: string[]) {
+    return this.request<ApiResponse<{ plan_id: number; allows: string[]; denies: string[] }>>(
+      `/admin/creator-plans/${id}/capabilities`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ allows, denies }),
+      },
+    );
+  }
+
+  // ─────────────────────────── Admin: Capabilities ───────────────────────────
+
+  async adminGetCapabilities(params?: { layer?: string; resource?: string; status?: string; page?: number; per_page?: number }) {
+    const query: Record<string, string> = {};
+    if (params?.layer) query.layer = params.layer;
+    if (params?.resource) query.resource = params.resource;
+    if (params?.status) query.status = params.status;
+    if (params?.page) query.page = String(params.page);
+    if (params?.per_page) query.per_page = String(params.per_page);
+    return this.request<ApiResponse<CapabilityCatalog[]>>(`/admin/capabilities${this.buildQs(query)}`);
+  }
+
+  async adminCreateCapability(payload: Partial<CapabilityCatalog>) {
+    return this.request<ApiResponse<CapabilityCatalog>>('/admin/capabilities', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async adminUpdateCapability(code: string, payload: Partial<CapabilityCatalog>) {
+    return this.request<ApiResponse<CapabilityCatalog>>(`/admin/capabilities/${encodeURIComponent(code)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async adminGetRoleCapabilities(role: string) {
+    return this.request<ApiResponse<{ role: string; allows: string[]; denies: string[] }>>(`/admin/roles/${role}/capabilities`);
+  }
+
+  async adminUpdateRoleCapabilities(role: string, data: CapabilitiesEffectSet) {
+    return this.request<ApiResponse<{ role: string; allows: string[]; denies: string[] }>>(`/admin/roles/${role}/capabilities`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
     });
   }
 
