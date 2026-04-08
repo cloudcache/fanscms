@@ -255,6 +255,12 @@ func (b *SSGBuilder) Build(req BuildRequest) (*BuildResult, error) {
 		pagesBuilt += totalPages
 	}
 
+	// If tenant content defines explicit home pages (home / home-zh / home-en),
+	// make root "/" deterministic by writing a language-aware index redirect.
+	if err := b.writeHomeEntryRedirect(site, contents); err != nil {
+		result.Errors = append(result.Errors, "home entry redirect: "+err.Error())
+	}
+
 	if err := b.buildTaxonomyPages(site, contents); err != nil {
 		result.Errors = append(result.Errors, "taxonomy pages: "+err.Error())
 	}
@@ -897,13 +903,13 @@ func (b *SSGBuilder) buildListPages(site *template.SiteContext, contents []Conte
 
 		paginator := b.buildPaginator(page, totalPages, "")
 
-			ctx := &template.ListContext{
-				Site:      site,
-				Title:     site.Title,
-				Excerpt:   site.Description,
-				Pages:     summaries[start:end],
-				Paginator: paginator,
-			}
+		ctx := &template.ListContext{
+			Site:      site,
+			Title:     site.Title,
+			Excerpt:   site.Description,
+			Pages:     summaries[start:end],
+			Paginator: paginator,
+		}
 
 		out, err := b.engine.Render("_default/list.html", ctx)
 		if err != nil {
@@ -953,15 +959,15 @@ func (b *SSGBuilder) buildTaxonomyPages(site *template.SiteContext, contents []C
 				end = len(summaries)
 			}
 
-				ctx := &template.ListContext{
-					Site:      site,
-					Title:     meta.Name,
-					Excerpt:   site.Description,
-					Pages:     summaries[start:end],
-					Paginator: b.buildPaginator(page, totalPages, "category/"+slug),
-					Term:      meta.Name,
-					Taxonomy:  "category",
-				}
+			ctx := &template.ListContext{
+				Site:      site,
+				Title:     meta.Name,
+				Excerpt:   site.Description,
+				Pages:     summaries[start:end],
+				Paginator: b.buildPaginator(page, totalPages, "category/"+slug),
+				Term:      meta.Name,
+				Taxonomy:  "category",
+			}
 
 			layoutName := "taxonomy/category.html"
 			if !b.engine.HasTemplate(layoutName) {
@@ -1010,15 +1016,15 @@ func (b *SSGBuilder) buildTaxonomyPages(site *template.SiteContext, contents []C
 				end = len(summaries)
 			}
 
-				ctx := &template.ListContext{
-					Site:      site,
-					Title:     meta.Name,
-					Excerpt:   site.Description,
-					Pages:     summaries[start:end],
-					Paginator: b.buildPaginator(page, totalPages, "tag/"+slug),
-					Term:      meta.Name,
-					Taxonomy:  "tag",
-				}
+			ctx := &template.ListContext{
+				Site:      site,
+				Title:     meta.Name,
+				Excerpt:   site.Description,
+				Pages:     summaries[start:end],
+				Paginator: b.buildPaginator(page, totalPages, "tag/"+slug),
+				Term:      meta.Name,
+				Taxonomy:  "tag",
+			}
 
 			layoutName := "taxonomy/tag.html"
 			if !b.engine.HasTemplate(layoutName) {
@@ -1053,6 +1059,82 @@ func (b *SSGBuilder) buildStaticPages(site *template.SiteContext) error {
 	// Static pages can be handled as content type == "page" in the single
 	// pages pipeline. This hook exists for any future special-cased pages.
 	return nil
+}
+
+func (b *SSGBuilder) writeHomeEntryRedirect(site *template.SiteContext, contents []ContentRecord) error {
+	hasHome := false
+	hasZh := false
+	hasEn := false
+
+	for _, c := range contents {
+		switch strings.ToLower(strings.TrimSpace(c.Slug)) {
+		case "home":
+			hasHome = true
+		case "home-zh":
+			hasZh = true
+		case "home-en":
+			hasEn = true
+		}
+	}
+
+	// No explicit home slug configured: keep root list page behavior.
+	if !hasHome && !hasZh && !hasEn {
+		return nil
+	}
+
+	fallback := "/"
+	switch {
+	case strings.HasPrefix(strings.ToLower(site.Language), "zh") && hasZh:
+		fallback = "/home-zh/"
+	case strings.HasPrefix(strings.ToLower(site.Language), "en") && hasEn:
+		fallback = "/home-en/"
+	case hasZh:
+		fallback = "/home-zh/"
+	case hasEn:
+		fallback = "/home-en/"
+	case hasHome:
+		fallback = "/home/"
+	}
+
+	if fallback == "/" {
+		return nil
+	}
+
+	redirectHTML := fmt.Sprintf(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="x-ua-compatible" content="ie=edge" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>%s</title>
+  <meta http-equiv="refresh" content="0;url=%s" />
+  <script>
+    (function () {
+      var hasZh = %t;
+      var hasEn = %t;
+      var fallback = %q;
+      var nav = (navigator.language || "").toLowerCase();
+      var target = fallback;
+      if (hasZh && hasEn) {
+        target = nav.indexOf("zh") === 0 ? "/home-zh/" : "/home-en/";
+      } else if (hasZh) {
+        target = "/home-zh/";
+      } else if (hasEn) {
+        target = "/home-en/";
+      }
+      if (target && target !== "/" && window.location.pathname !== target) {
+        window.location.replace(target);
+      }
+    })();
+  </script>
+</head>
+<body>
+  <p>Redirecting to <a href="%s">%s</a> ...</p>
+</body>
+</html>
+`, stdhtml.EscapeString(site.Title), fallback, hasZh, hasEn, fallback, fallback, fallback)
+
+	return writeFile(filepath.Join(b.outputDir, "index.html"), redirectHTML)
 }
 
 // ---------------------------------------------------------------------------

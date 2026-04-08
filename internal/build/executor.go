@@ -162,11 +162,11 @@ func (e *Executor) runBuild(ctx context.Context, workDir string, msg mq.BuildMes
 			templatesDir = e.themesDir
 		}
 
-			outputDir := filepath.Join(workDir, "_output")
-			if err := os.MkdirAll(outputDir, 0o755); err != nil {
-				ch <- buildOut{nil, fmt.Errorf("create output dir: %w", err)}
-				return
-			}
+		outputDir := filepath.Join(workDir, "_output")
+		if err := os.MkdirAll(outputDir, 0o755); err != nil {
+			ch <- buildOut{nil, fmt.Errorf("create output dir: %w", err)}
+			return
+		}
 
 		ssgCfg := &render.SSGConfig{
 			ThemesDir:   templatesDir,
@@ -260,9 +260,11 @@ func (e *Executor) atomicSwap(slug string, workDir string) error {
 	os.RemoveAll(stagingDir)
 	os.RemoveAll(oldDir)
 
-	// Move build output to staging
-	buildOutput := filepath.Join(workDir, "_output")
-	if _, err := os.Stat(buildOutput); err != nil {
+	// Move build output to staging.
+	// Some build paths already include tenant slug (e.g. _output/@platform),
+	// so we normalize it here to avoid public/@slug/@slug nesting.
+	buildOutput, err := e.resolveBuildOutputDir(workDir, slug)
+	if err != nil {
 		return fmt.Errorf("build output not found: %w", err)
 	}
 	if err := os.Rename(buildOutput, stagingDir); err != nil {
@@ -287,6 +289,25 @@ func (e *Executor) atomicSwap(slug string, workDir string) error {
 	// Clean up old
 	os.RemoveAll(oldDir)
 	return nil
+}
+
+func (e *Executor) resolveBuildOutputDir(workDir, slug string) (string, error) {
+	baseOutput := filepath.Join(workDir, "_output")
+	slugOutput := filepath.Join(baseOutput, "@"+slug)
+
+	// Prefer tenant-scoped output when it exists.
+	if st, err := os.Stat(slugOutput); err == nil && st.IsDir() {
+		return slugOutput, nil
+	}
+
+	st, err := os.Stat(baseOutput)
+	if err != nil {
+		return "", err
+	}
+	if !st.IsDir() {
+		return "", fmt.Errorf("%s is not a directory", baseOutput)
+	}
+	return baseOutput, nil
 }
 
 func (e *Executor) fail(msg mq.BuildMessage, start time.Time, buildErr error, logs []string) error {
