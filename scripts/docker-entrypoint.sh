@@ -4,8 +4,8 @@ set -e
 
 # 等待 MySQL 到达就绪状态
 echo "Waiting for MySQL at $DB_HOST:3306 (SSL Disabled)..."
-# 隐藏 mysqladmin 的 Deprecated 警告并绕过 SSL 校验
-until mysqladmin ping -h "$DB_HOST" -u "$DB_USER" -p"$DB_PASS" --ssl-mode=DISABLED 2>/dev/null; do
+# 使用 MariaDB 格式的 --ssl=FALSE 绕过 SSL 校验
+until mysqladmin ping -h "$DB_HOST" -u "$DB_USER" -p"$DB_PASS" --ssl=FALSE 2>/dev/null; do
     sleep 2
 done
 
@@ -15,7 +15,7 @@ echo "Running database migrations from /app/migrations..."
 for sql in /app/migrations/*.sql; do
     if [ -f "$sql" ]; then
         echo "Applying migration: $(basename "$sql")"
-        mysql -h "$DB_HOST" -u "$DB_USER" -p"$DB_PASS" "$DB_NAME" --ssl-mode=DISABLED < "$sql"
+        mysql -h "$DB_HOST" -u "$DB_USER" -p"$DB_PASS" "$DB_NAME" --ssl=FALSE < "$sql"
     fi
 done
 
