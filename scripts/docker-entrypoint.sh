@@ -4,8 +4,8 @@ set -e
 
 # 等待 MySQL 到达就绪状态
 echo "Waiting for MySQL at $DB_HOST:3306..."
-until mysqladmin ping -h "$DB_HOST" -u "$DB_USER" -p"$DB_PASS" --silent; do
-    echo "MySQL is unavailable - sleeping"
+# 隐藏 mysqladmin 的 Deprecated 警告和连接失败报错
+until mysqladmin ping -h "$DB_HOST" -u "$DB_USER" -p"$DB_PASS" 2>/dev/null; do
     sleep 2
 done
 
