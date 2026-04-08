@@ -5,6 +5,18 @@
 
 ---
 
+## 实施基线文档（编码前以此为准）
+
+- RBAC + 创作者计划联动实施规格：`docs/rbac-capability-plan-implementation-spec.md`
+- 导入工具实施规格：`docs/import-tool-implementation-spec.md`
+
+执行顺序：
+
+1. 先完成 RBAC + 创作者计划联动。  
+2. 再启动导入工具编码。  
+
+---
+
 ## 1. 背景与目标
 
 本设计解决两件事：

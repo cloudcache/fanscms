@@ -126,9 +126,19 @@ func (h *Handler) RegisterRoutes(
 	adminGroup.PUT("/creator-plans/:id/status", h.AdminUpdateCreatorPlanStatus)
 	adminGroup.GET("/creator-plans/:id/subscribers", h.AdminListPlanSubscribers)
 	adminGroup.POST("/tenants/:id/assign-plan", h.AdminAssignPlan)
+	adminGroup.GET("/creator-plans/:id/capabilities", h.AdminGetCreatorPlanCapabilities)
+	adminGroup.PUT("/creator-plans/:id/capabilities", h.AdminUpdateCreatorPlanCapabilities)
+
+	// --- Admin: Capability Catalog ---
+	adminGroup.GET("/capabilities", h.AdminListCapabilities)
+	adminGroup.POST("/capabilities", h.AdminCreateCapability)
+	adminGroup.PUT("/capabilities/:code", h.AdminUpdateCapability)
+	adminGroup.GET("/roles/:role/capabilities", h.AdminGetRoleCapabilities)
+	adminGroup.PUT("/roles/:role/capabilities", h.AdminUpdateRoleCapabilities)
 
 	// --- Creator: Plan Info & Visitor Plans ---
 	creatorGroup.GET("/plan", h.CreatorGetPlan)
+	creatorGroup.GET("/permissions", h.CreatorGetPermissions)
 	creatorGroup.GET("/visitor-plans", h.CreatorListVisitorPlans)
 	creatorGroup.POST("/visitor-plans", h.CreatorCreateVisitorPlan)
 	creatorGroup.PUT("/visitor-plans/:id", h.CreatorUpdateVisitorPlan)
