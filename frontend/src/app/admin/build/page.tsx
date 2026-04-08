@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import type { ApiResponse, BuildJob } from '@/types';
 import {
   Hammer,
@@ -324,7 +324,8 @@ export default function BuildPage() {
         setTenantId(items[0].id);
       }
     } catch (err) {
-      console.error('load tenants failed', err);
+      const msg = err instanceof ApiError ? err.message : '加载站点列表失败';
+      setToast({ message: msg, type: 'error' });
     }
   }, [tenantId]);
 
@@ -340,7 +341,12 @@ export default function BuildPage() {
     started_at: job.started_at,
     finished_at: job.finished_at,
     error_log: job.error_log,
-    log_lines: job.error_log ? [job.error_log] : [],
+    log_lines: job.error_log
+      ? job.error_log
+          .split('\n')
+          .map((line) => line.trimEnd())
+          .filter((line) => line.length > 0)
+      : [],
   });
 
   const fetchBuilds = useCallback(async () => {
@@ -384,7 +390,12 @@ export default function BuildPage() {
         });
       }
     } catch (err) {
-      console.error('load builds failed', err);
+      if (err instanceof ApiError && err.code === 40401) {
+        setToast({ message: '后端缺少 /admin/builds 接口，请重启后端服务到最新代码', type: 'error' });
+      } else {
+        const msg = err instanceof ApiError ? err.message : '加载构建记录失败';
+        setToast({ message: msg, type: 'error' });
+      }
       setBuilds([]);
       setTotal(0);
       setGlobalStatus('failed');

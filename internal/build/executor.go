@@ -61,12 +61,12 @@ func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 
 	// Update DB status to running
 	e.db.Model(&BuildJob{}).Where("id = ?", msg.BuildJobID).Updates(map[string]interface{}{
-		"status":      StatusRunning,
-		"worker_id":   e.workerID,
+		"status":     StatusRunning,
+		"worker_id":  e.workerID,
 		"started_at": time.Now(),
-		"error_log":   "",
-		"error_file":  nil,
-		"error_line":  nil,
+		"error_log":  "",
+		"error_file": nil,
+		"error_line": nil,
 	})
 	addLog("build started: tenant=%d reason=%s full_rebuild=%v content_ids=%d", msg.TenantID, msg.Reason, msg.FullRebuild, len(msg.ContentIDs))
 
