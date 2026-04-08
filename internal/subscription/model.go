@@ -25,6 +25,7 @@ type Order struct {
 	ID             uint64     `gorm:"primaryKey;autoIncrement" json:"-"`
 	OrderNo        string     `gorm:"type:varchar(64);uniqueIndex" json:"order_no"`
 	UserID         uint64     `json:"-"`
+	TenantID       *uint64    `json:"tenant_id,omitempty"`
 	ProductID      uint       `json:"product_id"`
 	Amount         float64    `gorm:"type:decimal(10,2)" json:"amount"`
 	Currency       string     `gorm:"type:varchar(8);default:CNY" json:"currency"`
@@ -35,6 +36,7 @@ type Order struct {
 	RefundedAt     *time.Time `json:"refunded_at,omitempty"`
 	IdempotencyKey *string    `gorm:"type:varchar(128);uniqueIndex" json:"-"`
 	Extra          *string    `gorm:"type:json" json:"extra,omitempty"`
+	Source         string     `gorm:"type:varchar(32);default:platform" json:"source,omitempty"`
 	CreatedAt      time.Time  `json:"created_at"`
 	UpdatedAt      time.Time  `json:"updated_at"`
 }

@@ -94,7 +94,7 @@ type ContentRecord struct {
 // BuildResult summarises the outcome of a build run.
 type BuildResult struct {
 	BuildID    string        `json:"build_id"`
-	PagesBuilt int          `json:"pages_built"`
+	PagesBuilt int           `json:"pages_built"`
 	Duration   time.Duration `json:"duration"`
 	OutputDir  string        `json:"output_dir"`
 	Errors     []string      `json:"errors,omitempty"`
@@ -128,8 +128,8 @@ func NewSSGBuilder(db *gorm.DB, cfg *SSGConfig) *SSGBuilder {
 
 	md := goldmark.New(
 		goldmark.WithExtensions(
-			extension.GFM,            // tables, strikethrough, autolinks, task lists
-			extension.Footnote,       // footnotes
+			extension.GFM,      // tables, strikethrough, autolinks, task lists
+			extension.Footnote, // footnotes
 		),
 		goldmark.WithParserOptions(
 			parser.WithAutoHeadingID(),
@@ -304,17 +304,17 @@ func (b *SSGBuilder) initEngine() (template.Engine, error) {
 	}
 
 	funcMap := htmltemplate.FuncMap{
-		"safeHTML": safeHTMLFunc,
-		"now":      func() time.Time { return time.Now() },
-		"upper":    strings.ToUpper,
-		"lower":    strings.ToLower,
-		"trim":     strings.TrimSpace,
-		"contains": strings.Contains,
+		"safeHTML":  safeHTMLFunc,
+		"now":       func() time.Time { return time.Now() },
+		"upper":     strings.ToUpper,
+		"lower":     strings.ToLower,
+		"trim":      strings.TrimSpace,
+		"contains":  strings.Contains,
 		"hasPrefix": strings.HasPrefix,
 		"hasSuffix": strings.HasSuffix,
-		"replace":  strings.ReplaceAll,
-		"add": func(a, b int) int { return a + b },
-		"sub": func(a, b int) int { return a - b },
+		"replace":   strings.ReplaceAll,
+		"add":       func(a, b int) int { return a + b },
+		"sub":       func(a, b int) int { return a - b },
 		"seq": func(start, end int) []int {
 			s := make([]int, 0, end-start+1)
 			for i := start; i <= end; i++ {
@@ -375,8 +375,8 @@ func (b *SSGBuilder) initEngine() (template.Engine, error) {
 	return &goEngine{tpl: tpl}, nil
 }
 
-func (e *goEngine) LoadTheme(themePath string) error   { return nil }
-func (e *goEngine) HasTemplate(name string) bool        { return e.tpl.Lookup(name) != nil }
+func (e *goEngine) LoadTheme(themePath string) error         { return nil }
+func (e *goEngine) HasTemplate(name string) bool             { return e.tpl.Lookup(name) != nil }
 func (e *goEngine) RegisterFunc(name string, fn interface{}) {}
 
 func (e *goEngine) Render(templateName string, ctx interface{}) (string, error) {
@@ -488,16 +488,12 @@ func (b *SSGBuilder) buildSiteContext() (*template.SiteContext, error) {
 		SELECT c.id, c.name, c.slug, c.parent_id,
 		       COUNT(cc.content_id) AS count
 		FROM categories c
-		LEFT JOIN content_categories cc ON cc.category_id = c.id
-		%s
-		GROUP BY c.id
-		ORDER BY c.name`
+		LEFT JOIN content_categories cc ON cc.category_id = c.id`
 	if b.tenantID > 0 {
-		catQuery = fmt.Sprintf(catQuery, "WHERE c.tenant_id = ?")
-		b.db.Raw(catQuery, b.tenantID).Scan(&site.Categories)
+		b.db.Raw(catQuery+" WHERE c.tenant_id = ? GROUP BY c.id ORDER BY c.name", b.tenantID).
+			Scan(&site.Categories)
 	} else {
-		catQuery = fmt.Sprintf(catQuery, "")
-		b.db.Raw(catQuery).Scan(&site.Categories)
+		b.db.Raw(catQuery + " GROUP BY c.id ORDER BY c.name").Scan(&site.Categories)
 	}
 
 	// Load tags (filtered by tenant if applicable)
@@ -505,16 +501,12 @@ func (b *SSGBuilder) buildSiteContext() (*template.SiteContext, error) {
 		SELECT t.id, t.name, t.slug,
 		       COUNT(ct.content_id) AS count
 		FROM tags t
-		LEFT JOIN content_tags ct ON ct.tag_id = t.id
-		%s
-		GROUP BY t.id
-		ORDER BY t.name`
+		LEFT JOIN content_tags ct ON ct.tag_id = t.id`
 	if b.tenantID > 0 {
-		tagQuery = fmt.Sprintf(tagQuery, "WHERE t.tenant_id = ?")
-		b.db.Raw(tagQuery, b.tenantID).Scan(&site.Tags)
+		b.db.Raw(tagQuery+" WHERE t.tenant_id = ? GROUP BY t.id ORDER BY t.name", b.tenantID).
+			Scan(&site.Tags)
 	} else {
-		tagQuery = fmt.Sprintf(tagQuery, "")
-		b.db.Raw(tagQuery).Scan(&site.Tags)
+		b.db.Raw(tagQuery + " GROUP BY t.id ORDER BY t.name").Scan(&site.Tags)
 	}
 
 	return site, nil
@@ -700,13 +692,13 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 	}
 
 	ctx := &template.PageContext{
-		Site:         site,
-		Title:        c.Title,
-		Slug:         c.Slug,
-		Content:      htmltemplate.HTML(rendered),
-		RawContent:   rawMD,
-		Excerpt:      c.Excerpt,
-		CoverImage:   c.CoverImage,
+		Site:       site,
+		Title:      c.Title,
+		Slug:       c.Slug,
+		Content:    htmltemplate.HTML(rendered),
+		RawContent: rawMD,
+		Excerpt:    c.Excerpt,
+		CoverImage: c.CoverImage,
 		Author: template.AuthorContext{
 			ID:          uint(c.AuthorID),
 			DisplayName: c.AuthorName,

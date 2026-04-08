@@ -10,9 +10,9 @@ import (
 type Content struct {
 	ID            uint64         `gorm:"primaryKey;autoIncrement" json:"-"`
 	UUID          string         `gorm:"type:varchar(36);uniqueIndex" json:"id"`
-	TenantID      uint64         `gorm:"index;default:0" json:"-"`
+	TenantID      uint64         `gorm:"index;default:0;uniqueIndex:idx_contents_tenant_slug,priority:1" json:"-"`
 	Title         string         `gorm:"type:varchar(512)" json:"title"`
-	Slug          string         `gorm:"type:varchar(255);uniqueIndex" json:"slug"`
+	Slug          string         `gorm:"type:varchar(255);uniqueIndex:idx_contents_tenant_slug,priority:2" json:"slug"`
 	Excerpt       *string        `gorm:"type:text" json:"excerpt,omitempty"`
 	CoverImageURL *string        `gorm:"type:varchar(512)" json:"cover_image_url,omitempty"`
 	AuthorID      uint64         `json:"-"`

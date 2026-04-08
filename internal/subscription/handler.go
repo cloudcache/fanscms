@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"cms/internal/payment"
 	"cms/pkg/middleware"
 	"cms/pkg/response"
 
@@ -15,12 +16,13 @@ import (
 
 // Handler holds HTTP handlers for subscription endpoints.
 type Handler struct {
-	svc *Service
+	svc      *Service
+	registry *payment.Registry
 }
 
 // NewHandler creates a new subscription Handler.
-func NewHandler(svc *Service) *Handler {
-	return &Handler{svc: svc}
+func NewHandler(svc *Service, registry *payment.Registry) *Handler {
+	return &Handler{svc: svc, registry: registry}
 }
 
 // RegisterRoutes registers subscription-related routes.
@@ -74,24 +76,53 @@ func (h *Handler) X402PaymentVerify(c *gin.Context) {
 		return
 	}
 
-	// Build PaidAt: use X-Payment-Time header or current time
-	paidAt := c.GetHeader("X-Payment-Time")
-	if paidAt == "" {
-		paidAt = time.Now().Format(time.RFC3339)
+	if h.registry == nil {
+		response.BadRequest(c, "支付网关未配置")
+		return
 	}
 
-	// Process payment using existing pipeline, skip HMAC (x402 uses on-chain proof)
+	order, err := h.svc.FindOrderByOrderNo(c.Request.Context(), proof.OrderNo)
+	if err != nil {
+		if errors.Is(err, ErrOrderNotFound) {
+			response.NotFound(c, "订单不存在")
+			return
+		}
+		response.InternalError(c, "订单查询失败")
+		return
+	}
+
+	var gw payment.Gateway
+	if order.TenantID != nil && *order.TenantID > 0 {
+		gw, err = h.registry.GetCreatorGateway(*order.TenantID, "x402")
+	} else {
+		gw, err = h.registry.GetPlatformGateway("x402")
+	}
+	if err != nil {
+		response.BadRequest(c, "支付网关未配置")
+		return
+	}
+
+	event, err := gw.VerifyWebhook(body, "")
+	if err != nil {
+		response.Unauthorized(c, "支付验证失败: "+err.Error())
+		return
+	}
+
 	payload := &PaymentWebhookPayload{
 		OrderNo: proof.OrderNo,
 		TradeNo: proof.TxHash,
-		Status:  "paid",
-		PaidAt:  paidAt,
+		Status:  event.Status,
+	}
+	if event.PaidAt != nil {
+		payload.PaidAt = event.PaidAt.Format(time.RFC3339)
+	} else {
+		payload.PaidAt = time.Now().Format(time.RFC3339)
 	}
 
-	err = h.svc.processPaymentNoSig(c.Request.Context(), payload)
+	err = h.svc.ProcessVerifiedPayment(c.Request.Context(), payload)
 	if err != nil {
 		if errors.Is(err, ErrOrderAlreadyHandled) {
-			response.Success(c, nil) // idempotent
+			response.Success(c, nil)
 			return
 		}
 		if errors.Is(err, ErrOrderNotFound) {
@@ -218,15 +249,17 @@ func (h *Handler) CreateOrder(c *gin.Context) {
 		return
 	}
 
-	order, err := h.svc.CreateOrder(c.Request.Context(), userID, &req)
+	order, checkout, err := h.svc.CreateOrder(c.Request.Context(), userID, &req)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrProductNotFound):
 			response.NotFound(c, "产品不存在或已下架")
 		case errors.Is(err, ErrDuplicatePending):
 			response.Conflict(c, "已存在待支付订单")
+		case errors.Is(err, ErrGatewayNotConfigured):
+			response.BadRequest(c, "支付网关未配置")
 		default:
-			response.InternalError(c, "创建订单失败")
+			response.InternalError(c, "创建订单失败: "+err.Error())
 		}
 		return
 	}
@@ -234,7 +267,10 @@ func (h *Handler) CreateOrder(c *gin.Context) {
 	c.JSON(http.StatusCreated, response.Response{
 		Code:    0,
 		Message: "success",
-		Data:    order,
+		Data: gin.H{
+			"order":    order,
+			"checkout": checkout,
+		},
 	})
 }
 
@@ -285,21 +321,64 @@ func (h *Handler) ListOrders(c *gin.Context) {
 
 // PaymentWebhook handles POST /webhooks/payment (no auth, signature verification).
 func (h *Handler) PaymentWebhook(c *gin.Context) {
-	var payload PaymentWebhookPayload
-	if err := c.ShouldBindJSON(&payload); err != nil {
-		response.BadRequest(c, "无效的回调数据")
+	body, err := c.GetRawData()
+	if err != nil {
+		response.BadRequest(c, "读取回调数据失败")
 		return
 	}
 
-	err := h.svc.ProcessPayment(c.Request.Context(), &payload)
+	provider := c.Query("provider")
+	if provider == "" {
+		provider = c.GetHeader("X-Payment-Provider")
+	}
+	if provider == "" {
+		response.BadRequest(c, "缺少支付提供方")
+		return
+	}
+
+	if h.registry == nil {
+		response.BadRequest(c, "支付网关未配置")
+		return
+	}
+
+	gw, err := h.registry.GetPlatformGateway(provider)
+	if err != nil {
+		response.BadRequest(c, "支付网关未配置")
+		return
+	}
+
+	var event *payment.WebhookEvent
+	switch g := gw.(type) {
+	case *payment.PayPalGateway:
+		event, err = g.VerifyWebhookRequest(c.Request, body)
+	default:
+		signature := c.GetHeader(signatureHeader(provider))
+		event, err = gw.VerifyWebhook(body, signature)
+	}
+	if err != nil {
+		response.Unauthorized(c, "签名验证失败: "+err.Error())
+		return
+	}
+	if event.OrderNo == "" {
+		response.BadRequest(c, "回调缺少订单号")
+		return
+	}
+
+	payload := &PaymentWebhookPayload{
+		OrderNo: event.OrderNo,
+		TradeNo: event.TradeNo,
+		Status:  event.Status,
+	}
+	if event.PaidAt != nil {
+		payload.PaidAt = event.PaidAt.Format(time.RFC3339)
+	}
+
+	err = h.svc.ProcessVerifiedPayment(c.Request.Context(), payload)
 	if err != nil {
 		switch {
-		case errors.Is(err, ErrInvalidSignature):
-			response.Unauthorized(c, "签名验证失败")
 		case errors.Is(err, ErrOrderNotFound):
 			response.NotFound(c, "订单不存在")
 		case errors.Is(err, ErrOrderAlreadyHandled):
-			// Idempotent: return success for already-processed orders
 			response.Success(c, nil)
 		case errors.Is(err, ErrInvalidTransition):
 			response.BadRequest(c, "无效的订单状态变更")
@@ -310,6 +389,15 @@ func (h *Handler) PaymentWebhook(c *gin.Context) {
 	}
 
 	response.Success(c, nil)
+}
+
+func signatureHeader(provider string) string {
+	switch provider {
+	case "stripe":
+		return "Stripe-Signature"
+	default:
+		return "X-Signature"
+	}
 }
 
 // GetMyAccess handles GET /subscriptions/me/access [member+].

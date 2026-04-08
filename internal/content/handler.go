@@ -373,7 +373,9 @@ func (h *ContentHandler) PublicListContents(c *gin.Context) {
 // Returns a single published content with access control.
 func (h *ContentHandler) PublicGetContent(c *gin.Context) {
 	slug := c.Param("slug")
-	content, err := h.svc.GetBySlug(slug)
+	tenantID, _ := c.Get("tenant_id")
+	tid, _ := tenantID.(uint64)
+	content, err := h.svc.GetBySlugForTenant(slug, tid)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			response.NotFound(c, "内容不存在")
@@ -432,7 +434,9 @@ func (h *ContentHandler) GetDynamicBlock(c *gin.Context) {
 	slug := c.Param("slug")
 	blockID := c.Param("block_id")
 
-	content, err := h.svc.GetBySlug(slug)
+	tenantID, _ := c.Get("tenant_id")
+	tid, _ := tenantID.(uint64)
+	content, err := h.svc.GetBySlugForTenant(slug, tid)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			response.NotFound(c, "内容不存在")

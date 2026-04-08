@@ -8,8 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
+
+	"cms/internal/payment"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -77,12 +80,13 @@ type PaymentWebhookPayload struct {
 
 // Service error sentinels.
 var (
-	ErrProductNotFound     = errors.New("product not found")
-	ErrOrderNotFound       = errors.New("order not found")
-	ErrDuplicatePending    = errors.New("duplicate pending order exists")
-	ErrInvalidTransition   = errors.New("invalid order status transition")
-	ErrInvalidSignature    = errors.New("invalid payment signature")
-	ErrOrderAlreadyHandled = errors.New("order already processed")
+	ErrProductNotFound      = errors.New("product not found")
+	ErrOrderNotFound        = errors.New("order not found")
+	ErrDuplicatePending     = errors.New("duplicate pending order exists")
+	ErrInvalidTransition    = errors.New("invalid order status transition")
+	ErrInvalidSignature     = errors.New("invalid payment signature")
+	ErrOrderAlreadyHandled  = errors.New("order already processed")
+	ErrGatewayNotConfigured = errors.New("payment gateway not configured")
 )
 
 // Service contains business logic for subscriptions, orders, and products.
@@ -90,14 +94,16 @@ type Service struct {
 	db            *gorm.DB
 	repo          *Repository
 	webhookSecret string
+	registry      *payment.Registry
 }
 
 // NewService creates a new subscription Service.
-func NewService(db *gorm.DB, webhookSecret string) *Service {
+func NewService(db *gorm.DB, webhookSecret string, registry *payment.Registry) *Service {
 	return &Service{
 		db:            db,
 		repo:          NewRepository(db),
 		webhookSecret: webhookSecret,
+		registry:      registry,
 	}
 }
 
@@ -205,31 +211,34 @@ func (s *Service) UpdateProductStatus(_ context.Context, id uint, status string)
 // ---- Order operations ----
 
 // CreateOrder creates a new purchase order for a user.
-func (s *Service) CreateOrder(_ context.Context, userID uint64, req *CreateOrderRequest) (*Order, error) {
+func (s *Service) CreateOrder(ctx context.Context, userID uint64, req *CreateOrderRequest) (*Order, *payment.CheckoutResult, error) {
 	// Check product exists and is active
 	product, err := s.repo.FindProductByID(req.ProductID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrProductNotFound
+			return nil, nil, ErrProductNotFound
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	if product.Status != "active" {
-		return nil, ErrProductNotFound
+		return nil, nil, ErrProductNotFound
 	}
 
 	// Check for duplicate pending order
 	existing, err := s.repo.FindPendingOrderByUserAndProduct(userID, req.ProductID)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, err
+		return nil, nil, err
 	}
 	if existing != nil {
-		return nil, ErrDuplicatePending
+		return nil, nil, ErrDuplicatePending
 	}
 
 	// Generate unique order number
 	orderNo := generateOrderNo()
 	channel := req.PaymentChannel
+	if channel == "" {
+		return nil, nil, fmt.Errorf("payment channel is required")
+	}
 
 	order := &Order{
 		OrderNo:        orderNo,
@@ -239,12 +248,54 @@ func (s *Service) CreateOrder(_ context.Context, userID uint64, req *CreateOrder
 		Currency:       product.Currency,
 		Status:         "pending",
 		PaymentChannel: &channel,
+		Source:         "platform",
 	}
 
 	if err := s.repo.CreateOrder(order); err != nil {
-		return nil, fmt.Errorf("failed to create order: %w", err)
+		return nil, nil, fmt.Errorf("failed to create order: %w", err)
 	}
-	return order, nil
+
+	if s.registry == nil {
+		return nil, nil, ErrGatewayNotConfigured
+	}
+
+	gw, err := s.registry.GetPlatformGateway(channel)
+	if err != nil {
+		return nil, nil, ErrGatewayNotConfigured
+	}
+
+	// Stripe/PayPal require success + cancel URLs
+	if req.ReturnURL == "" && (channel == "stripe" || channel == "paypal") {
+		return nil, nil, fmt.Errorf("return_url is required for %s", channel)
+	}
+
+	amount := int64(math.Round(product.Price * 100))
+	params := &payment.CheckoutParams{
+		OrderNo:     order.OrderNo,
+		Amount:      amount,
+		Currency:    product.Currency,
+		ProductName: product.Name,
+		SuccessURL:  req.ReturnURL,
+		CancelURL:   req.ReturnURL,
+		Metadata: map[string]string{
+			"source": "platform",
+		},
+	}
+
+	checkout, err := gw.CreateCheckoutSession(params)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if checkout != nil && checkout.ProviderRef != "" {
+		if err := s.updateOrderExtra(order, map[string]interface{}{
+			"provider_ref": checkout.ProviderRef,
+		}); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	return order, checkout, nil
 }
 
 // GetOrderByOrderNo retrieves an order by order number, enforcing ownership for non-admin users.
@@ -264,6 +315,18 @@ func (s *Service) GetOrderByOrderNo(_ context.Context, orderNo string, userID ui
 	return order, nil
 }
 
+// FindOrderByOrderNo retrieves an order without ownership checks (internal use).
+func (s *Service) FindOrderByOrderNo(_ context.Context, orderNo string) (*Order, error) {
+	order, err := s.repo.FindOrderByOrderNo(orderNo)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrOrderNotFound
+		}
+		return nil, err
+	}
+	return order, nil
+}
+
 // ListOrders retrieves a paginated list of orders (admin only).
 func (s *Service) ListOrders(_ context.Context, params OrderListParams) ([]Order, int64, error) {
 	if params.Page < 1 {
@@ -279,12 +342,21 @@ func (s *Service) ListOrders(_ context.Context, params OrderListParams) ([]Order
 
 // ProcessPayment handles an incoming payment webhook notification.
 // It verifies the signature, updates the order, and creates a subscription if paid.
-func (s *Service) ProcessPayment(_ context.Context, payload *PaymentWebhookPayload) error {
+func (s *Service) ProcessPayment(ctx context.Context, payload *PaymentWebhookPayload) error {
 	// Verify signature
 	if !s.verifySignature(payload) {
 		return ErrInvalidSignature
 	}
 
+	return s.processPayment(ctx, payload)
+}
+
+// ProcessVerifiedPayment handles a verified payment event (no HMAC).
+func (s *Service) ProcessVerifiedPayment(ctx context.Context, payload *PaymentWebhookPayload) error {
+	return s.processPayment(ctx, payload)
+}
+
+func (s *Service) processPayment(ctx context.Context, payload *PaymentWebhookPayload) error {
 	order, err := s.repo.FindOrderByOrderNo(payload.OrderNo)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -303,7 +375,7 @@ func (s *Service) ProcessPayment(_ context.Context, payload *PaymentWebhookPaylo
 		return ErrInvalidTransition
 	}
 
-	return s.db.Transaction(func(tx *gorm.DB) error {
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		txRepo := &Repository{db: tx}
 
 		// Update order status
@@ -594,69 +666,25 @@ func (s *Service) activateCreatorPlanSubscription(tx *gorm.DB, order *Order) err
 	).Error
 }
 
-// processPaymentNoSig handles payment processing without HMAC signature verification.
-// Used by x402 payments which rely on on-chain transaction proof instead of HMAC signatures.
-func (s *Service) processPaymentNoSig(ctx context.Context, payload *PaymentWebhookPayload) error {
-	order, err := s.repo.FindOrderByOrderNo(payload.OrderNo)
+// updateOrderExtra merges extra data into the order's extra JSON.
+func (s *Service) updateOrderExtra(order *Order, updates map[string]interface{}) error {
+	var extra map[string]interface{}
+	if order.Extra != nil && *order.Extra != "" {
+		_ = json.Unmarshal([]byte(*order.Extra), &extra)
+	}
+	if extra == nil {
+		extra = make(map[string]interface{})
+	}
+	for k, v := range updates {
+		extra[k] = v
+	}
+	raw, err := json.Marshal(extra)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return ErrOrderNotFound
-		}
-		return err
+		return fmt.Errorf("failed to marshal order extra: %w", err)
 	}
-
-	// Idempotency: if already processed, return success
-	if order.Status != "pending" {
-		return ErrOrderAlreadyHandled
-	}
-
-	// Validate status transition
-	if !isValidOrderTransition(order.Status, payload.Status) {
-		return ErrInvalidTransition
-	}
-
-	return s.db.Transaction(func(tx *gorm.DB) error {
-		txRepo := &Repository{db: tx}
-
-		// Update order status
-		order.Status = payload.Status
-		order.PaymentTradeNo = &payload.TradeNo
-
-		if payload.Status == "paid" {
-			paidAt, parseErr := time.Parse(time.RFC3339, payload.PaidAt)
-			if parseErr != nil {
-				now := time.Now()
-				order.PaidAt = &now
-			} else {
-				order.PaidAt = &paidAt
-			}
-		}
-
-		if err := txRepo.UpdateOrder(order); err != nil {
-			return fmt.Errorf("failed to update order: %w", err)
-		}
-
-		// If paid, create subscription and grant access
-		if payload.Status == "paid" {
-			source := s.getOrderSource(order)
-			switch source {
-			case "visitor_plan":
-				if err := s.activateVisitorSubscription(tx, order); err != nil {
-					return err
-				}
-			case "creator_plan":
-				if err := s.activateCreatorPlanSubscription(tx, order); err != nil {
-					return err
-				}
-			default:
-				if err := s.activateSubscription(txRepo, order); err != nil {
-					return err
-				}
-			}
-		}
-
-		return nil
-	})
+	str := string(raw)
+	order.Extra = &str
+	return s.repo.UpdateOrder(order)
 }
 
 // isValidOrderTransition checks if an order status transition is allowed.

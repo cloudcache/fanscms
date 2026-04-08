@@ -398,7 +398,10 @@ class ApiClient {
   }
 
   async createOrder(productId: number, paymentChannel: string) {
-    return this.request<ApiResponse<{ id: number; order_no: string; amount: number }>>('/orders', {
+    return this.request<ApiResponse<{
+      order: Order;
+      checkout: { session_id?: string; redirect_url?: string; provider_ref?: string } | null;
+    }>>('/orders', {
       method: 'POST',
       body: JSON.stringify({ product_id: productId, payment_channel: paymentChannel }),
     });
@@ -412,6 +415,18 @@ class ApiClient {
 
   async getTags() {
     return this.request<ApiResponse<Tag[]>>('/tags');
+  }
+
+  // ─────────────────────────── Admin: Categories & Tags ───────────────────────────
+
+  async adminGetCategories(tenantId?: number) {
+    const qs = tenantId ? `?tenant_id=${tenantId}` : '';
+    return this.request<ApiResponse<Category[]>>(`/admin/categories${qs}`);
+  }
+
+  async adminGetTags(tenantId?: number) {
+    const qs = tenantId ? `?tenant_id=${tenantId}` : '';
+    return this.request<ApiResponse<Tag[]>>(`/admin/tags${qs}`);
   }
 
   // ─────────────────────────── Creator: Categories & Tags ───────────────────────────

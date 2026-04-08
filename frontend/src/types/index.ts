@@ -51,6 +51,8 @@ export interface Category {
   id: number;
   name: string;
   slug: string;
+  tenant_id?: number;
+  tenant_slug?: string;
   parent_id?: number;
   description?: string;
   sort_order: number;
@@ -61,6 +63,8 @@ export interface Tag {
   id: number;
   name: string;
   slug: string;
+  tenant_id?: number;
+  tenant_slug?: string;
 }
 
 export interface Comment {

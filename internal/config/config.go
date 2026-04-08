@@ -52,6 +52,7 @@ type PayPalConfig struct {
 	ClientID     string `yaml:"client_id"`
 	ClientSecret string `yaml:"client_secret"`
 	Sandbox      bool   `yaml:"sandbox"`
+	WebhookID    string `yaml:"webhook_id"`
 }
 
 type CaddyConfig struct {
@@ -86,9 +87,9 @@ type ServerConfig struct {
 }
 
 type DatabaseConfig struct {
-	DSN            string        `yaml:"dsn"`
-	MaxOpenConns   int           `yaml:"max_open_conns"`
-	MaxIdleConns   int           `yaml:"max_idle_conns"`
+	DSN             string        `yaml:"dsn"`
+	MaxOpenConns    int           `yaml:"max_open_conns"`
+	MaxIdleConns    int           `yaml:"max_idle_conns"`
 	ConnMaxLifetime time.Duration `yaml:"conn_max_lifetime"`
 }
 

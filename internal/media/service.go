@@ -51,7 +51,7 @@ func NewMediaService(repo *MediaRepository, st *storage.LocalStorage, cfg *confi
 
 // Upload validates the uploaded file by reading its magic bytes, stores it, and
 // creates a media database record.
-func (s *MediaService) Upload(ctx context.Context, uploaderID uint64, file multipart.File, header *multipart.FileHeader, altText string, accessLevel string) (*Media, error) {
+func (s *MediaService) Upload(ctx context.Context, tenantID uint64, uploaderID uint64, file multipart.File, header *multipart.FileHeader, altText string, accessLevel string) (*Media, error) {
 	// Read first 512 bytes to detect MIME from magic bytes.
 	buf := make([]byte, 512)
 	n, err := file.Read(buf)
@@ -88,7 +88,7 @@ func (s *MediaService) Upload(ctx context.Context, uploaderID uint64, file multi
 
 	now := time.Now()
 	fileUUID := uuid.New().String()
-	storagePath := fmt.Sprintf("%s/%s/%s%s", now.Format("2006"), now.Format("01"), fileUUID, ext)
+	storagePath := fmt.Sprintf("tenant_%d/%s/%s/%s%s", tenantID, now.Format("2006"), now.Format("01"), fileUUID, ext)
 
 	data, err := io.ReadAll(file)
 	if err != nil {
@@ -107,6 +107,7 @@ func (s *MediaService) Upload(ctx context.Context, uploaderID uint64, file multi
 
 	m := &Media{
 		UUID:        fileUUID,
+		TenantID:    tenantID,
 		UploaderID:  uploaderID,
 		Filename:    header.Filename,
 		StoragePath: storagePath,
@@ -142,14 +143,23 @@ func (s *MediaService) GetByID(ctx context.Context, id uint64) (*Media, error) {
 }
 
 // GetByUUID retrieves a media record by UUID.
-func (s *MediaService) GetByUUID(ctx context.Context, uuid string) (*Media, error) {
+func (s *MediaService) GetByUUID(ctx context.Context, uuid string, tenantID uint64) (*Media, error) {
+	if tenantID > 0 {
+		return s.repo.FindByUUIDAndTenant(uuid, tenantID)
+	}
 	return s.repo.FindByUUID(uuid)
 }
 
 // Delete removes a media record. Authors can only delete their own media;
 // admins can delete any media.
-func (s *MediaService) Delete(ctx context.Context, mediaUUID string, userID uint64, userRole string) error {
-	m, err := s.repo.FindByUUID(mediaUUID)
+func (s *MediaService) Delete(ctx context.Context, mediaUUID string, userID uint64, userRole string, tenantID uint64) error {
+	var m *Media
+	var err error
+	if tenantID > 0 && !middleware.HasMinRole(userRole, "admin") {
+		m, err = s.repo.FindByUUIDAndTenant(mediaUUID, tenantID)
+	} else {
+		m, err = s.repo.FindByUUID(mediaUUID)
+	}
 	if err != nil {
 		return fmt.Errorf("media not found")
 	}
@@ -166,8 +176,14 @@ func (s *MediaService) Delete(ctx context.Context, mediaUUID string, userID uint
 
 // GetFileAccess checks whether the requesting user may access the media file
 // and returns the storage path if allowed.
-func (s *MediaService) GetFileAccess(ctx context.Context, mediaUUID string, userID uint64, userRole string) (string, string, error) {
-	m, err := s.repo.FindByUUID(mediaUUID)
+func (s *MediaService) GetFileAccess(ctx context.Context, mediaUUID string, userID uint64, userRole string, tenantID uint64) (string, string, error) {
+	var m *Media
+	var err error
+	if tenantID > 0 && !middleware.HasMinRole(userRole, "admin") {
+		m, err = s.repo.FindByUUIDAndTenant(mediaUUID, tenantID)
+	} else {
+		m, err = s.repo.FindByUUID(mediaUUID)
+	}
 	if err != nil {
 		return "", "", fmt.Errorf("media not found")
 	}

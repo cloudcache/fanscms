@@ -207,6 +207,9 @@ function CategoryRow({
           <span className="text-sm font-medium text-text">{category.name}</span>
           <span className="text-xs text-text-muted font-mono ml-2">{category.slug}</span>
         </div>
+        <div className="w-40 text-xs text-text-muted truncate">
+          {category.tenant_slug || (category.tenant_id ? `Tenant #${category.tenant_id}` : '平台')}
+        </div>
         <div className="flex items-center gap-3">
           <button
             onClick={() => onEdit(category)}
@@ -250,7 +253,7 @@ export default function CategoriesPage() {
   const fetchCategories = useCallback(async () => {
     setLoading(true);
     try {
-      const res = (await api.getCategories()) as ApiResponse<Category[]>;
+      const res = (await api.adminGetCategories()) as ApiResponse<Category[]>;
       setCategories(res.data || []);
       // Auto-expand all by default
       const allIds = new Set<number>();
@@ -333,6 +336,7 @@ export default function CategoriesPage() {
       <div className="bg-white rounded-xl border border-border overflow-hidden">
         <div className="px-5 py-3 border-b border-border bg-bg-secondary flex items-center">
           <span className="flex-1 text-sm font-medium text-text-secondary">名称 / Slug</span>
+          <span className="w-40 text-sm font-medium text-text-secondary">租户</span>
           <span className="text-sm font-medium text-text-secondary w-32 text-right">操作</span>
         </div>
 

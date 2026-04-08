@@ -32,6 +32,9 @@ func GenerateAccessToken(secret string, userID uint64, role string, ttl time.Dur
 
 func ParseAccessToken(secret string, tokenStr string) (*Claims, error) {
 	token, err := jwt.ParseWithClaims(tokenStr, &Claims{}, func(t *jwt.Token) (interface{}, error) {
+		if t.Method == nil || t.Method.Alg() != jwt.SigningMethodHS256.Alg() {
+			return nil, jwt.ErrSignatureInvalid
+		}
 		return []byte(secret), nil
 	})
 	if err != nil {

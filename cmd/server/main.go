@@ -10,13 +10,14 @@ import (
 	"cms/internal/auth"
 	"cms/internal/block"
 	"cms/internal/build"
+	"cms/internal/caddy"
 	"cms/internal/comment"
 	appconfig "cms/internal/config"
 	"cms/internal/content"
 	"cms/internal/creator"
 	"cms/internal/media"
-	"cms/internal/caddy"
 	"cms/internal/moderation"
+	"cms/internal/payment"
 	"cms/internal/plangate"
 	"cms/internal/reaction"
 	"cms/internal/render"
@@ -86,18 +87,34 @@ func main() {
 	commentService := comment.NewCommentService(commentRepo, &cfg.Comment)
 	reactionService := reaction.NewReactionService(reactionRepo, db)
 	webhookSecret := os.Getenv("PAYMENT_WEBHOOK_SECRET")
-	subscriptionService := subscription.NewService(db, webhookSecret)
+	paymentRegistry := payment.NewRegistry(db)
+	if cfg.Payment.Stripe.SecretKey != "" {
+		paymentRegistry.SetPlatformGateway(payment.NewStripeGateway(cfg.Payment.Stripe.SecretKey, cfg.Payment.Stripe.WebhookSecret))
+	}
+	if cfg.Payment.PayPal.ClientID != "" && cfg.Payment.PayPal.ClientSecret != "" {
+		paymentRegistry.SetPlatformGateway(payment.NewPayPalGateway(cfg.Payment.PayPal.ClientID, cfg.Payment.PayPal.ClientSecret, cfg.Payment.PayPal.Sandbox, cfg.Payment.PayPal.WebhookID))
+	}
+	if cfg.Payment.X402.RecipientAddress != "" {
+		paymentRegistry.SetPlatformGateway(payment.NewX402Gateway(payment.X402Config{
+			RecipientAddress: cfg.Payment.X402.RecipientAddress,
+			Chain:            cfg.Payment.X402.Chain,
+			FacilitatorURL:   cfg.Payment.X402.FacilitatorURL,
+			VerifyEndpoint:   cfg.Payment.X402.VerifyEndpoint,
+		}))
+	}
+	subscriptionService := subscription.NewService(db, webhookSecret, paymentRegistry)
 	auditService := audit.NewService(db)
 	siteConfigService := siteconfig.NewService(db)
 	moderationResolver := moderation.NewResolver(db, siteConfigService)
 	featureGate := plangate.NewGate(db)
+	tenantService := tenant.NewService(db)
 
 	// Init Caddy manager for custom domain SSL provisioning
 	caddyManager := caddy.NewManager(caddy.Config{
-		AdminAPI:    cfg.Caddy.AdminAPI,
-		BackendAddr: cfg.Caddy.BackendAddr,
+		AdminAPI:     cfg.Caddy.AdminAPI,
+		BackendAddr:  cfg.Caddy.BackendAddr,
 		FrontendAddr: cfg.Caddy.FrontendAddr,
-		Enabled:     cfg.Caddy.Enabled,
+		Enabled:      cfg.Caddy.Enabled,
 	})
 	// Sync existing verified domains on startup
 	if cfg.Caddy.Enabled {
@@ -153,11 +170,11 @@ func main() {
 	userHandler := user.NewUserHandler(userService)
 	contentHandler := content.NewContentHandler(db, buildPublisher)
 	markdownHandler := block.NewMarkdownHandler(markdownService)
-	mediaHandler := media.NewMediaHandler(mediaService)
-	taxonomyHandler := taxonomy.NewTaxonomyHandler(taxonomyService)
+	mediaHandler := media.NewMediaHandler(mediaService, tenantService)
+	taxonomyHandler := taxonomy.NewTaxonomyHandler(taxonomyService, tenantService)
 	commentHandler := comment.NewCommentHandler(commentService)
 	reactionHandler := reaction.NewReactionHandler(reactionService)
-	subscriptionHandler := subscription.NewHandler(subscriptionService)
+	subscriptionHandler := subscription.NewHandler(subscriptionService, paymentRegistry)
 	renderHandler := render.NewRenderHandler(os.Getenv("INTERNAL_KEY"), db, ssgConfig)
 	themeManager := tmpl.NewThemeManager(cfg.Template.ThemesDir, cfg.Template.Theme)
 	themeHandler := tmpl.NewThemeHandler(themeManager)
@@ -174,7 +191,6 @@ func main() {
 	creatorHandler := creator.NewCreatorHandler(creatorService, contentService, markdownService, db, buildPublisher)
 
 	// Tenant / sub-site system
-	tenantService := tenant.NewService(db)
 	tenantHandler := tenant.NewHandler(tenantService, db, cfg.Template.ThemesDir, buildPublisher, featureGate, caddyManager)
 
 	// Setup Gin
