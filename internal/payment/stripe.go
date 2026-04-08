@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	stripe "github.com/stripe/stripe-go/v82"
+	"github.com/stripe/stripe-go/v82/checkout/session"
 	"github.com/stripe/stripe-go/v82/webhook"
 )
 
@@ -66,9 +67,12 @@ func (g *StripeGateway) CreateCheckoutSession(params *CheckoutParams) (*Checkout
 	// Add metadata
 	sessionParams.Metadata = meta
 
-	// Use a per-request client to avoid global key races.
-	client := stripe.NewClient(g.SecretKey)
-	sess, err := client.V1CheckoutSessions.New(sessionParams)
+	// Use an explicit client key to avoid relying on global stripe.Key state.
+	client := session.Client{
+		B:   stripe.GetBackend(stripe.APIBackend),
+		Key: g.SecretKey,
+	}
+	sess, err := client.New(sessionParams)
 	if err != nil {
 		return nil, fmt.Errorf("stripe: failed to create checkout session: %w", err)
 	}

@@ -42,14 +42,14 @@ func (Content) TableName() string { return "contents" }
 
 // ContentVersion stores a snapshot of content for versioning.
 type ContentVersion struct {
-	ID            uint64    `gorm:"primaryKey;autoIncrement"`
-	ContentID     uint64    `gorm:"index"`
-	EditorID      uint64    `gorm:"index"`
-	Version       uint      `gorm:"index"`
-	Title         string    `gorm:"type:varchar(512)"`
-	BlockFilePath string    `gorm:"type:varchar(512)"`
-	ContentHash   string    `gorm:"type:varchar(64)"`
-	ChangeNote    string    `gorm:"type:varchar(256)"`
+	ID            uint64 `gorm:"primaryKey;autoIncrement"`
+	ContentID     uint64 `gorm:"index"`
+	EditorID      uint64 `gorm:"index"`
+	Version       uint   `gorm:"index"`
+	Title         string `gorm:"type:varchar(512)"`
+	BlockFilePath string `gorm:"type:varchar(512)"`
+	ContentHash   string `gorm:"type:varchar(64)"`
+	ChangeNote    string `gorm:"type:varchar(256)"`
 	CreatedAt     time.Time
 }
 
@@ -173,6 +173,7 @@ func (s *MarkdownService) GetFilteredContent(ctx context.Context, contentID uint
 type MediaRecord struct {
 	ID          uint64    `gorm:"primaryKey;autoIncrement"`
 	UUID        string    `gorm:"type:varchar(36);uniqueIndex"`
+	TenantID    uint64    `gorm:"column:tenant_id"`
 	UploaderID  uint64    `gorm:"column:uploader_id"`
 	Filename    string    `gorm:"type:varchar(255)"`
 	StoragePath string    `gorm:"type:varchar(512)"`
@@ -205,7 +206,8 @@ func (s *MarkdownService) UploadImage(ctx context.Context, contentID uint64, fil
 		return "", fmt.Errorf("seek file: %w", err)
 	}
 
-	ext := filepath.Ext(header.Filename)
+	filename := normalizeUploadFilename(header.Filename, mimeType, time.Now())
+	ext := filepath.Ext(filename)
 	if ext == "" {
 		ext = mimeExtension(mimeType)
 	}
@@ -232,15 +234,24 @@ func (s *MarkdownService) UploadImage(ctx context.Context, contentID uint64, fil
 	// Build the public URL based on the UUID (not the storage path).
 	publicURL := fmt.Sprintf("/api/v1/media/%s/file", fileUUID)
 
-	// Get editor's user ID from the content record.
-	var uploaderID uint64
-	s.db.Table("contents").Where("id = ?", contentID).Pluck("author_id", &uploaderID)
+	// Get uploader + tenant from content record.
+	var contentMeta struct {
+		AuthorID uint64 `gorm:"column:author_id"`
+		TenantID uint64 `gorm:"column:tenant_id"`
+	}
+	if err := s.db.Table("contents").
+		Select("author_id, tenant_id").
+		Where("id = ?", contentID).
+		Scan(&contentMeta).Error; err != nil {
+		return "", fmt.Errorf("load content meta: %w", err)
+	}
 
 	// Create a media record so the image can be served via /api/v1/media/:id/file.
 	record := &MediaRecord{
 		UUID:        fileUUID,
-		UploaderID:  uploaderID,
-		Filename:    header.Filename,
+		TenantID:    contentMeta.TenantID,
+		UploaderID:  contentMeta.AuthorID,
+		Filename:    filename,
 		StoragePath: storagePath,
 		PublicURL:   &publicURL,
 		MimeType:    mimeType,
@@ -253,6 +264,23 @@ func (s *MarkdownService) UploadImage(ctx context.Context, contentID uint64, fil
 	}
 
 	return publicURL, nil
+}
+
+func normalizeUploadFilename(name, mimeType string, now time.Time) string {
+	base := strings.TrimSpace(filepath.Base(name))
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		return "image-" + now.Format("20060102-150405") + mimeExtension(mimeType)
+	}
+
+	lower := strings.ToLower(base)
+	if lower == "image.png" || lower == "image.jpg" || lower == "image.jpeg" || lower == "image.gif" || lower == "image.webp" || lower == "blob" {
+		ext := filepath.Ext(base)
+		if ext == "" {
+			ext = mimeExtension(mimeType)
+		}
+		return "image-" + now.Format("20060102-150405") + ext
+	}
+	return base
 }
 
 // mimeExtension returns a file extension for common image MIME types.

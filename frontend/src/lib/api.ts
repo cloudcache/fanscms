@@ -951,14 +951,22 @@ class ApiClient {
 
   // ─────────────────────────── Public: Creator Sub-site ───────────────────────────
 
-  async getPublicSite(slug: string) {
-    return this.request<ApiResponse<Record<string, unknown>>>(`/site/${slug}`);
+  async getPublicSite<T = Record<string, unknown>>(slug: string) {
+    return this.request<ApiResponse<T>>(`/site/${slug}`);
   }
 
   async getPublicSiteContents(slug: string, page = 1, perPage = 20, type?: string) {
     let url = `/site/${slug}/contents?page=${page}&per_page=${perPage}`;
     if (type) url += `&type=${type}`;
     return this.request<ApiResponse<Content[]>>(url);
+  }
+
+  async getPublicSiteContent(siteSlug: string, contentSlug: string) {
+    return this.request<ApiResponse<Content>>(`/site/${siteSlug}/contents/${contentSlug}`);
+  }
+
+  async getPublicSiteContentMarkdown(siteSlug: string, contentSlug: string) {
+    return this.request<ApiResponse<{ content: string }>>(`/site/${siteSlug}/contents/${contentSlug}/markdown`);
   }
 
   // ─────────────────────────── Creator: Site Management ───────────────────────────

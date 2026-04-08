@@ -35,8 +35,14 @@ func (s *Service) GetByCreatorID(ctx context.Context, creatorID uint64) (*Tenant
 // GetBySlug returns a tenant by its slug.
 func (s *Service) GetBySlug(ctx context.Context, slug string) (*Tenant, error) {
 	var t Tenant
-	err := s.db.WithContext(ctx).Where("slug = ?", slug).First(&t).Error
-	return &t, err
+	tx := s.db.WithContext(ctx).Where("slug = ?", slug).Limit(1).Find(&t)
+	if tx.Error != nil {
+		return nil, tx.Error
+	}
+	if tx.RowsAffected == 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return &t, nil
 }
 
 // GetByDomain returns a tenant by a custom domain.

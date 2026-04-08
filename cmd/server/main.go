@@ -191,7 +191,7 @@ func main() {
 	creatorHandler := creator.NewCreatorHandler(creatorService, contentService, markdownService, db, buildPublisher)
 
 	// Tenant / sub-site system
-	tenantHandler := tenant.NewHandler(tenantService, db, cfg.Template.ThemesDir, buildPublisher, featureGate, caddyManager)
+	tenantHandler := tenant.NewHandler(tenantService, db, cfg.Template.ThemesDir, markdownService, buildPublisher, featureGate, caddyManager)
 
 	// Setup Gin
 	if cfg.Server.Mode == "release" {

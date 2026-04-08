@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"cms/internal/block"
 	"cms/internal/build"
 	"cms/internal/caddy"
 	"cms/internal/plangate"
@@ -22,14 +23,23 @@ type Handler struct {
 	service        *Service
 	db             *gorm.DB
 	themesDir      string // base themes directory, e.g. "themes/"
+	markdownSvc    *block.MarkdownService
 	buildPublisher *build.BuildPublisher
 	gate           *plangate.Gate
 	caddy          *caddy.Manager
 }
 
 // NewHandler creates a new tenant handler.
-func NewHandler(service *Service, db *gorm.DB, themesDir string, buildPublisher *build.BuildPublisher, gate *plangate.Gate, caddyMgr *caddy.Manager) *Handler {
-	return &Handler{service: service, db: db, themesDir: themesDir, buildPublisher: buildPublisher, gate: gate, caddy: caddyMgr}
+func NewHandler(service *Service, db *gorm.DB, themesDir string, markdownSvc *block.MarkdownService, buildPublisher *build.BuildPublisher, gate *plangate.Gate, caddyMgr *caddy.Manager) *Handler {
+	return &Handler{
+		service:        service,
+		db:             db,
+		themesDir:      themesDir,
+		markdownSvc:    markdownSvc,
+		buildPublisher: buildPublisher,
+		gate:           gate,
+		caddy:          caddyMgr,
+	}
 }
 
 // gateError sends a 403 response with plan gate details.
@@ -89,6 +99,8 @@ func (h *Handler) RegisterRoutes(
 	// --- Public: Creator Sub-site ---
 	publicGroup.GET("/site/:slug", h.PublicGetSite)
 	publicGroup.GET("/site/:slug/contents", h.PublicListSiteContents)
+	publicGroup.GET("/site/:slug/contents/:content_slug", h.PublicGetSiteContent)
+	publicGroup.GET("/site/:slug/contents/:content_slug/markdown", h.PublicGetSiteContentMarkdown)
 
 	// --- Public: Theme Marketplace ---
 	publicGroup.GET("/themes/marketplace", h.ListMarketplaceThemes)
@@ -195,6 +207,12 @@ func (h *Handler) UpdateSite(c *gin.Context) {
 		response.InternalError(c, "更新站点信息失败")
 		return
 	}
+
+	// Site meta changes affect global templates; trigger a full tenant rebuild.
+	if h.buildPublisher != nil {
+		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "site_update", build.WithFullRebuild())
+	}
+
 	response.Success(c, updated)
 }
 
@@ -224,6 +242,12 @@ func (h *Handler) UpdateDesign(c *gin.Context) {
 		response.InternalError(c, "更新设计配置失败")
 		return
 	}
+
+	// Design changes (theme params/CSS) should be reflected on all pages.
+	if h.buildPublisher != nil {
+		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "design_update", build.WithFullRebuild())
+	}
+
 	response.Success(c, updated)
 }
 
@@ -245,6 +269,12 @@ func (h *Handler) UpdateNavigation(c *gin.Context) {
 		response.InternalError(c, "更新导航菜单失败")
 		return
 	}
+
+	// Navigation is rendered in shared header partials; rebuild all pages.
+	if h.buildPublisher != nil {
+		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "navigation_update", build.WithFullRebuild())
+	}
+
 	response.Success(c, updated)
 }
 
@@ -266,6 +296,12 @@ func (h *Handler) UpdateSEO(c *gin.Context) {
 		response.InternalError(c, "更新 SEO 配置失败")
 		return
 	}
+
+	// SEO fields are injected into page templates and metadata.
+	if h.buildPublisher != nil {
+		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "seo_update", build.WithFullRebuild())
+	}
+
 	response.Success(c, updated)
 }
 
@@ -843,6 +879,212 @@ func (h *Handler) PublicListSiteContents(c *gin.Context) {
 		PerPage: perPage,
 		Total:   total,
 	})
+}
+
+// PublicGetSiteContent returns a single published content under the given site slug.
+// GET /site/:slug/contents/:content_slug
+func (h *Handler) PublicGetSiteContent(c *gin.Context) {
+	t := h.resolveTenant(c)
+	if t == nil {
+		response.NotFound(c, "站点不存在")
+		return
+	}
+
+	// Block access if site is suspended or closed
+	if t.Status == "suspended" || t.Status == "closed" {
+		msg := "该站点已暂停服务"
+		if t.SuspendMessage != nil && *t.SuspendMessage != "" {
+			msg = *t.SuspendMessage
+		}
+		c.JSON(http.StatusForbidden, response.Response{
+			Code:    40301,
+			Message: msg,
+		})
+		return
+	}
+
+	contentSlug := c.Param("content_slug")
+	if contentSlug == "" {
+		response.BadRequest(c, "无效的文章 slug")
+		return
+	}
+
+	var row struct {
+		ID            uint64  `gorm:"column:id"`
+		UUID          string  `gorm:"column:uuid"`
+		Title         string  `gorm:"column:title"`
+		Slug          string  `gorm:"column:slug"`
+		Excerpt       *string `gorm:"column:excerpt"`
+		CoverImageURL *string `gorm:"column:cover_image_url"`
+		Type          string  `gorm:"column:type"`
+		Status        string  `gorm:"column:status"`
+		RenderMode    string  `gorm:"column:render_mode"`
+		Visibility    string  `gorm:"column:visibility"`
+		Language      string  `gorm:"column:language"`
+		PublishedAt   *string `gorm:"column:published_at"`
+		CreatedAt     string  `gorm:"column:created_at"`
+		UpdatedAt     string  `gorm:"column:updated_at"`
+		AuthorID      uint64  `gorm:"column:author_id"`
+		AuthorUUID    *string `gorm:"column:author_uuid"`
+		AuthorName    *string `gorm:"column:author_name"`
+		AuthorDisplay *string `gorm:"column:author_display"`
+		AuthorAvatar  *string `gorm:"column:author_avatar"`
+	}
+
+	err := h.db.Table("contents c").
+		Select(`
+			c.id, c.uuid, c.title, c.slug, c.excerpt, c.cover_image_url, c.type, c.status,
+			c.render_mode, c.visibility, c.language, c.published_at, c.created_at, c.updated_at, c.author_id,
+			u.uuid AS author_uuid, u.username AS author_name, u.display_name AS author_display, u.avatar_url AS author_avatar
+		`).
+		Joins("LEFT JOIN users u ON u.id = c.author_id").
+		Where("c.tenant_id = ? AND c.slug = ? AND c.status = 'published' AND c.deleted_at IS NULL", t.ID, contentSlug).
+		Limit(1).
+		Scan(&row).Error
+	if err != nil {
+		response.InternalError(c, "获取文章失败")
+		return
+	}
+	if row.ID == 0 {
+		response.NotFound(c, "文章不存在")
+		return
+	}
+
+	var tags []gin.H
+	h.db.Table("tags t").
+		Select("t.id, t.name, t.slug").
+		Joins("JOIN content_tags ct ON ct.tag_id = t.id").
+		Where("ct.content_id = ?", row.ID).
+		Order("t.name ASC").
+		Scan(&tags)
+
+	var likeCount, dislikeCount int64
+	h.db.Table("reactions").
+		Where("content_id = ? AND type = ?", row.ID, "like").
+		Count(&likeCount)
+	h.db.Table("reactions").
+		Where("content_id = ? AND type = ?", row.ID, "dislike").
+		Count(&dislikeCount)
+
+	var commentCount int64
+	h.db.Table("comments").
+		Where("content_id = ? AND status = 'approved' AND deleted_at IS NULL", row.ID).
+		Count(&commentCount)
+
+	var author gin.H
+	if row.AuthorUUID != nil {
+		author = gin.H{
+			"id":           *row.AuthorUUID,
+			"username":     valueOrEmpty(row.AuthorName),
+			"display_name": valueOrEmpty(row.AuthorDisplay),
+			"avatar_url":   valueOrEmpty(row.AuthorAvatar),
+		}
+	}
+
+	response.Success(c, gin.H{
+		"id":              row.UUID,
+		"title":           row.Title,
+		"slug":            row.Slug,
+		"excerpt":         row.Excerpt,
+		"cover_image_url": row.CoverImageURL,
+		"type":            row.Type,
+		"status":          row.Status,
+		"render_mode":     row.RenderMode,
+		"visibility":      row.Visibility,
+		"language":        row.Language,
+		"published_at":    row.PublishedAt,
+		"created_at":      row.CreatedAt,
+		"updated_at":      row.UpdatedAt,
+		"author":          author,
+		"tags":            tags,
+		"reaction_counts": gin.H{
+			"like":    likeCount,
+			"dislike": dislikeCount,
+		},
+		"comment_count": commentCount,
+	})
+}
+
+// PublicGetSiteContentMarkdown returns markdown for a published content under a site slug.
+// GET /site/:slug/contents/:content_slug/markdown
+func (h *Handler) PublicGetSiteContentMarkdown(c *gin.Context) {
+	t := h.resolveTenant(c)
+	if t == nil {
+		response.NotFound(c, "站点不存在")
+		return
+	}
+
+	// Block access if site is suspended or closed
+	if t.Status == "suspended" || t.Status == "closed" {
+		msg := "该站点已暂停服务"
+		if t.SuspendMessage != nil && *t.SuspendMessage != "" {
+			msg = *t.SuspendMessage
+		}
+		c.JSON(http.StatusForbidden, response.Response{
+			Code:    40301,
+			Message: msg,
+		})
+		return
+	}
+
+	contentSlug := c.Param("content_slug")
+	if contentSlug == "" {
+		response.BadRequest(c, "无效的文章 slug")
+		return
+	}
+	if h.markdownSvc == nil {
+		response.InternalError(c, "Markdown 服务未初始化")
+		return
+	}
+
+	var row struct {
+		ID uint64 `gorm:"column:id"`
+	}
+	err := h.db.Table("contents").
+		Select("id").
+		Where("tenant_id = ? AND slug = ? AND status = 'published' AND deleted_at IS NULL", t.ID, contentSlug).
+		Limit(1).
+		Scan(&row).Error
+	if err != nil {
+		response.InternalError(c, "获取文章失败")
+		return
+	}
+	if row.ID == 0 {
+		response.NotFound(c, "文章不存在")
+		return
+	}
+
+	userAccess := &block.UserAccessInfo{}
+	if _, ok := middleware.GetUserID(c); ok {
+		userAccess.IsLoggedIn = true
+		if v, exists := c.Get("has_recurring"); exists {
+			userAccess.HasRecurring, _ = v.(bool)
+		}
+		if v, exists := c.Get("has_one_time"); exists {
+			userAccess.HasOneTime, _ = v.(bool)
+		}
+		if v, exists := c.Get("subscription_tier"); exists {
+			userAccess.Tier, _ = v.(string)
+		}
+		if v, exists := c.Get("remaining_days"); exists {
+			userAccess.RemainingDays, _ = v.(int)
+		}
+	}
+
+	md, err := h.markdownSvc.GetFilteredContent(c.Request.Context(), row.ID, userAccess)
+	if err != nil {
+		response.InternalError(c, "获取正文失败")
+		return
+	}
+
+	response.Success(c, gin.H{"content": md})
+}
+
+func valueOrEmpty(v *string) string {
+	if v == nil {
+		return ""
+	}
+	return *v
 }
 
 // ─────────────────────────── Admin: Site Moderation & Control ───────────────────────────

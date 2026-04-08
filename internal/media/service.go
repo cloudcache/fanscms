@@ -2,6 +2,7 @@ package media
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -15,6 +16,7 @@ import (
 	"cms/pkg/storage"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 // allowedMIMETypes is the set of MIME types accepted for media upload,
@@ -81,7 +83,8 @@ func (s *MediaService) Upload(ctx context.Context, tenantID uint64, uploaderID u
 		return nil, fmt.Errorf("seek file: %w", err)
 	}
 
-	ext := filepath.Ext(header.Filename)
+	filename := normalizeUploadFilename(header.Filename, detectedMIME, time.Now())
+	ext := filepath.Ext(filename)
 	if ext == "" {
 		ext = extensionFromMIME(detectedMIME)
 	}
@@ -109,7 +112,7 @@ func (s *MediaService) Upload(ctx context.Context, tenantID uint64, uploaderID u
 		UUID:        fileUUID,
 		TenantID:    tenantID,
 		UploaderID:  uploaderID,
-		Filename:    header.Filename,
+		Filename:    filename,
 		StoragePath: storagePath,
 		PublicURL:   &publicURL,
 		MimeType:    detectedMIME,
@@ -181,6 +184,14 @@ func (s *MediaService) GetFileAccess(ctx context.Context, mediaUUID string, user
 	var err error
 	if tenantID > 0 && !middleware.HasMinRole(userRole, "admin") {
 		m, err = s.repo.FindByUUIDAndTenant(mediaUUID, tenantID)
+		if err != nil && errors.Is(err, gorm.ErrRecordNotFound) {
+			// Backward compatibility for legacy records created before tenant_id backfill.
+			legacy, legacyErr := s.repo.FindByUUID(mediaUUID)
+			if legacyErr == nil && legacy.TenantID == 0 {
+				m = legacy
+				err = nil
+			}
+		}
 	} else {
 		m, err = s.repo.FindByUUID(mediaUUID)
 	}
@@ -199,6 +210,23 @@ func (s *MediaService) GetFileAccess(ctx context.Context, mediaUUID string, user
 	}
 
 	return m.StoragePath, m.MimeType, nil
+}
+
+func normalizeUploadFilename(name, mimeType string, now time.Time) string {
+	base := strings.TrimSpace(filepath.Base(name))
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		return "upload-" + now.Format("20060102-150405") + extensionFromMIME(mimeType)
+	}
+
+	lower := strings.ToLower(base)
+	if lower == "image.png" || lower == "image.jpg" || lower == "image.jpeg" || lower == "image.gif" || lower == "image.webp" || lower == "blob" {
+		ext := filepath.Ext(base)
+		if ext == "" {
+			ext = extensionFromMIME(mimeType)
+		}
+		return "image-" + now.Format("20060102-150405") + ext
+	}
+	return base
 }
 
 // extensionFromMIME returns a file extension for common MIME types.

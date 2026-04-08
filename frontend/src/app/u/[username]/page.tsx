@@ -31,6 +31,12 @@ interface SiteInfo {
   accent_color?: string;
   language?: string;
   creator_id: number;
+  settings?: string;
+}
+
+interface NavigationItem {
+  label: string;
+  url: string;
 }
 
 export default function CreatorSitePage() {
@@ -188,6 +194,7 @@ export default function CreatorSitePage() {
   const siteName = site?.name || profile.display_name || profile.username;
   const siteTagline = site?.tagline || profile.bio || '';
   const accentColor = site?.accent_color || '#3b82f6';
+  const navigation = parseNavigation(site?.settings);
 
   return (
     <div className="min-h-screen bg-bg pt-14">
@@ -267,6 +274,20 @@ export default function CreatorSitePage() {
           </span>
         </div>
 
+        {navigation.length > 0 && (
+          <nav className="flex flex-wrap items-center gap-4 mb-8 pb-6 border-b border-border-light">
+            {navigation.map((item, idx) => (
+              <Link
+                key={`${item.url}-${idx}`}
+                href={item.url}
+                className="text-sm text-primary hover:underline"
+              >
+                {item.label}
+              </Link>
+            ))}
+          </nav>
+        )}
+
         {/* Content list */}
         {contents.length === 0 ? (
           <div className="py-16 text-center">
@@ -297,4 +318,15 @@ export default function CreatorSitePage() {
       </div>
     </div>
   );
+}
+
+function parseNavigation(settings?: string): NavigationItem[] {
+  if (!settings) return [];
+  try {
+    const parsed = JSON.parse(settings) as { navigation?: NavigationItem[] };
+    if (!Array.isArray(parsed.navigation)) return [];
+    return parsed.navigation.filter((i) => i && i.label && i.url);
+  } catch {
+    return [];
+  }
 }
