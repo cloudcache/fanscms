@@ -1,47 +1,44 @@
-# /Users/admin/Development/HAICER/fanscms/Dockerfile
-
 # Stage 1: Build
-FROM golang:1.26.2-alpine AS builder
+FROM golang:1.26.2 AS builder
 
 WORKDIR /app
 
-# 安装构建依赖
-RUN apk add --no-cache git gcc musl-dev
-
-# 缓存依赖
+# 复制依赖定义
 COPY go.mod go.sum ./
 RUN go mod download
 
 # 复制源码
 COPY . .
 
-# 编译两个核心入口 (API Server 和 Build Worker)
-RUN go build -ldflags="-s -w" -o cms-server ./cmd/server/main.go
-RUN go build -ldflags="-s -w" -o cms-builder ./cmd/builder/main.go
+# 构建两个核心组件
+RUN CGO_ENABLED=0 GOOS=linux go build -o cms-server ./cmd/server
+RUN CGO_ENABLED=0 GOOS=linux go build -o cms-builder ./cmd/builder
 
-# Stage 2: Runtime
-FROM alpine:latest
-
-# 安装基础运行时包
-RUN apk add --no-cache ca-certificates tzdata bash mysql-client
+# Stage 2: Runner
+FROM debian:trixie-slim
 
 WORKDIR /app
 
-# 复制产物
-COPY --from=builder /app/cms-server /app/
-COPY --from=builder /app/cms-builder /app/
-COPY --from=builder /app/migrations /app/migrations/
-COPY --from=builder /app/themes /app/themes/
-COPY --from=builder /app/config/config.example.yaml /app/config/config.yaml
+# 安装 Debian 13 下的运行时工具 (MariaDB Client)
+RUN apt-get update && apt-get install -y \
+    ca-certificates \
+    default-mysql-client \
+    && rm -rf /var/lib/apt/lists/*
 
-# 复制启动脚本
-COPY scripts/docker-entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
+# 复制构建产物
+COPY --from=builder /app/cms-server .
+COPY --from=builder /app/cms-builder .
 
-# 默认环境变量
-ENV CMS_CONFIG=/app/config/config.yaml
-ENV TZ=Asia/Shanghai
+# 复制基础资源
+COPY --from=builder /app/migrations ./migrations
+COPY --from=builder /app/scripts/docker-entrypoint.sh /usr/local/bin/
+
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+
+# 默认数据卷映射
+VOLUME ["/app/storage", "/app/content-files", "/app/themes"]
 
 EXPOSE 8080
 
-ENTRYPOINT ["entrypoint.sh"]
+ENTRYPOINT ["docker-entrypoint.sh"]
+CMD ["server"]

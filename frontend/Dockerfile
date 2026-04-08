@@ -1,18 +1,15 @@
-# /Users/admin/Development/HAICER/fanscms/frontend/Dockerfile
-
 # Stage 1: Build
-FROM node:22-alpine AS builder
+FROM node:22 AS builder
+
 WORKDIR /app
 
-# 安装 pnpm
-ENV PNPM_HOME="/pnpm"
-ENV PATH="$PNPM_HOME:$PATH"
+# 安装 pnpm (Debian 环境)
 RUN corepack enable && corepack prepare pnpm@latest --activate
 
-# 安装依赖
-COPY package*.json ./
-# 如果存在 lock 文件则复制，没有则基于 package.json 生成
-COPY pnpm-lock.yaml* ./
+# 复制依赖定义
+COPY package.json pnpm-lock.yaml* ./
+
+# 尝试冻结安装，失败则普通安装
 RUN pnpm install --frozen-lockfile || pnpm install
 
 # 复制源码并构建
@@ -20,16 +17,19 @@ COPY . .
 RUN pnpm run build
 
 # Stage 2: Runner
-FROM node:22-alpine AS runner
+FROM node:22-slim AS runner
+
 WORKDIR /app
 
 ENV NODE_ENV=production
 
 # 复制构建产物 (Next.js standalone 模式)
-# 注意：需要在 next.config.js 中配置 output: 'standalone'
 COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
 
 EXPOSE 3000
+
+ENV PORT=3000
+ENV HOSTNAME="0.0.0.0"
 
 CMD ["node", "server.js"]
