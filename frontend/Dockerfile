@@ -27,7 +27,6 @@ ENV NODE_ENV=production
 
 # 复制构建产物 (Next.js standalone 模式)
 # 注意：需要在 next.config.js 中配置 output: 'standalone'
-COPY --from=builder /app/public ./public
 COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
 
