@@ -5,6 +5,7 @@ import (
 	"cms/pkg/gitrepo"
 	"cms/pkg/mq"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	gittransport "github.com/go-git/go-git/v5/plumbing/transport"
 	"gorm.io/gorm"
 )
 
@@ -77,26 +79,11 @@ func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 	}
 	addLog("tenant config loaded: slug=%s theme=%s per_page=%d", tenantCfg.Slug, tenantCfg.ThemeName, tenantCfg.PerPage)
 
-	// Get git provider
-	gitCfg := gitrepo.TenantConfig{
-		ID:             msg.TenantID,
-		GitSyncEnabled: msg.GitMode == "remote",
-		GitRepoURL:     msg.GitRepoURL,
-		GitBranch:      msg.GitBranch,
-	}
-	provider, err := gitrepo.NewProvider(gitCfg, e.repoBasePath)
+	workDir, cleanup, err := e.prepareWorkDir(msg, addLog)
 	if err != nil {
-		return e.fail(msg, start, fmt.Errorf("初始化 git provider 失败: %w", err), buildLogs)
-	}
-	addLog("git provider ready: mode=%s", msg.GitMode)
-
-	// Checkout to work directory
-	workDir, cleanup, err := provider.Checkout(msg.CommitHash)
-	if err != nil {
-		return e.fail(msg, start, fmt.Errorf("git checkout 失败: %w", err), buildLogs)
+		return e.fail(msg, start, err, buildLogs)
 	}
 	defer cleanup()
-	addLog("checkout finished: workdir=%s", workDir)
 
 	// Build SSG with timeout and panic recovery
 	buildCtx, buildCancel := context.WithTimeout(ctx, e.buildTimeout)
@@ -195,6 +182,56 @@ func (e *Executor) runBuild(ctx context.Context, workDir string, msg mq.BuildMes
 	case r := <-ch:
 		return r.result, r.err
 	}
+}
+
+func (e *Executor) prepareWorkDir(msg mq.BuildMessage, addLog func(format string, args ...interface{})) (string, func(), error) {
+	gitCfg := gitrepo.TenantConfig{
+		ID:             msg.TenantID,
+		GitSyncEnabled: msg.GitMode == "remote",
+		GitRepoURL:     msg.GitRepoURL,
+		GitBranch:      msg.GitBranch,
+	}
+	provider, err := gitrepo.NewProvider(gitCfg, e.repoBasePath)
+	if err != nil {
+		return "", nil, fmt.Errorf("初始化 git provider 失败: %w", err)
+	}
+	addLog("git provider ready: mode=%s", msg.GitMode)
+
+	workDir, cleanup, err := provider.Checkout(msg.CommitHash)
+	if err == nil {
+		addLog("checkout finished: workdir=%s", workDir)
+		return workDir, cleanup, nil
+	}
+
+	if shouldBypassCheckout(msg, err) {
+		addLog("git checkout skipped: local repo is empty and no commit specified")
+		workDir, cleanup, tmpErr := newEphemeralWorkDir(msg.TenantID)
+		if tmpErr != nil {
+			return "", nil, fmt.Errorf("创建临时构建目录失败: %w", tmpErr)
+		}
+		addLog("temporary workdir created: workdir=%s", workDir)
+		return workDir, cleanup, nil
+	}
+
+	return "", nil, fmt.Errorf("git checkout 失败: %w", err)
+}
+
+func shouldBypassCheckout(msg mq.BuildMessage, checkoutErr error) bool {
+	if msg.GitMode != "local" {
+		return false
+	}
+	if strings.TrimSpace(msg.CommitHash) != "" {
+		return false
+	}
+	return errors.Is(checkoutErr, gittransport.ErrEmptyRemoteRepository)
+}
+
+func newEphemeralWorkDir(tenantID uint64) (string, func(), error) {
+	tmpDir, err := os.MkdirTemp("", fmt.Sprintf("build-tenant-%d-nogit-*", tenantID))
+	if err != nil {
+		return "", nil, err
+	}
+	return tmpDir, func() { os.RemoveAll(tmpDir) }, nil
 }
 
 func (e *Executor) atomicSwap(slug string, workDir string) error {
