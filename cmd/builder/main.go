@@ -69,6 +69,7 @@ func main() {
 		DB:           db,
 		RepoBasePath: cfg.Git.RepoBasePath,
 		OutputBase:   cfg.Build.OutputPath,
+		ContentBase:  cfg.Build.ContentPath,
 		ThemesDir:    cfg.Template.ThemesDir,
 		BuildTimeout: cfg.Build.Timeout,
 		WorkerID:     workerID,

@@ -105,6 +105,7 @@ type PageContext struct {
 type ListContext struct {
 	Site      *SiteContext
 	Title     string
+	Excerpt   string
 	Pages     []PageSummary
 	Paginator Paginator
 	Term      string // for taxonomy: the category/tag name

@@ -32,6 +32,7 @@ type GitConfig struct {
 
 type BuildConfig struct {
 	OutputPath  string        `yaml:"output_path"`
+	ContentPath string        `yaml:"content_path"`
 	TmpPath     string        `yaml:"tmp_path"`
 	WorkerCount int           `yaml:"worker_count"`
 	Timeout     time.Duration `yaml:"timeout"`
@@ -63,6 +64,9 @@ func setBuilderDefaults(cfg *BuilderConfig) {
 	}
 	if cfg.Build.OutputPath == "" {
 		cfg.Build.OutputPath = "./public"
+	}
+	if cfg.Build.ContentPath == "" {
+		cfg.Build.ContentPath = "./content-files"
 	}
 	if cfg.Build.TmpPath == "" {
 		cfg.Build.TmpPath = "./tmp"

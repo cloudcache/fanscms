@@ -13,9 +13,11 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"cms/internal/template"
 
@@ -309,10 +311,17 @@ func (b *SSGBuilder) initEngine() (template.Engine, error) {
 		"upper":     strings.ToUpper,
 		"lower":     strings.ToLower,
 		"trim":      strings.TrimSpace,
+		"split":     strings.Split,
 		"contains":  strings.Contains,
 		"hasPrefix": strings.HasPrefix,
 		"hasSuffix": strings.HasSuffix,
 		"replace":   strings.ReplaceAll,
+		"default":   defaultValue,
+		"delimit":   delimitValues,
+		"slice":     func(items ...interface{}) []interface{} { return items },
+		"first":     firstValues,
+		"last":      lastValues,
+		"urlize":    urlize,
 		"add":       func(a, b int) int { return a + b },
 		"sub":       func(a, b int) int { return a - b },
 		"seq": func(start, end int) []int {
@@ -401,6 +410,110 @@ func (e *goEngine) RenderString(tmplStr string, ctx interface{}) (string, error)
 		return "", err
 	}
 	return buf.String(), nil
+}
+
+func defaultValue(def interface{}, val interface{}) interface{} {
+	if isEmptyTemplateValue(val) {
+		return def
+	}
+	return val
+}
+
+func delimitValues(val interface{}, sep string) string {
+	rv := reflect.ValueOf(val)
+	if !rv.IsValid() {
+		return ""
+	}
+	kind := rv.Kind()
+	if kind != reflect.Slice && kind != reflect.Array {
+		return fmt.Sprint(val)
+	}
+	out := make([]string, 0, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		out = append(out, fmt.Sprint(rv.Index(i).Interface()))
+	}
+	return strings.Join(out, sep)
+}
+
+func firstValues(n int, val interface{}) interface{} {
+	rv := reflect.ValueOf(val)
+	if !rv.IsValid() {
+		return val
+	}
+	kind := rv.Kind()
+	if kind != reflect.Slice && kind != reflect.Array {
+		return val
+	}
+	if n <= 0 {
+		return []interface{}{}
+	}
+	if n > rv.Len() {
+		n = rv.Len()
+	}
+	return rv.Slice(0, n).Interface()
+}
+
+func lastValues(n int, val interface{}) interface{} {
+	rv := reflect.ValueOf(val)
+	if !rv.IsValid() {
+		return val
+	}
+	kind := rv.Kind()
+	if kind != reflect.Slice && kind != reflect.Array {
+		return val
+	}
+	if n <= 0 {
+		return []interface{}{}
+	}
+	if n > rv.Len() {
+		n = rv.Len()
+	}
+	return rv.Slice(rv.Len()-n, rv.Len()).Interface()
+}
+
+func isEmptyTemplateValue(v interface{}) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Bool:
+		return !rv.Bool()
+	case reflect.String, reflect.Array, reflect.Slice, reflect.Map:
+		return rv.Len() == 0
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return rv.Int() == 0
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return rv.Uint() == 0
+	case reflect.Float32, reflect.Float64:
+		return rv.Float() == 0
+	case reflect.Interface, reflect.Pointer:
+		return rv.IsNil()
+	}
+	return false
+}
+
+func urlize(s string) string {
+	s = strings.TrimSpace(strings.ToLower(s))
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	prevDash := false
+	for _, r := range s {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			b.WriteRune(r)
+			prevDash = false
+		default:
+			if !prevDash {
+				b.WriteRune('-')
+				prevDash = true
+			}
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	return out
 }
 
 // ---------------------------------------------------------------------------
@@ -586,10 +699,16 @@ func (b *SSGBuilder) queryContents(where string, args []interface{}) ([]ContentR
 	}
 
 	query := `
-		SELECT c.id, c.title, c.slug, c.type, c.excerpt, c.cover_image,
+		SELECT c.id, c.title, c.slug, c.type, c.excerpt,
+		       c.cover_image_url AS cover_image,
 		       c.author_id, u.display_name AS author_name, u.avatar_url,
-		       c.status, c.visibility, c.required_tier, c.language,
-		       c.version, c.published_at, c.updated_at, c.block_file_path
+		       c.status, c.visibility,
+		       COALESCE(
+		         NULLIF(JSON_UNQUOTE(JSON_EXTRACT(c.access_policy, '$.required_tier')), 'null'),
+		         NULLIF(JSON_UNQUOTE(JSON_EXTRACT(c.pricing_rule, '$.required_tier')), 'null'),
+		         ''
+		       ) AS required_tier,
+		       c.language, c.version, c.published_at, c.updated_at, c.block_file_path
 		FROM contents c
 		LEFT JOIN users u ON u.id = c.author_id
 		WHERE ` + where + `
@@ -778,12 +897,13 @@ func (b *SSGBuilder) buildListPages(site *template.SiteContext, contents []Conte
 
 		paginator := b.buildPaginator(page, totalPages, "")
 
-		ctx := &template.ListContext{
-			Site:      site,
-			Title:     site.Title,
-			Pages:     summaries[start:end],
-			Paginator: paginator,
-		}
+			ctx := &template.ListContext{
+				Site:      site,
+				Title:     site.Title,
+				Excerpt:   site.Description,
+				Pages:     summaries[start:end],
+				Paginator: paginator,
+			}
 
 		out, err := b.engine.Render("_default/list.html", ctx)
 		if err != nil {
@@ -833,14 +953,15 @@ func (b *SSGBuilder) buildTaxonomyPages(site *template.SiteContext, contents []C
 				end = len(summaries)
 			}
 
-			ctx := &template.ListContext{
-				Site:      site,
-				Title:     meta.Name,
-				Pages:     summaries[start:end],
-				Paginator: b.buildPaginator(page, totalPages, "category/"+slug),
-				Term:      meta.Name,
-				Taxonomy:  "category",
-			}
+				ctx := &template.ListContext{
+					Site:      site,
+					Title:     meta.Name,
+					Excerpt:   site.Description,
+					Pages:     summaries[start:end],
+					Paginator: b.buildPaginator(page, totalPages, "category/"+slug),
+					Term:      meta.Name,
+					Taxonomy:  "category",
+				}
 
 			layoutName := "taxonomy/category.html"
 			if !b.engine.HasTemplate(layoutName) {
@@ -889,14 +1010,15 @@ func (b *SSGBuilder) buildTaxonomyPages(site *template.SiteContext, contents []C
 				end = len(summaries)
 			}
 
-			ctx := &template.ListContext{
-				Site:      site,
-				Title:     meta.Name,
-				Pages:     summaries[start:end],
-				Paginator: b.buildPaginator(page, totalPages, "tag/"+slug),
-				Term:      meta.Name,
-				Taxonomy:  "tag",
-			}
+				ctx := &template.ListContext{
+					Site:      site,
+					Title:     meta.Name,
+					Excerpt:   site.Description,
+					Pages:     summaries[start:end],
+					Paginator: b.buildPaginator(page, totalPages, "tag/"+slug),
+					Term:      meta.Name,
+					Taxonomy:  "tag",
+				}
 
 			layoutName := "taxonomy/tag.html"
 			if !b.engine.HasTemplate(layoutName) {
@@ -1144,18 +1266,34 @@ func (b *SSGBuilder) readContentFile(c ContentRecord) (string, error) {
 		return "", fmt.Errorf("no block_file_path for content %d", c.ID)
 	}
 
-	var filePath string
+	candidates := make([]string, 0, 4)
 	if filepath.IsAbs(c.BlockFilePath) {
-		filePath = c.BlockFilePath
+		candidates = append(candidates, c.BlockFilePath)
 	} else {
-		filePath = filepath.Join(b.contentDir, c.BlockFilePath)
+		if strings.TrimSpace(b.contentDir) != "" {
+			candidates = append(candidates, filepath.Join(b.contentDir, c.BlockFilePath))
+		}
+		if envContentDir := strings.TrimSpace(os.Getenv("CMS_CONTENT_DIR")); envContentDir != "" {
+			candidates = append(candidates, filepath.Join(envContentDir, c.BlockFilePath))
+		}
+		candidates = append(candidates,
+			filepath.Join("./content-files", c.BlockFilePath),
+			filepath.Join("/app/content-files", c.BlockFilePath),
+		)
 	}
 
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		return "", err
+	var lastErr error
+	for _, p := range candidates {
+		data, err := os.ReadFile(p)
+		if err == nil {
+			return string(data), nil
+		}
+		lastErr = err
 	}
-	return string(data), nil
+	if lastErr == nil {
+		lastErr = os.ErrNotExist
+	}
+	return "", fmt.Errorf("%w (tried: %s)", lastErr, strings.Join(candidates, ", "))
 }
 
 func (b *SSGBuilder) toPageSummaries(contents []ContentRecord) []template.PageSummary {

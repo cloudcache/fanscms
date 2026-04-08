@@ -22,6 +22,7 @@ type Executor struct {
 	db           *gorm.DB
 	repoBasePath string
 	outputBase   string
+	contentBase  string
 	themesDir    string
 	buildTimeout time.Duration
 	workerID     string
@@ -33,6 +34,7 @@ type ExecutorConfig struct {
 	DB           *gorm.DB
 	RepoBasePath string
 	OutputBase   string
+	ContentBase  string
 	ThemesDir    string
 	BuildTimeout time.Duration
 	WorkerID     string
@@ -40,10 +42,16 @@ type ExecutorConfig struct {
 
 // NewExecutor creates a new Executor.
 func NewExecutor(cfg ExecutorConfig) *Executor {
+	contentBase := cfg.ContentBase
+	if strings.TrimSpace(contentBase) == "" {
+		contentBase = "./content-files"
+	}
+
 	return &Executor{
 		db:           cfg.DB,
 		repoBasePath: cfg.RepoBasePath,
 		outputBase:   cfg.OutputBase,
+		contentBase:  contentBase,
 		themesDir:    cfg.ThemesDir,
 		buildTimeout: cfg.BuildTimeout,
 		workerID:     cfg.WorkerID,
@@ -78,6 +86,7 @@ func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 		return e.fail(msg, start, fmt.Errorf("加载租户配置失败: %w", err), buildLogs)
 	}
 	addLog("tenant config loaded: slug=%s theme=%s per_page=%d", tenantCfg.Slug, tenantCfg.ThemeName, tenantCfg.PerPage)
+	addLog("build paths: output_base=%s content_base=%s", e.outputBase, e.contentBase)
 
 	workDir, cleanup, err := e.prepareWorkDir(msg, addLog)
 	if err != nil {
@@ -153,14 +162,18 @@ func (e *Executor) runBuild(ctx context.Context, workDir string, msg mq.BuildMes
 			templatesDir = e.themesDir
 		}
 
-		outputDir := filepath.Join(workDir, "_output")
-		os.MkdirAll(outputDir, 0o755)
+			outputDir := filepath.Join(workDir, "_output")
+			if err := os.MkdirAll(outputDir, 0o755); err != nil {
+				ch <- buildOut{nil, fmt.Errorf("create output dir: %w", err)}
+				return
+			}
 
 		ssgCfg := &render.SSGConfig{
 			ThemesDir:   templatesDir,
 			ActiveTheme: tenantCfg.ThemeName,
 			OutputDir:   outputDir,
 			BaseURL:     tenantCfg.BaseURL,
+			ContentDir:  e.contentBase,
 			PerPage:     tenantCfg.PerPage,
 			TenantID:    msg.TenantID,
 			TenantSlug:  tenantCfg.Slug,
@@ -239,12 +252,19 @@ func (e *Executor) atomicSwap(slug string, workDir string) error {
 	stagingDir := liveDir + ".staging"
 	oldDir := liveDir + ".old"
 
+	if err := os.MkdirAll(e.outputBase, 0o755); err != nil {
+		return fmt.Errorf("mkdir output base: %w", err)
+	}
+
 	// Clean up any leftover staging/old dirs
 	os.RemoveAll(stagingDir)
 	os.RemoveAll(oldDir)
 
 	// Move build output to staging
 	buildOutput := filepath.Join(workDir, "_output")
+	if _, err := os.Stat(buildOutput); err != nil {
+		return fmt.Errorf("build output not found: %w", err)
+	}
 	if err := os.Rename(buildOutput, stagingDir); err != nil {
 		return fmt.Errorf("move to staging: %w", err)
 	}

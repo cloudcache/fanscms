@@ -60,13 +60,16 @@ interface TenantOption {
 function formatDate(dateStr?: string | null) {
   if (!dateStr) return '-';
   const d = new Date(dateStr);
-  return d.toLocaleDateString('zh-CN', {
+  if (Number.isNaN(d.getTime())) return dateStr;
+  return d.toLocaleString('zh-CN', {
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
+    hour12: false,
+    timeZone: 'UTC',
   });
 }
 
@@ -361,6 +364,7 @@ export default function BuildPage() {
 
       const items = (res.data || []).map(mapJob);
       setBuilds(items);
+      setExpandedId(items.length > 0 ? items[0].id : null);
       setTotal(res.meta?.total ?? items.length);
 
       const latest = items[0];
@@ -627,7 +631,7 @@ export default function BuildPage() {
                 <th className="text-left px-3 py-3 font-medium text-text-secondary">页面数</th>
                 <th className="text-left px-3 py-3 font-medium text-text-secondary">耗时</th>
                 <th className="text-left px-3 py-3 font-medium text-text-secondary">状态</th>
-                <th className="text-left px-3 py-3 font-medium text-text-secondary">时间</th>
+                <th className="text-left px-3 py-3 font-medium text-text-secondary">时间 (UTC)</th>
                 <th className="w-10" />
               </tr>
             </thead>
