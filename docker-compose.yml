@@ -105,6 +105,16 @@ services:
       - caddy_data:/data
       - caddy_config:/config
 
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: cms-tunnel
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN=${TUNNEL_TOKEN}
+    depends_on:
+      - gateway
+
 volumes:
   mysql_data:
   redis_data:
