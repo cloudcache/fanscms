@@ -1,27 +1,19 @@
 # Production Caddyfile for FansCMS
 {
-    # 允许 CMS 后端通过 Admin API 动态加载配置
     admin 0.0.0.0:2019
 }
 
-# 监听 80 端口（Tunnel 进来的流量）
 :80 {
-    # 路径转发规则：
-    # 后端接口
+    # 所有的后端接口请求（前端应调用 /api/v1/...）
     handle /api/* {
         reverse_proxy server:8080
     }
-    
-    # 后端管理界面 (如果也是 8080 端口的话)
-    handle /admin/* {
-        reverse_proxy server:8080
-    }
 
-    # 其他所有流量转发给 Next.js 前端
+    # 所有的网页（包括门户首页和 /admin 管理后台界面）全部交给前端容器处理
     handle {
         reverse_proxy frontend:3000
     }
     
-    # 开启压缩
     encode zstd gzip
 }
+
