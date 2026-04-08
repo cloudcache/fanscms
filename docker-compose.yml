@@ -1,39 +1,113 @@
 version: "3.8"
 
 services:
-  mysql:
-    image: mysql:8.0
-    ports:
-      - "3306:3306"
+  db:
+    image: mysql:8.4
+    container_name: cms-db
+    restart: unless-stopped
     environment:
       MYSQL_DATABASE: cms
       MYSQL_USER: cms
-      MYSQL_PASSWORD: cms_password
-      MYSQL_ROOT_PASSWORD: root
+      MYSQL_PASSWORD: ${DB_PASS:-cms_password}
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-root_password}
     volumes:
       - mysql_data:/var/lib/mysql
     healthcheck:
-      test: mysqladmin ping -h localhost -u root -proot
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p$$MYSQL_ROOT_PASSWORD"]
       interval: 10s
       timeout: 5s
       retries: 5
 
+  redis:
+    image: redis:8.6-alpine
+    container_name: cms-cache
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+
   rabbitmq:
-    image: rabbitmq:3-management
-    ports:
-      - "5672:5672"
-      - "15672:15672"
+    image: rabbitmq:4.0-management-alpine
+    container_name: cms-mq
+    restart: unless-stopped
     environment:
       RABBITMQ_DEFAULT_USER: cms
-      RABBITMQ_DEFAULT_PASS: cms_password
+      RABBITMQ_DEFAULT_PASS: ${MQ_PASS:-cms_password}
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
-    healthcheck:
-      test: rabbitmq-diagnostics -q ping
-      interval: 10s
-      timeout: 5s
-      retries: 5
+
+  server:
+    build: 
+      context: .
+      dockerfile: Dockerfile
+    container_name: cms-server
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_started
+    environment:
+      - DB_HOST=db
+      - DB_USER=cms
+      - DB_PASS=${DB_PASS:-cms_password}
+      - DB_NAME=cms
+      - REDIS_ADDR=redis:6379
+      - RABBITMQ_URL=amqp://cms:${MQ_PASS:-cms_password}@rabbitmq:5672/
+    volumes:
+      - ./storage:/app/storage
+      - ./content-files:/app/content-files
+      - ./themes:/app/themes
+    ports:
+      - "8080:8080"
+
+  builder:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cms-worker
+    command: ["builder"]
+    restart: unless-stopped
+    depends_on:
+      - server
+    environment:
+      - DB_HOST=db
+      - DB_USER=cms
+      - DB_PASS=${DB_PASS:-cms_password}
+      - DB_NAME=cms
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: cms-frontend
+    restart: unless-stopped
+    environment:
+      - NEXT_PUBLIC_API_URL=http://server:8080/api/v1
+    ports:
+      - "3000:3000"
+
+  gateway:
+    image: caddy:latest
+    container_name: cms-proxy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "2019:2019"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile
+      - caddy_data:/data
+      - caddy_config:/config
 
 volumes:
   mysql_data:
+  redis_data:
   rabbitmq_data:
+  caddy_data:
+  caddy_config:

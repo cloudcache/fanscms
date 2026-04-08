@@ -31,6 +31,7 @@ const nextConfig: NextConfig = {
   },
   // Reduce source map memory in production
   productionBrowserSourceMaps: false,
+  output: 'standalone',
 };
 
 export default nextConfig;
