@@ -1,25 +1,27 @@
-# Development Caddyfile
-# In production, the CMS manages Caddy via its admin API (/load endpoint).
-# This file is provided for local development convenience only.
-#
-# Usage:
-#   caddy run --config Caddyfile
-#
-# NOTE: The CMS server must be running on :8080 (backend) and :3000 (frontend).
-
+# Production Caddyfile for FansCMS
 {
-	# Enable the admin API so the CMS can manage routes dynamically.
-	admin localhost:2019
+    # 允许 CMS 后端通过 Admin API 动态加载配置
+    admin 0.0.0.0:2019
 }
 
-localhost {
-	# API requests -> Go backend
-	handle /api/* {
-		reverse_proxy localhost:8080
-	}
+# 监听 80 端口（Tunnel 进来的流量）
+:80 {
+    # 路径转发规则：
+    # 后端接口
+    handle /api/* {
+        reverse_proxy server:8080
+    }
+    
+    # 后端管理界面 (如果也是 8080 端口的话)
+    handle /admin/* {
+        reverse_proxy server:8080
+    }
 
-	# Everything else -> Next.js frontend
-	handle {
-		reverse_proxy localhost:3000
-	}
+    # 其他所有流量转发给 Next.js 前端
+    handle {
+        reverse_proxy frontend:3000
+    }
+    
+    # 开启压缩
+    encode zstd gzip
 }
