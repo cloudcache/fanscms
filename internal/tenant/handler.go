@@ -75,15 +75,15 @@ func (h *Handler) RegisterRoutes(
 	// --- Creator: Site Management ---
 	creatorGroup.GET("/site", h.GetSite)
 	creatorGroup.PUT("/site", h.UpdateSite)
-	creatorGroup.PUT("/site/design", h.UpdateDesign)
+	creatorGroup.PUT("/site/design", h.RequireCapability("action.design.update"), h.UpdateDesign)
 	creatorGroup.PUT("/site/navigation", h.UpdateNavigation)
 	creatorGroup.PUT("/site/seo", h.UpdateSEO)
 
 	// --- Creator: Domain Management ---
 	creatorGroup.GET("/domains", h.ListDomains)
-	creatorGroup.POST("/domains", h.AddDomain)
-	creatorGroup.DELETE("/domains/:id", h.DeleteDomain)
-	creatorGroup.POST("/domains/:id/verify", h.VerifyDomain)
+	creatorGroup.POST("/domains", h.RequireCapability("action.domain.create"), h.AddDomain)
+	creatorGroup.DELETE("/domains/:id", h.RequireCapability("action.domain.delete"), h.DeleteDomain)
+	creatorGroup.POST("/domains/:id/verify", h.RequireCapability("action.domain.verify"), h.VerifyDomain)
 
 	// --- Creator: Theme Management ---
 	creatorGroup.GET("/themes/installed", h.ListInstalledThemes)
@@ -92,9 +92,9 @@ func (h *Handler) RegisterRoutes(
 	creatorGroup.PUT("/themes/activate", h.ActivateTheme)
 
 	// --- Creator: Template Editing ---
-	creatorGroup.GET("/template-tree", h.ListTemplateFiles)
-	creatorGroup.GET("/templates/*path", h.ReadCreatorTemplate)
-	creatorGroup.PUT("/templates/*path", h.WriteCreatorTemplate)
+	creatorGroup.GET("/template-tree", h.RequireCapability("action.template.read"), h.ListTemplateFiles)
+	creatorGroup.GET("/templates/*path", h.RequireCapability("action.template.read"), h.ReadCreatorTemplate)
+	creatorGroup.PUT("/templates/*path", h.RequireCapability("action.template.write"), h.WriteCreatorTemplate)
 
 	// --- Public: Creator Sub-site ---
 	publicGroup.GET("/site/:slug", h.PublicGetSite)
@@ -147,7 +147,7 @@ func (h *Handler) RegisterRoutes(
 
 	// --- Creator: Payment Gateway Settings ---
 	creatorGroup.GET("/payment-settings", h.CreatorGetPaymentSettings)
-	creatorGroup.PUT("/payment-settings", h.CreatorUpdatePaymentSettings)
+	creatorGroup.PUT("/payment-settings", h.RequireCapability("action.payment.custom_config"), h.CreatorUpdatePaymentSettings)
 
 	// --- Public: Creator Plans & Visitor Plans ---
 	publicGroup.GET("/creator-plans", h.PublicListCreatorPlans)
@@ -158,6 +158,12 @@ func (h *Handler) RegisterRoutes(
 
 // getTenant resolves the current creator's tenant from JWT userID.
 func (h *Handler) getTenant(c *gin.Context) (*Tenant, bool) {
+	if val, exists := c.Get("tenant_obj"); exists {
+		if t, ok := val.(*Tenant); ok && t != nil {
+			return t, true
+		}
+	}
+
 	userID, ok := middleware.GetUserID(c)
 	if !ok {
 		response.Unauthorized(c, "未认证")
@@ -173,6 +179,7 @@ func (h *Handler) getTenant(c *gin.Context) (*Tenant, bool) {
 		response.InternalError(c, "获取站点信息失败")
 		return nil, false
 	}
+	c.Set("tenant_obj", tenant)
 	return tenant, true
 }
 
@@ -447,6 +454,18 @@ func (h *Handler) InstallTheme(c *gin.Context) {
 	if err != nil {
 		response.BadRequest(c, "无效的主题 ID")
 		return
+	}
+
+	// Only paid/freemium themes require paid_themes capability.
+	var theme ThemeMarketplace
+	if err := h.db.Select("id", "pricing").First(&theme, themeID).Error; err != nil {
+		response.NotFound(c, "主题不存在")
+		return
+	}
+	if theme.Pricing != "free" {
+		if !h.authorizeCapability(c, tenant.ID, "action.theme.install_paid") {
+			return
+		}
 	}
 
 	install, err := h.service.InstallTheme(c.Request.Context(), tenant.ID, themeID)

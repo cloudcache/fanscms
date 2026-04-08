@@ -13,7 +13,8 @@
 
 1. 导入 `Hugo / Ghost / WordPress` 内容到现有租户站点。  
 2. 支持导航导入并兼容三方来源差异。  
-3. 全流程可追踪、可重试、可回滚。  
+3. 支持多语言内容导入（源语言识别 + 语言映射 + 默认语言回退）。  
+4. 全流程可追踪、可重试、可回滚。  
 
 ---
 
@@ -212,6 +213,7 @@
 
 - 识别出的 source 类型
 - 可导入数量统计（post/page/media/category/tag/menu）
+- 多语言统计（`languages`，例如 `zh-cn/en`）
 - 冲突预测（slug、重复媒体）
 - 风险清单（不支持语法、潜在 XSS）
 - `can_execute`（是否允许执行）
@@ -227,6 +229,12 @@
   "confirm_token": "preflight-ack-token",
   "navigation_mode": "replace",
   "slug_strategy": "suffix",
+  "language_strategy": "keep_source",
+  "default_language": "zh",
+  "language_map": {
+    "zh-cn": "zh",
+    "en": "en"
+  },
   "content_status_map": {
     "draft": "draft",
     "published": "published",
@@ -242,6 +250,9 @@
 
 - `confirm_token` 必填且与最近一次 preflight 匹配
 - `navigation_mode`: `replace|append|skip`
+- `language_strategy`: `keep_source|map|default`
+- `default_language`: 目标站点默认语言（source 无语言时回退）
+- `language_map`: 语言映射（仅 `language_strategy=map` 生效）
 - `import_authors`: `map_to_current|create_shadow|skip`
 - `dry_run=true` 时不得写业务表
 
@@ -328,12 +339,22 @@
 - `skip`：跳过并记 warning
 - `overwrite`：覆盖目标内容（需显式确认）
 
-## 6.3 幂等规则
+## 6.3 多语言规则
+
+- Hugo：优先 front matter `lang/language`，其次路径语言段（如 `content/en/...`）。
+- Ghost：优先 `locale` 字段。
+- WordPress：优先 item 级语言元数据（postmeta），其次 channel `language`。
+- 执行导入时按 `language_strategy` 决定最终写入的 `contents.language`：
+  - `keep_source`：保留源语言（缺失则回退默认语言）
+  - `map`：按 `language_map` 映射，未命中回退默认语言
+  - `default`：统一写入 `default_language`
+
+## 6.4 幂等规则
 
 - 幂等键：`job_id + entity_type + source_id/source_slug`
 - 重试执行时优先读取 `import_mappings`，避免重复创建。
 
-## 6.4 回滚规则
+## 6.5 回滚规则
 
 - 仅回滚该 `job_id` 产生的 `created/updated` 记录。
 - 回滚完成后触发全量构建。

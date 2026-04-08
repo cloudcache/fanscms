@@ -15,6 +15,7 @@ import (
 	appconfig "cms/internal/config"
 	"cms/internal/content"
 	"cms/internal/creator"
+	"cms/internal/importer"
 	"cms/internal/media"
 	"cms/internal/moderation"
 	"cms/internal/payment"
@@ -189,6 +190,8 @@ func main() {
 	// Creator system
 	creatorService := creator.NewCreatorService(db)
 	creatorHandler := creator.NewCreatorHandler(creatorService, contentService, markdownService, db, buildPublisher)
+	importService := importer.NewService(db, tenantService, buildPublisher, "./storage/imports")
+	importHandler := importer.NewHandler(importService)
 
 	// Tenant / sub-site system
 	tenantHandler := tenant.NewHandler(tenantService, db, cfg.Template.ThemesDir, markdownService, buildPublisher, featureGate, caddyManager)
@@ -256,6 +259,7 @@ func main() {
 	siteConfigHandler.RegisterRoutes(adminGroup)
 	themeHandler.RegisterRoutes(adminGroup)
 	creatorHandler.RegisterRoutes(authedGroup, creatorGroup, adminGroup)
+	importHandler.RegisterRoutes(creatorGroup, tenantHandler.RequireCapability)
 	buildHandler.RegisterRoutes(creatorGroup)
 	webhookHandler.RegisterRoutes(publicGroup)
 	tenantHandler.RegisterRoutes(creatorGroup, publicGroup, adminGroup, authedGroup)

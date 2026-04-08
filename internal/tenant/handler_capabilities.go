@@ -1,6 +1,7 @@
 package tenant
 
 import (
+	"context"
 	"fmt"
 	"regexp"
 	"sort"
@@ -16,6 +17,40 @@ import (
 )
 
 var capabilityCodePattern = regexp.MustCompile(`^[a-z][a-z0-9_.]{2,127}$`)
+
+// RequireCapability enforces creator-domain capability checks before handler logic.
+func (h *Handler) RequireCapability(code string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		tenant, ok := h.getTenant(c)
+		if !ok {
+			c.Abort()
+			return
+		}
+		if !h.authorizeCapability(c, tenant.ID, code) {
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
+}
+
+func (h *Handler) authorizeCapability(c *gin.Context, tenantID uint64, code string) bool {
+	role := middleware.GetRole(c)
+	decision, err := h.evaluateCapability(c.Request.Context(), tenantID, role, code)
+	if err != nil {
+		response.InternalError(c, "权限校验失败")
+		return false
+	}
+	if !decision.Allowed {
+		if decision.GateResult != nil {
+			gateError(c, decision.GateResult)
+		} else {
+			response.Forbidden(c, decision.Message)
+		}
+		return false
+	}
+	return true
+}
 
 // AdminListCapabilities handles GET /admin/capabilities.
 func (h *Handler) AdminListCapabilities(c *gin.Context) {
@@ -380,12 +415,19 @@ func (h *Handler) CreatorGetPermissions(c *gin.Context) {
 		return
 	}
 
-	effects := map[string]string{}
-	for _, rc := range roleCaps {
-		effects[rc.CapabilityCode] = rc.Effect
+	features, err := plangate.ParseFeatures(plan.Features)
+	if err != nil {
+		response.InternalError(c, "解析计划能力失败")
+		return
 	}
+
+	roleEffects := map[string]string{}
+	for _, rc := range roleCaps {
+		roleEffects[rc.CapabilityCode] = rc.Effect
+	}
+	planEffects := map[string]string{}
 	for _, pc := range planCaps {
-		effects[pc.CapabilityCode] = pc.Effect
+		planEffects[pc.CapabilityCode] = pc.Effect
 	}
 
 	menuSet := map[string]struct{}{}
@@ -397,20 +439,35 @@ func (h *Handler) CreatorGetPermissions(c *gin.Context) {
 		if !isCreatorDomainCapability(cap.Code, cap.Layer) {
 			continue
 		}
-		effect, ok := effects[cap.Code]
-		if !ok && middleware.HasMinRole(role, "admin") {
-			// Admin/super_admin keep creator-domain access by default.
-			effect = "allow"
-		}
-
-		if effect == "deny" {
+		effect, ok := roleEffects[cap.Code]
+		if ok && effect == "deny" {
 			denied = append(denied, cap.Code)
 			continue
 		}
+		if !ok {
+			if !middleware.HasMinRole(role, "admin") {
+				denied = append(denied, cap.Code)
+				continue
+			}
+			effect = "allow"
+		}
 		if effect != "allow" {
+			denied = append(denied, cap.Code)
 			continue
 		}
 
+		planEffect, hasPlanEffect := planEffects[cap.Code]
+		if hasPlanEffect {
+			if planEffect == "deny" {
+				denied = append(denied, cap.Code)
+				continue
+			}
+		} else if cap.QuotaKey != nil && isBooleanFeatureKey(*cap.QuotaKey) {
+			if !getPlanBoolFeature(features, *cap.QuotaKey) {
+				denied = append(denied, cap.Code)
+				continue
+			}
+		}
 		switch cap.Layer {
 		case "menu":
 			menuSet[cap.Code] = struct{}{}
@@ -446,11 +503,6 @@ func (h *Handler) CreatorGetPermissions(c *gin.Context) {
 			response.InternalError(c, "查询配额使用量失败")
 			return
 		}
-		features, err := plangate.ParseFeatures(plan.Features)
-		if err != nil {
-			response.InternalError(c, "解析计划配额失败")
-			return
-		}
 		quota := make(map[string]gin.H)
 		for _, key := range []string{"storage_mb", "custom_domains", "visitor_plans", "custom_pages", "collaborators"} {
 			current := usage[key]
@@ -465,6 +517,74 @@ func (h *Handler) CreatorGetPermissions(c *gin.Context) {
 	}
 
 	response.Success(c, resp)
+}
+
+type capabilityDecision struct {
+	Allowed    bool
+	Message    string
+	GateResult *plangate.GateResult
+}
+
+func (h *Handler) evaluateCapability(ctx context.Context, tenantID uint64, role, code string) (*capabilityDecision, error) {
+	var cap CapabilityCatalog
+	txCap := h.db.WithContext(ctx).Where("code = ? AND status = ?", code, "active").Limit(1).Find(&cap)
+	if txCap.Error != nil {
+		return nil, txCap.Error
+	}
+	if txCap.RowsAffected == 0 {
+		return &capabilityDecision{Allowed: false, Message: "当前角色不支持此操作"}, nil
+	}
+
+	var rc RoleCapability
+	roleAllowed := false
+	txRole := h.db.WithContext(ctx).Where("role_name = ? AND capability_code = ?", role, code).Limit(1).Find(&rc)
+	switch {
+	case txRole.Error != nil:
+		return nil, txRole.Error
+	case txRole.RowsAffected > 0:
+		if rc.Effect == "deny" {
+			return &capabilityDecision{Allowed: false, Message: "当前角色不支持此操作"}, nil
+		}
+		roleAllowed = true
+	case txRole.RowsAffected == 0:
+		if middleware.HasMinRole(role, "admin") {
+			roleAllowed = true
+		}
+	}
+	if !roleAllowed {
+		return &capabilityDecision{Allowed: false, Message: "当前角色不支持此操作"}, nil
+	}
+
+	plan, err := h.gate.GetTenantPlan(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+
+	var pc CreatorPlanCapability
+	txPlan := h.db.WithContext(ctx).Where("plan_id = ? AND capability_code = ?", plan.ID, code).Limit(1).Find(&pc)
+	switch {
+	case txPlan.Error != nil:
+		return nil, txPlan.Error
+	case txPlan.RowsAffected > 0:
+		if pc.Effect == "deny" {
+			return &capabilityDecision{
+				Allowed: false,
+				Message: fmt.Sprintf("当前计划「%s」不支持此操作，请升级计划", plan.Name),
+			}, nil
+		}
+		return &capabilityDecision{Allowed: true}, nil
+	}
+
+	if cap.QuotaKey != nil && isBooleanFeatureKey(*cap.QuotaKey) {
+		result, err := h.gate.CanUseFeature(ctx, tenantID, *cap.QuotaKey)
+		if err != nil {
+			return nil, err
+		}
+		if !result.Allowed {
+			return &capabilityDecision{Allowed: false, Message: result.Message, GateResult: result}, nil
+		}
+	}
+	return &capabilityDecision{Allowed: true}, nil
 }
 
 func (h *Handler) ensureCapabilitiesExist(codes []string) error {
@@ -574,5 +694,33 @@ func getPlanQuotaLimit(f plangate.PlanFeatures, key string) int {
 		return f.Collaborators
 	default:
 		return 0
+	}
+}
+
+func isBooleanFeatureKey(key string) bool {
+	switch key {
+	case "custom_payment", "custom_ads", "custom_branding", "paid_themes", "api_access", "priority_build":
+		return true
+	default:
+		return false
+	}
+}
+
+func getPlanBoolFeature(f plangate.PlanFeatures, key string) bool {
+	switch key {
+	case "custom_payment":
+		return f.CustomPayment
+	case "custom_ads":
+		return f.CustomAds
+	case "custom_branding":
+		return f.CustomBranding
+	case "paid_themes":
+		return f.PaidThemes
+	case "api_access":
+		return f.APIAccess
+	case "priority_build":
+		return f.PriorityBuild
+	default:
+		return false
 	}
 }

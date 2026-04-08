@@ -33,6 +33,7 @@ import type {
   ThemeInstallation,
   CreatorPlan,
   CreatorPlanInfo,
+  CreatorPermissions,
   VisitorPlan,
   VisitorSubscription,
 } from '@/types';
@@ -1135,6 +1136,12 @@ class ApiClient {
 
   async creatorGetPlan() {
     return this.request<ApiResponse<CreatorPlanInfo>>('/creator/plan');
+  }
+
+  async creatorGetPermissions(includeQuota = true, includeDenied = false) {
+    return this.request<ApiResponse<CreatorPermissions>>(
+      `/creator/permissions?include_quota=${includeQuota ? 'true' : 'false'}&include_denied=${includeDenied ? 'true' : 'false'}`,
+    );
   }
 
   async creatorGetVisitorPlans() {

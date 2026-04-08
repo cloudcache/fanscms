@@ -10,6 +10,8 @@ require_env CREATOR_TOKEN
 
 IMPORT_SOURCE_TYPE="${IMPORT_SOURCE_TYPE:-hugo}"
 IMPORT_FIXTURE_PATH="${IMPORT_FIXTURE_PATH:-}"
+IMPORT_LANGUAGE_STRATEGY="${IMPORT_LANGUAGE_STRATEGY:-keep_source}"
+IMPORT_DEFAULT_LANGUAGE="${IMPORT_DEFAULT_LANGUAGE:-zh}"
 
 TMP_DIR=""
 cleanup() {
@@ -61,6 +63,8 @@ fi
 log_info "BASE_URL=$BASE_URL"
 log_info "IMPORT_SOURCE_TYPE=$IMPORT_SOURCE_TYPE"
 log_info "IMPORT_FIXTURE_PATH=$IMPORT_FIXTURE_PATH"
+log_info "IMPORT_LANGUAGE_STRATEGY=$IMPORT_LANGUAGE_STRATEGY"
+log_info "IMPORT_DEFAULT_LANGUAGE=$IMPORT_DEFAULT_LANGUAGE"
 
 ARTIFACT_ID=""
 JOB_ID=""
@@ -127,6 +131,8 @@ request_json "POST" "/creator/imports/$JOB_ID/execute" "$CREATOR_TOKEN" "$(cat <
   "confirm_token": "${CONFIRM_TOKEN}",
   "navigation_mode": "replace",
   "slug_strategy": "suffix",
+  "language_strategy": "${IMPORT_LANGUAGE_STRATEGY}",
+  "default_language": "${IMPORT_DEFAULT_LANGUAGE}",
   "import_comments": false,
   "import_authors": "map_to_current",
   "dry_run": false

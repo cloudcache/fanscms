@@ -476,6 +476,26 @@ export interface CreatorPlanInfo {
   };
 }
 
+export interface CreatorPermissions {
+  plan: {
+    id: number;
+    name: string;
+    slug: string;
+  };
+  menus: string[];
+  actions: string[];
+  data_scopes: Record<string, string>;
+  quota?: Record<
+    string,
+    {
+      current: number;
+      limit: number;
+      allowed: boolean;
+    }
+  >;
+  denied?: string[];
+}
+
 export interface VisitorPlan {
   id: number;
   tenant_id: number;
