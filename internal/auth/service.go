@@ -352,6 +352,11 @@ func (s *AuthService) ensureCreatorBootstrapTx(tx *gorm.DB, user *User) error {
 		name = user.Username + " 的博客"
 	}
 
+	if tx.Migrator().HasColumn("tenants", "platform_subdomain") {
+		return tx.Exec(`INSERT INTO tenants (uuid, creator_id, slug, platform_subdomain, name, plan, status, language, timezone, locale)
+			VALUES (?, ?, ?, ?, ?, 'free', 'active', 'zh', 'Asia/Shanghai', 'zh-CN')`,
+			uuid.NewString(), user.ID, slug, slug, name).Error
+	}
 	return tx.Exec(`INSERT INTO tenants (uuid, creator_id, slug, name, plan, status, language, timezone, locale)
 		VALUES (?, ?, ?, ?, 'free', 'active', 'zh', 'Asia/Shanghai', 'zh-CN')`,
 		uuid.NewString(), user.ID, slug, name).Error

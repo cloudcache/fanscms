@@ -513,6 +513,11 @@ func (s *CreatorService) createTenantForCreatorTx(tx *gorm.DB, userID uint64) er
 	}
 
 	tenantUUID := uuid.New().String()
+	if tx.Migrator().HasColumn("tenants", "platform_subdomain") {
+		return tx.Exec(`INSERT INTO tenants (uuid, creator_id, slug, platform_subdomain, name, plan, status, language, timezone, locale)
+			VALUES (?, ?, ?, ?, ?, 'free', 'active', 'zh', 'Asia/Shanghai', 'zh-CN')`,
+			tenantUUID, userID, slug, slug, name).Error
+	}
 	return tx.Exec(`INSERT INTO tenants (uuid, creator_id, slug, name, plan, status, language, timezone, locale)
 		VALUES (?, ?, ?, ?, 'free', 'active', 'zh', 'Asia/Shanghai', 'zh-CN')`,
 		tenantUUID, userID, slug, name).Error

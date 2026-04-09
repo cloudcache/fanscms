@@ -137,17 +137,56 @@ func main() {
 	caddyAskValidator := caddy.NewAskValidator(db, caddyCfg)
 	// Sync existing verified domains on startup
 	if cfg.Caddy.Enabled {
+		allBindings := make(map[string]caddy.DomainBinding)
+
+		var platformBindings []caddy.DomainBinding
+		db.Raw(`
+			SELECT
+				CONCAT(COALESCE(NULLIF(t.platform_subdomain, ''), t.slug), '.', ?) AS domain,
+				t.slug AS tenant_slug
+			FROM tenants t
+			WHERE t.deleted_at IS NULL
+			  AND t.status = 'active'
+			  AND COALESCE(NULLIF(t.platform_subdomain, ''), t.slug) <> ''`,
+			cfg.Server.PlatformDomain,
+		).Scan(&platformBindings)
+		for _, b := range platformBindings {
+			key := strings.TrimSpace(strings.ToLower(b.Domain))
+			if key == "" {
+				continue
+			}
+			allBindings[key] = caddy.DomainBinding{
+				Domain:     key,
+				TenantSlug: b.TenantSlug,
+			}
+		}
+
 		var verifiedDomains []caddy.DomainBinding
 		db.Raw(`
 			SELECT td.domain AS domain, t.slug AS tenant_slug
 			FROM tenant_domains td
 			JOIN tenants t ON t.id = td.tenant_id AND t.deleted_at IS NULL
-			WHERE td.ssl_status = 'active'`,
+			WHERE td.ssl_status = 'active' AND t.status = 'active'`,
 		).Scan(&verifiedDomains)
-		if err := caddyManager.SyncDomains(verifiedDomains); err != nil {
+		for _, b := range verifiedDomains {
+			key := strings.TrimSpace(strings.ToLower(b.Domain))
+			if key == "" {
+				continue
+			}
+			allBindings[key] = caddy.DomainBinding{
+				Domain:     key,
+				TenantSlug: b.TenantSlug,
+			}
+		}
+
+		merged := make([]caddy.DomainBinding, 0, len(allBindings))
+		for _, b := range allBindings {
+			merged = append(merged, b)
+		}
+		if err := caddyManager.SyncDomains(merged); err != nil {
 			log.Printf("WARNING: failed to sync Caddy domains: %v", err)
 		} else {
-			log.Printf("Caddy: synced %d domain bindings", len(verifiedDomains))
+			log.Printf("Caddy: synced %d domain bindings", len(merged))
 		}
 	}
 	contentService.SetModerator(moderationResolver)
@@ -217,7 +256,7 @@ func main() {
 	importHandler := importer.NewHandler(importService)
 
 	// Tenant / sub-site system
-	tenantHandler := tenant.NewHandler(tenantService, db, cfg.Template.ThemesDir, markdownService, buildPublisher, featureGate, caddyManager)
+	tenantHandler := tenant.NewHandler(tenantService, db, cfg.Template.ThemesDir, cfg.Server.PlatformDomain, markdownService, buildPublisher, featureGate, caddyManager)
 
 	// Setup Gin
 	if cfg.Server.Mode == "release" {

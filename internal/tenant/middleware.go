@@ -36,25 +36,34 @@ func Middleware(svc *Service, platformDomain string) gin.HandlerFunc {
 			host = host[:idx]
 		}
 
-		if host != "" && host != platformDomain && !strings.HasPrefix(host, "localhost") && !strings.HasPrefix(host, "127.") {
-			// Check if it's a subdomain of the platform
-			if strings.HasSuffix(host, "."+platformDomain) {
-				slug := strings.TrimSuffix(host, "."+platformDomain)
-				if slug != "" && slug != "www" {
-					t, err = svc.GetBySlug(ctx, slug)
-					if err == nil {
-						setTenant(c, t)
-						c.Next()
-						return
-					}
-				}
-			} else {
-				// Custom domain
+		if host != "" && !strings.HasPrefix(host, "localhost") && !strings.HasPrefix(host, "127.") {
+			// Custom domain (including platform-like host explicitly bound in tenant_domains).
+			if host != platformDomain {
 				t, err = svc.GetByDomain(ctx, host)
 				if err == nil {
 					setTenant(c, t)
 					c.Next()
 					return
+				}
+			}
+
+			// Check if it's a subdomain of the platform domain.
+			if host != platformDomain && strings.HasSuffix(host, "."+platformDomain) {
+				subdomain := strings.TrimSuffix(host, "."+platformDomain)
+				if subdomain != "" && subdomain != "www" {
+					t, err = svc.GetByPlatformSubdomain(ctx, subdomain)
+					if err == nil {
+						setTenant(c, t)
+						c.Next()
+						return
+					}
+					// Backward compatibility for old data where platform_subdomain is empty.
+					t, err = svc.GetBySlug(ctx, subdomain)
+					if err == nil {
+						setTenant(c, t)
+						c.Next()
+						return
+					}
 				}
 			}
 		}

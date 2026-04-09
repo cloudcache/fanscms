@@ -1,6 +1,8 @@
 package tenant
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -23,6 +25,7 @@ type Handler struct {
 	service        *Service
 	db             *gorm.DB
 	themesDir      string // base themes directory, e.g. "themes/"
+	platformDomain string
 	markdownSvc    *block.MarkdownService
 	buildPublisher *build.BuildPublisher
 	gate           *plangate.Gate
@@ -30,11 +33,12 @@ type Handler struct {
 }
 
 // NewHandler creates a new tenant handler.
-func NewHandler(service *Service, db *gorm.DB, themesDir string, markdownSvc *block.MarkdownService, buildPublisher *build.BuildPublisher, gate *plangate.Gate, caddyMgr *caddy.Manager) *Handler {
+func NewHandler(service *Service, db *gorm.DB, themesDir, platformDomain string, markdownSvc *block.MarkdownService, buildPublisher *build.BuildPublisher, gate *plangate.Gate, caddyMgr *caddy.Manager) *Handler {
 	return &Handler{
 		service:        service,
 		db:             db,
 		themesDir:      themesDir,
+		platformDomain: strings.TrimSpace(strings.ToLower(platformDomain)),
 		markdownSvc:    markdownSvc,
 		buildPublisher: buildPublisher,
 		gate:           gate,
@@ -163,6 +167,7 @@ func (h *Handler) RegisterRoutes(
 func (h *Handler) getTenant(c *gin.Context) (*Tenant, bool) {
 	if val, exists := c.Get("tenant_obj"); exists {
 		if t, ok := val.(*Tenant); ok && t != nil {
+			h.decorateTenantQuickAccess(t)
 			return t, true
 		}
 	}
@@ -182,6 +187,8 @@ func (h *Handler) getTenant(c *gin.Context) (*Tenant, bool) {
 		response.InternalError(c, "获取站点信息失败")
 		return nil, false
 	}
+	h.decorateTenantQuickAccess(tenant)
+	h.ensurePlatformSubdomainBinding(c, tenant)
 	c.Set("tenant_obj", tenant)
 	return tenant, true
 }
@@ -196,6 +203,92 @@ func parsePagination(c *gin.Context) (int, int) {
 		perPage = 20
 	}
 	return page, perPage
+}
+
+func (h *Handler) siteScheme() string {
+	if strings.HasPrefix(h.platformDomain, "localhost") || strings.HasPrefix(h.platformDomain, "127.") {
+		return "http"
+	}
+	return "https"
+}
+
+func (h *Handler) platformHostForTenant(t *Tenant) string {
+	if t == nil || strings.TrimSpace(h.platformDomain) == "" {
+		return ""
+	}
+	subdomain := strings.TrimSpace(strings.ToLower(t.PlatformSubdomain))
+	if subdomain == "" {
+		subdomain = strings.TrimSpace(strings.ToLower(t.Slug))
+	}
+	if subdomain == "" {
+		return ""
+	}
+	return subdomain + "." + h.platformDomain
+}
+
+func (h *Handler) decorateTenantQuickAccess(t *Tenant) {
+	if t == nil {
+		return
+	}
+	if strings.TrimSpace(t.PlatformSubdomain) == "" {
+		t.PlatformSubdomain = strings.TrimSpace(strings.ToLower(t.Slug))
+	}
+	if host := h.platformHostForTenant(t); host != "" {
+		t.DefaultDomain = host
+		t.DefaultSiteURL = h.siteScheme() + "://" + host
+	}
+	if strings.TrimSpace(h.platformDomain) != "" {
+		t.CreatorProfileURL = h.siteScheme() + "://" + h.platformDomain + "/u/" + t.Slug
+	} else {
+		t.CreatorProfileURL = "/u/" + t.Slug
+	}
+}
+
+func (h *Handler) ensurePlatformSubdomainBinding(c *gin.Context, t *Tenant) {
+	if h.caddy == nil || t == nil || t.Status != "active" {
+		return
+	}
+	host := h.platformHostForTenant(t)
+	if host == "" {
+		return
+	}
+	if err := h.caddy.AddDomainBinding(host, t.Slug); err != nil {
+		c.Set("caddy_warning", err.Error())
+	}
+}
+
+func (h *Handler) removeTenantBindings(t *Tenant) {
+	if h.caddy == nil || t == nil {
+		return
+	}
+	if host := h.platformHostForTenant(t); host != "" {
+		_ = h.caddy.RemoveDomain(host)
+	}
+	var domains []string
+	_ = h.db.WithContext(context.Background()).
+		Table("tenant_domains").
+		Where("tenant_id = ?", t.ID).
+		Pluck("domain", &domains).Error
+	for _, domain := range domains {
+		_ = h.caddy.RemoveDomain(domain)
+	}
+}
+
+func (h *Handler) addActiveTenantBindings(t *Tenant) {
+	if h.caddy == nil || t == nil || t.Status != "active" {
+		return
+	}
+	if host := h.platformHostForTenant(t); host != "" {
+		_ = h.caddy.AddDomainBinding(host, t.Slug)
+	}
+	var domains []string
+	_ = h.db.WithContext(context.Background()).
+		Table("tenant_domains").
+		Where("tenant_id = ? AND ssl_status = 'active'", t.ID).
+		Pluck("domain", &domains).Error
+	for _, domain := range domains {
+		_ = h.caddy.AddDomainBinding(domain, t.Slug)
+	}
 }
 
 // ─────────────────────────── Site Management ───────────────────────────
@@ -215,6 +308,7 @@ func (h *Handler) UpdateSite(c *gin.Context) {
 	if !ok {
 		return
 	}
+	original := *tenant
 
 	var req UpdateSiteRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -224,9 +318,21 @@ func (h *Handler) UpdateSite(c *gin.Context) {
 
 	updated, err := h.service.UpdateSite(c.Request.Context(), tenant.ID, &req)
 	if err != nil {
-		response.InternalError(c, "更新站点信息失败")
+		response.BadRequest(c, "更新站点信息失败: "+err.Error())
 		return
 	}
+
+	if h.caddy != nil {
+		oldHost := h.platformHostForTenant(&original)
+		newHost := h.platformHostForTenant(updated)
+		if oldHost != "" && oldHost != newHost {
+			_ = h.caddy.RemoveDomain(oldHost)
+		}
+		if newHost != "" {
+			_ = h.caddy.AddDomainBinding(newHost, updated.Slug)
+		}
+	}
+	h.decorateTenantQuickAccess(updated)
 
 	// Site meta changes affect global templates; trigger a full tenant rebuild.
 	if h.buildPublisher != nil {
@@ -268,6 +374,7 @@ func (h *Handler) UpdateDesign(c *gin.Context) {
 		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "design_update", build.WithFullRebuild())
 	}
 
+	h.decorateTenantQuickAccess(updated)
 	response.Success(c, updated)
 }
 
@@ -295,6 +402,7 @@ func (h *Handler) UpdateNavigation(c *gin.Context) {
 		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "navigation_update", build.WithFullRebuild())
 	}
 
+	h.decorateTenantQuickAccess(updated)
 	response.Success(c, updated)
 }
 
@@ -322,6 +430,7 @@ func (h *Handler) UpdateSEO(c *gin.Context) {
 		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "seo_update", build.WithFullRebuild())
 	}
 
+	h.decorateTenantQuickAccess(updated)
 	response.Success(c, updated)
 }
 
@@ -472,6 +581,10 @@ func (h *Handler) VerifyDomain(c *gin.Context) {
 
 	domain, err := h.service.VerifyDomain(c.Request.Context(), tenant.ID, domainID)
 	if err != nil {
+		if errors.Is(err, ErrDomainTXTRecordNotFound) {
+			response.BadRequest(c, err.Error())
+			return
+		}
 		response.InternalError(c, "验证域名失败")
 		return
 	}
@@ -1193,6 +1306,9 @@ func (h *Handler) AdminListTenants(c *gin.Context) {
 	}
 	q.Count(&total)
 	q.Order("id DESC").Offset((page - 1) * perPage).Limit(perPage).Find(&tenants)
+	for i := range tenants {
+		h.decorateTenantQuickAccess(&tenants[i])
+	}
 
 	response.SuccessWithMeta(c, tenants, &response.Meta{Page: page, PerPage: perPage, Total: total})
 }
@@ -1302,6 +1418,8 @@ func (h *Handler) AdminSuspendTenant(c *gin.Context) {
 		response.InternalError(c, "暂停站点失败")
 		return
 	}
+	h.removeTenantBindings(&t)
+	h.decorateTenantQuickAccess(&t)
 	response.Success(c, t)
 }
 
@@ -1332,6 +1450,8 @@ func (h *Handler) AdminUnsuspendTenant(c *gin.Context) {
 		response.InternalError(c, "恢复站点失败")
 		return
 	}
+	h.addActiveTenantBindings(&t)
+	h.decorateTenantQuickAccess(&t)
 	response.Success(c, t)
 }
 

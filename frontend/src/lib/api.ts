@@ -520,8 +520,35 @@ class ApiClient {
     });
   }
 
+  async adminBatchUpdateContentStatus(ids: string[], status: string, scheduledAt?: string, expiredAt?: string) {
+    return this.request<ApiResponse<{
+      total: number;
+      success: number;
+      failed: Array<{ id: string; error: string }>;
+    }>>('/admin/contents/batch/status', {
+      method: 'PUT',
+      body: JSON.stringify({
+        ids,
+        status,
+        scheduled_at: scheduledAt,
+        expired_at: expiredAt,
+      }),
+    });
+  }
+
   async adminDeleteContent(id: string) {
     return this.request<ApiResponse<null>>(`/admin/contents/${id}`, { method: 'DELETE' });
+  }
+
+  async adminBatchDeleteContents(ids: string[]) {
+    return this.request<ApiResponse<{
+      total: number;
+      success: number;
+      failed: Array<{ id: string; error: string }>;
+    }>>('/admin/contents/batch/delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    });
   }
 
   // ─────────────────────────── Admin Markdown ───────────────────────────
@@ -640,8 +667,30 @@ class ApiClient {
     });
   }
 
+  async adminBatchUpdateCommentStatus(ids: number[], status: string) {
+    return this.request<ApiResponse<{
+      total: number;
+      success: number;
+      failed: Array<{ id: number; error: string }>;
+    }>>('/admin/comments/batch/status', {
+      method: 'PUT',
+      body: JSON.stringify({ ids, status }),
+    });
+  }
+
   async adminDeleteComment(id: number) {
     return this.request<ApiResponse<null>>(`/admin/comments/${id}`, { method: 'DELETE' });
+  }
+
+  async adminBatchDeleteComments(ids: number[]) {
+    return this.request<ApiResponse<{
+      total: number;
+      success: number;
+      failed: Array<{ id: number; error: string }>;
+    }>>('/admin/comments/batch/delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    });
   }
 
   // ─────────────────────────── Admin Media ───────────────────────────

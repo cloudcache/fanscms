@@ -13,6 +13,7 @@ import {
   X,
   Check,
   AlertTriangle,
+  ExternalLink,
 } from 'lucide-react';
 
 type ModalType = 'moderation' | 'theme' | 'suspend' | 'none';
@@ -263,6 +264,17 @@ export default function TenantsPage() {
                     <div>
                       <div className="text-sm font-medium text-text">{t.name}</div>
                       <div className="text-xs text-text-muted mt-0.5">{t.slug}</div>
+                      <div className="mt-1.5">
+                        <a
+                          href={t.default_site_url || `/u/${t.slug}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+                        >
+                          访问站点
+                          <ExternalLink size={12} />
+                        </a>
+                      </div>
                     </div>
                   </td>
                   <td className="px-4 py-3">

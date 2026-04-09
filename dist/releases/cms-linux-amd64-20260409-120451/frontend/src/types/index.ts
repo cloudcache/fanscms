@@ -1,0 +1,613 @@
+export interface User {
+  id: string;
+  username: string;
+  email: string;
+  display_name: string;
+  avatar_url: string;
+  status: string;
+  roles: string[];
+  created_at: string;
+}
+
+export interface AuthTokens {
+  access_token: string;
+  refresh_token: string;
+  expires_in: number;
+}
+
+export interface Content {
+  id: string;
+  title: string;
+  slug: string;
+  excerpt?: string;
+  cover_image_url?: string;
+  author?: Author;
+  type: string;
+  status: string;
+  render_mode: string;
+  visibility: string;
+  language: string;
+  version: number;
+  published_at?: string;
+  created_at: string;
+  updated_at: string;
+  categories?: Category[];
+  tags?: Tag[];
+  reaction_counts?: { like: number; dislike: number };
+  comment_count?: number;
+  reading_time?: number;
+  body?: string;
+  admin_note?: string;
+}
+
+export interface Author {
+  id: string;
+  username: string;
+  display_name: string;
+  avatar_url: string;
+}
+
+export interface Category {
+  id: number;
+  name: string;
+  slug: string;
+  tenant_id?: number;
+  tenant_slug?: string;
+  parent_id?: number;
+  description?: string;
+  sort_order: number;
+  children?: Category[];
+}
+
+export interface Tag {
+  id: number;
+  name: string;
+  slug: string;
+  tenant_id?: number;
+  tenant_slug?: string;
+}
+
+export interface Comment {
+  id: number;
+  content_id: number;
+  user_id?: number;
+  guest_name?: string;
+  body: string;
+  status: string;
+  created_at: string;
+  author?: Author;
+}
+
+export interface SubscriptionProduct {
+  id: number;
+  name: string;
+  description?: string;
+  type: 'one_time' | 'recurring';
+  price: number;
+  currency: string;
+  duration_days?: number;
+  billing_cycle?: string;
+  tier: string;
+  status: string;
+}
+
+export interface Subscription {
+  id: number;
+  product: SubscriptionProduct;
+  status: string;
+  tier: string;
+  started_at?: string;
+  expires_at?: string;
+}
+
+export interface UserAccessInfo {
+  is_logged_in: boolean;
+  has_recurring: boolean;
+  has_one_time: boolean;
+  tier: string;
+  remaining_days: number;
+}
+
+export interface ApiResponse<T> {
+  code: number;
+  message: string;
+  data: T;
+  meta?: {
+    page: number;
+    per_page: number;
+    total: number;
+  };
+}
+
+export interface Reaction {
+  type: 'like' | 'dislike' | null;
+}
+
+// Admin types
+export interface AdminUser {
+  id: string;
+  username: string;
+  email: string;
+  display_name: string;
+  avatar_url: string;
+  status: 'active' | 'disabled' | 'banned';
+  roles: string[];
+  login_fail_count: number;
+  last_login_at?: string;
+  created_at: string;
+}
+
+export interface Media {
+  id: string;       // UUID string (backend sends uuid as "id")
+  filename: string;
+  storage_path: string;
+  public_url: string;
+  mime_type: string;
+  file_size: number;
+  width?: number;
+  height?: number;
+  alt_text?: string;
+  access_level: string;
+  uploader_id: number;
+  created_at: string;
+}
+
+export interface Order {
+  id: number;
+  order_no: string;
+  user_id: number;
+  product_id: number;
+  product?: SubscriptionProduct;
+  amount: number;
+  currency: string;
+  status: 'pending' | 'paid' | 'failed' | 'cancelled' | 'refunded';
+  payment_channel?: string;
+  paid_at?: string;
+  created_at: string;
+}
+
+export interface AuditLog {
+  id: number;
+  operator_id: number;
+  operator_name: string;
+  action: string;
+  resource_type: string;
+  resource_id: string;
+  old_value?: string;
+  new_value?: string;
+  ip: string;
+  user_agent: string;
+  created_at: string;
+}
+
+export interface SiteConfig {
+  id: number;
+  config_key: string;
+  config_value: string;
+  value_type: 'string' | 'int' | 'bool' | 'json';
+  description?: string;
+  updated_at: string;
+}
+
+export interface ContentVersion {
+  id: number;
+  content_id: number;
+  version: number;
+  title: string;
+  content_hash: string;
+  changed_by: number;
+  change_note?: string;
+  created_at: string;
+}
+
+export interface AdminComment extends Comment {
+  content_title?: string;
+  content_slug?: string;
+  ip?: string;
+  user_agent?: string;
+}
+
+export interface DashboardStats {
+  total_users: number;
+  total_contents: number;
+  total_comments: number;
+  total_orders: number;
+  recent_contents: Content[];
+  recent_comments: Comment[];
+}
+
+export interface MarkdownContent {
+  content: string;
+}
+
+export interface UploadResult {
+  url: string;
+  filename: string;
+  size: number;
+  mime_type: string;
+}
+
+export interface Theme {
+  name: string;
+  version: string;
+  description: string;
+  author: string;
+  license: string;
+  screenshot_url?: string;
+  is_active: boolean;
+  params: Record<string, unknown>;
+}
+
+export interface TemplateFile {
+  name: string;
+  path: string;
+  type: 'file' | 'directory';
+  children?: TemplateFile[];
+  size?: number;
+  modified_at?: string;
+}
+
+export interface BuildRecord {
+  build_id: string;
+  type: 'full' | 'incremental';
+  status: 'queued' | 'building' | 'success' | 'failed';
+  triggered_by: string;
+  pages_built: number;
+  duration_ms: number;
+  errors: string[];
+  created_at: string;
+  completed_at?: string;
+}
+
+export interface BuildJob {
+  id: number;
+  tenant_id: number;
+  status: 'queued' | 'running' | 'success' | 'failed' | 'mq_failed' | 'cancelled';
+  reason: string;
+  full_rebuild: boolean;
+  pages_built?: number;
+  duration_ms?: number;
+  created_at: string;
+  started_at?: string;
+  finished_at?: string;
+  error_log?: string;
+}
+
+export interface BuildStats {
+  last_build_at?: string;
+  last_duration_ms?: number;
+  total_pages?: number;
+  output_size_bytes?: number;
+}
+
+export interface CreatorApplication {
+  id: number;
+  user_id: number;
+  status: 'pending' | 'approved' | 'rejected';
+  application_text: string;
+  portfolio_urls: string[];
+  reviewer_id?: number;
+  review_note?: string;
+  reviewed_at?: string;
+  created_at: string;
+  user?: Author;
+  reviewer?: Author;
+}
+
+export interface CreatorInvitation {
+  id: number;
+  code: string;
+  created_by: number;
+  used_by?: number;
+  max_uses: number;
+  use_count: number;
+  expires_at?: string;
+  created_at: string;
+  creator?: Author;
+  used_by_user?: Author;
+}
+
+export interface CreatorStats {
+  post_count: number;
+  total_views: number;
+  total_likes_received: number;
+  follower_count: number;
+  following_count: number;
+}
+
+export interface CreatorDashboard {
+  stats: CreatorStats;
+  recent_contents: Content[];
+}
+
+export interface UserProfile {
+  id: string;
+  username: string;
+  display_name: string;
+  avatar_url: string;
+  bio?: string;
+  is_creator: boolean;
+  follower_count: number;
+  following_count: number;
+  post_count: number;
+  created_at: string;
+}
+
+// ─────────────────────────── Tenant / Sub-site ───────────────────────────
+
+export interface Tenant {
+  id: number;
+  uuid: string;
+  creator_id: number;
+  slug: string;
+  platform_subdomain?: string;
+  name: string;
+  tagline?: string;
+  description?: string;
+  logo_url?: string;
+  favicon_url?: string;
+  cover_url?: string;
+  accent_color: string;
+  theme_mode: 'platform' | 'marketplace' | 'custom';
+  theme_engine: 'go' | 'handlebars';
+  theme_id?: number;
+  theme_name: string;
+  theme_params?: string;
+  custom_css?: string;
+  git_repo_url?: string;
+  git_branch: string;
+  git_sync_enabled: boolean;
+  plan: string;
+  plan_id?: number;
+  plan_expires_at?: string;
+  status: 'active' | 'suspended' | 'closed';
+  language: string;
+  timezone: string;
+  locale: string;
+  per_page: number;
+  content_moderation: 'inherit' | 'required' | 'off';
+  comment_moderation: 'inherit' | 'required' | 'off';
+  suspend_reason?: string;
+  suspend_message?: string;
+  settings?: string;
+  default_domain?: string;
+  default_site_url?: string;
+  creator_profile_url?: string;
+  domains?: TenantDomain[];
+  creator?: { id: number; username: string; display_name: string; avatar_url: string };
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TenantDomain {
+  id: number;
+  tenant_id: number;
+  domain: string;
+  is_primary: boolean;
+  verify_token: string;
+  verify_record_type?: string;
+  verify_record_name?: string;
+  verify_record_value?: string;
+  ssl_status: 'pending' | 'verifying' | 'provisioning' | 'active' | 'failed';
+  verified_at?: string;
+  last_check_at?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MarketplaceTheme {
+  id: number;
+  uuid: string;
+  name: string;
+  slug: string;
+  description?: string;
+  long_description?: string;
+  author_id?: number;
+  author_name: string;
+  version: string;
+  engine_type: 'go' | 'handlebars' | 'dual';
+  source_format: 'native' | 'hugo' | 'ghost';
+  category: string;
+  tags?: string;
+  pricing: 'free' | 'paid' | 'freemium';
+  price: number;
+  currency: string;
+  screenshots?: string;
+  preview_url?: string;
+  demo_url?: string;
+  features?: string;
+  install_count: number;
+  rating_avg: number;
+  rating_count: number;
+  status: string;
+  published_at?: string;
+  created_at: string;
+}
+
+export interface ThemeReview {
+  id: number;
+  theme_id: number;
+  user_id: number;
+  rating: number;
+  title?: string;
+  body?: string;
+  created_at: string;
+  user?: Author;
+}
+
+export interface ThemeInstallation {
+  id: number;
+  tenant_id: number;
+  theme_id: number;
+  version: string;
+  installed_at: string;
+  uninstalled_at?: string;
+  theme?: MarketplaceTheme;
+}
+
+export interface NavigationItem {
+  label: string;
+  url: string;
+}
+
+// ─────────────────────────── Creator Plans ───────────────────────────
+
+export interface PlanFeatures {
+  storage_mb: number;
+  custom_domains: number;
+  visitor_plans: number;
+  custom_pages: number;
+  collaborators: number;
+  custom_payment: boolean;
+  custom_ads: boolean;
+  custom_branding: boolean;
+  paid_themes: boolean;
+  api_access: boolean;
+  priority_build: boolean;
+}
+
+export interface CreatorPlan {
+  id: number;
+  name: string;
+  slug: string;
+  description?: string;
+  price: number;
+  currency: string;
+  billing_cycle: 'monthly' | 'quarterly' | 'yearly' | 'lifetime' | 'free';
+  trial_days: number;
+  features: string | PlanFeatures; // JSON string from backend, parsed on frontend
+  sort_order: number;
+  is_default: boolean;
+  highlight: boolean;
+  status: 'active' | 'inactive' | 'archived';
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreatorPlanInfo {
+  plan: CreatorPlan;
+  features: PlanFeatures;
+  usage: Record<string, number>;
+  subscription?: {
+    id: number;
+    status: string;
+    started_at: string;
+    expires_at?: string;
+    canceled_at?: string;
+  };
+}
+
+export interface CreatorPermissions {
+  plan: {
+    id: number;
+    name: string;
+    slug: string;
+  };
+  menus: string[];
+  actions: string[];
+  data_scopes: Record<string, string>;
+  quota?: Record<
+    string,
+    {
+      current: number;
+      limit: number;
+      allowed: boolean;
+    }
+  >;
+  denied?: string[];
+}
+
+export interface CapabilityCatalog {
+  id: number;
+  code: string;
+  name: string;
+  layer: 'menu' | 'data' | 'action';
+  resource: string;
+  operation: string;
+  scope?: 'self' | 'tenant' | 'global' | 'all';
+  quota_key?: string;
+  description?: string;
+  status: 'active' | 'inactive';
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CapabilitiesEffectSet {
+  allows: string[];
+  denies: string[];
+}
+
+// ─────────────────────────── Creator Imports ───────────────────────────
+
+export interface ImportArtifact {
+  id: number;
+  job_id?: number;
+  storage_path: string;
+  original_name: string;
+  mime_type?: string;
+  size_bytes: number;
+  sha256: string;
+  detected_type: 'hugo' | 'ghost' | 'wordpress' | 'unknown';
+  created_at: string;
+}
+
+export interface ImportJob {
+  id: number;
+  tenant_id: number;
+  source_type: 'hugo' | 'ghost' | 'wordpress';
+  source_mode: 'upload_file' | 'remote_url' | 'api_pull';
+  status:
+    | 'draft'
+    | 'preflight_running'
+    | 'preflight_failed'
+    | 'ready'
+    | 'running'
+    | 'completed'
+    | 'failed'
+    | 'canceled'
+    | 'rolled_back';
+  artifact_id?: number;
+  options_json?: string;
+  summary_json?: string;
+  error_message?: string;
+  created_by: number;
+  started_at?: string;
+  finished_at?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface VisitorPlan {
+  id: number;
+  tenant_id: number;
+  name: string;
+  slug: string;
+  description?: string;
+  price: number;
+  currency: string;
+  billing_cycle: 'monthly' | 'quarterly' | 'yearly' | 'lifetime' | 'free';
+  trial_days: number;
+  access_scope: 'all' | 'tagged';
+  access_filter?: string;
+  sort_order: number;
+  highlight: boolean;
+  status: 'active' | 'inactive' | 'archived';
+  created_at: string;
+  updated_at: string;
+}
+
+export interface VisitorSubscription {
+  id: number;
+  tenant_id: number;
+  user_id: number;
+  plan_id: number;
+  order_id?: number;
+  status: 'active' | 'trialing' | 'grace_period' | 'expired' | 'canceled' | 'past_due';
+  started_at: string;
+  expires_at?: string;
+  canceled_at?: string;
+  trial_ends_at?: string;
+  created_at: string;
+  updated_at: string;
+  plan?: VisitorPlan;
+}

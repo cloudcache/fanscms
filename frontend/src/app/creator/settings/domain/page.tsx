@@ -114,10 +114,15 @@ export default function DomainSettingsPage() {
         <h2 className="text-sm font-medium text-text mb-3">默认子域名</h2>
         <div className="flex items-center gap-2 text-sm">
           <Globe className="w-4 h-4 text-primary" />
-          <code className="bg-bg-secondary px-2 py-1 rounded text-primary font-mono">
-            {site?.slug}.yourdomain.com
-          </code>
-          <span className="text-text-muted">（自动分配，无需配置）</span>
+          <a
+            href={site?.default_site_url || '#'}
+            target="_blank"
+            rel="noreferrer"
+            className="bg-bg-secondary px-2 py-1 rounded text-primary font-mono hover:underline break-all"
+          >
+            {site?.default_site_url || `${site?.platform_subdomain || site?.slug}.<platform_domain>`}
+          </a>
+          <span className="text-text-muted">（可在「基本设置」中修改子域名前缀）</span>
         </div>
       </div>
 
@@ -150,7 +155,8 @@ export default function DomainSettingsPage() {
                     {domain.ssl_status !== 'active' && (
                       <>
                         <div className="text-xs text-text-muted mr-2">
-                          TXT: <code className="bg-white px-1 rounded">{domain.verify_token}</code>
+                          {domain.verify_record_name || `_cms-verify.${domain.domain}`}&nbsp;TXT:
+                          <code className="bg-white px-1 rounded ml-1">{domain.verify_record_value || domain.verify_token}</code>
                         </div>
                         <button
                           onClick={() => handleVerify(domain.id)}

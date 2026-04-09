@@ -213,7 +213,7 @@ func setupCapabilityTestEnv(t *testing.T, opt capabilityTestOptions) *capability
 	}
 
 	service := NewService(db)
-	handler := NewHandler(service, db, "", nil, nil, plangate.NewGate(db), nil)
+	handler := NewHandler(service, db, "", "example.com", nil, nil, plangate.NewGate(db), nil)
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()

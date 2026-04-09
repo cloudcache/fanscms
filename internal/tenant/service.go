@@ -3,7 +3,9 @@ package tenant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"time"
 
@@ -13,13 +15,19 @@ import (
 
 // Service handles tenant business logic.
 type Service struct {
-	db *gorm.DB
+	db        *gorm.DB
+	lookupTXT func(ctx context.Context, host string) ([]string, error)
 }
 
 // NewService creates a new tenant service.
 func NewService(db *gorm.DB) *Service {
-	return &Service{db: db}
+	return &Service{
+		db:        db,
+		lookupTXT: defaultLookupTXT,
+	}
 }
+
+var ErrDomainTXTRecordNotFound = errors.New("dns txt record not found")
 
 // ─────────────────────────── Tenant CRUD ───────────────────────────
 
@@ -30,6 +38,14 @@ func (s *Service) GetByCreatorID(ctx context.Context, creatorID uint64) (*Tenant
 		Preload("Domains").
 		Where("creator_id = ?", creatorID).
 		First(&t).Error
+	if isMissingTenantDomainsTableErr(err) {
+		err = s.db.WithContext(ctx).
+			Where("creator_id = ?", creatorID).
+			First(&t).Error
+	}
+	if err == nil && strings.TrimSpace(t.PlatformSubdomain) == "" {
+		t.PlatformSubdomain = strings.TrimSpace(t.Slug)
+	}
 	return &t, err
 }
 
@@ -43,6 +59,33 @@ func (s *Service) GetBySlug(ctx context.Context, slug string) (*Tenant, error) {
 	if tx.RowsAffected == 0 {
 		return nil, gorm.ErrRecordNotFound
 	}
+	if strings.TrimSpace(t.PlatformSubdomain) == "" {
+		t.PlatformSubdomain = strings.TrimSpace(t.Slug)
+	}
+	return &t, nil
+}
+
+// GetByPlatformSubdomain returns a tenant by its configured platform subdomain.
+func (s *Service) GetByPlatformSubdomain(ctx context.Context, subdomain string) (*Tenant, error) {
+	subdomain = strings.TrimSpace(strings.ToLower(subdomain))
+	if subdomain == "" {
+		return nil, gorm.ErrRecordNotFound
+	}
+
+	var t Tenant
+	tx := s.db.WithContext(ctx).
+		Where("(platform_subdomain = ?) OR ((platform_subdomain IS NULL OR platform_subdomain = '') AND slug = ?)", subdomain, subdomain).
+		Limit(1).
+		Find(&t)
+	if tx.Error != nil {
+		return nil, tx.Error
+	}
+	if tx.RowsAffected == 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	if strings.TrimSpace(t.PlatformSubdomain) == "" {
+		t.PlatformSubdomain = strings.TrimSpace(t.Slug)
+	}
 	return &t, nil
 }
 
@@ -55,6 +98,9 @@ func (s *Service) GetByDomain(ctx context.Context, domain string) (*Tenant, erro
 	}
 	var t Tenant
 	err = s.db.WithContext(ctx).First(&t, td.TenantID).Error
+	if err == nil && strings.TrimSpace(t.PlatformSubdomain) == "" {
+		t.PlatformSubdomain = strings.TrimSpace(t.Slug)
+	}
 	return &t, err
 }
 
@@ -62,19 +108,35 @@ func (s *Service) GetByDomain(ctx context.Context, domain string) (*Tenant, erro
 func (s *Service) GetByID(ctx context.Context, id uint64) (*Tenant, error) {
 	var t Tenant
 	err := s.db.WithContext(ctx).Preload("Domains").First(&t, id).Error
+	if isMissingTenantDomainsTableErr(err) {
+		err = s.db.WithContext(ctx).First(&t, id).Error
+	}
+	if err == nil && strings.TrimSpace(t.PlatformSubdomain) == "" {
+		t.PlatformSubdomain = strings.TrimSpace(t.Slug)
+	}
 	return &t, err
+}
+
+func isMissingTenantDomainsTableErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "tenant_domains") &&
+		(strings.Contains(msg, "no such table") || strings.Contains(msg, "doesn't exist"))
 }
 
 // CreateForCreator creates a tenant for a newly approved creator.
 func (s *Service) CreateForCreator(ctx context.Context, creatorID uint64, slug, name string) (*Tenant, error) {
 	t := &Tenant{
-		UUID:      uuid.New().String(),
-		CreatorID: creatorID,
-		Slug:      slug,
-		Name:      name,
-		Plan:      "free",
-		Status:    "active",
-		Language:  "zh",
+		UUID:              uuid.New().String(),
+		CreatorID:         creatorID,
+		Slug:              slug,
+		PlatformSubdomain: slug,
+		Name:              name,
+		Plan:              "free",
+		Status:            "active",
+		Language:          "zh",
 	}
 	err := s.db.WithContext(ctx).Create(t).Error
 	return t, err
@@ -115,6 +177,23 @@ func (s *Service) UpdateSite(ctx context.Context, tenantID uint64, req *UpdateSi
 	}
 	if req.PerPage != nil {
 		updates["per_page"] = *req.PerPage
+	}
+	if req.PlatformSubdomain != nil {
+		normalized, err := normalizePlatformSubdomain(*req.PlatformSubdomain)
+		if err != nil {
+			return nil, err
+		}
+		var count int64
+		if err := s.db.WithContext(ctx).
+			Model(&Tenant{}).
+			Where("id <> ? AND platform_subdomain = ? AND deleted_at IS NULL", tenantID, normalized).
+			Count(&count).Error; err != nil {
+			return nil, err
+		}
+		if count > 0 {
+			return nil, fmt.Errorf("子域名前缀已被占用")
+		}
+		updates["platform_subdomain"] = normalized
 	}
 	if req.Settings != nil {
 		updates["settings"] = *req.Settings
@@ -440,11 +519,19 @@ func localizationFromSettings(settings map[string]interface{}, fallbackLang stri
 func (s *Service) ListDomains(ctx context.Context, tenantID uint64) ([]TenantDomain, error) {
 	var domains []TenantDomain
 	err := s.db.WithContext(ctx).Where("tenant_id = ?", tenantID).Find(&domains).Error
+	for i := range domains {
+		s.decorateDomainVerificationRecord(&domains[i])
+	}
 	return domains, err
 }
 
 // AddDomain adds a custom domain to a tenant.
 func (s *Service) AddDomain(ctx context.Context, tenantID uint64, domain string) (*TenantDomain, error) {
+	domain = normalizeDomainName(domain)
+	if domain == "" {
+		return nil, fmt.Errorf("域名不能为空")
+	}
+
 	// Check domain limit by plan
 	t, err := s.GetByID(ctx, tenantID)
 	if err != nil {
@@ -465,6 +552,7 @@ func (s *Service) AddDomain(ctx context.Context, tenantID uint64, domain string)
 		SSLStatus:   "pending",
 	}
 	err = s.db.WithContext(ctx).Create(td).Error
+	s.decorateDomainVerificationRecord(td)
 	return td, err
 }
 
@@ -485,10 +573,37 @@ func (s *Service) VerifyDomain(ctx context.Context, tenantID uint64, domainID ui
 		return nil, err
 	}
 
-	// TODO: Implement actual DNS TXT record verification
-	// For now, just update the status to verifying
-	err = s.db.WithContext(ctx).Model(&td).Update("ssl_status", "verifying").Error
-	return &td, err
+	now := time.Now()
+	hasToken, verifyHost, txtErr := s.verifyDomainTXT(ctx, td.Domain, td.VerifyToken)
+
+	updates := map[string]interface{}{
+		"last_check_at": now,
+	}
+	if hasToken {
+		updates["ssl_status"] = "active"
+		updates["verified_at"] = now
+	} else if txtErr != nil {
+		updates["ssl_status"] = "failed"
+	} else {
+		updates["ssl_status"] = "pending"
+	}
+
+	if err := s.db.WithContext(ctx).Model(&TenantDomain{}).Where("id = ?", td.ID).Updates(updates).Error; err != nil {
+		return nil, err
+	}
+
+	if err := s.db.WithContext(ctx).First(&td, td.ID).Error; err != nil {
+		return nil, err
+	}
+	s.decorateDomainVerificationRecord(&td)
+
+	if txtErr != nil {
+		return nil, fmt.Errorf("DNS 查询失败: %w", txtErr)
+	}
+	if !hasToken {
+		return nil, fmt.Errorf("%w: 请为 %s 添加 TXT 记录，值为 %s", ErrDomainTXTRecordNotFound, verifyHost, td.VerifyToken)
+	}
+	return &td, nil
 }
 
 func (s *Service) maxDomainsForPlan(plan string) int {
@@ -500,6 +615,94 @@ func (s *Service) maxDomainsForPlan(plan string) int {
 	default:
 		return 0
 	}
+}
+
+func defaultLookupTXT(ctx context.Context, host string) ([]string, error) {
+	resolver := net.Resolver{}
+	return resolver.LookupTXT(ctx, host)
+}
+
+func normalizeDomainName(domain string) string {
+	d := strings.ToLower(strings.TrimSpace(domain))
+	d = strings.TrimPrefix(d, "https://")
+	d = strings.TrimPrefix(d, "http://")
+	if idx := strings.IndexByte(d, '/'); idx >= 0 {
+		d = d[:idx]
+	}
+	if idx := strings.IndexByte(d, ':'); idx >= 0 {
+		d = d[:idx]
+	}
+	return strings.TrimSpace(d)
+}
+
+func (s *Service) verifyDomainTXT(ctx context.Context, domain, token string) (bool, string, error) {
+	verifyHost := "_cms-verify." + domain
+	records, err := s.lookupTXT(ctx, verifyHost)
+	if err != nil {
+		var dnsErr *net.DNSError
+		if errors.As(err, &dnsErr) && (dnsErr.IsNotFound || dnsErr.Err == "no such host") {
+			return false, verifyHost, nil
+		}
+		// Fallback once to root domain TXT.
+		rootRecords, rootErr := s.lookupTXT(ctx, domain)
+		if rootErr != nil {
+			return false, verifyHost, err
+		}
+		for _, rec := range rootRecords {
+			if normalizeTXTValue(rec) == token {
+				return true, verifyHost, nil
+			}
+		}
+		return false, verifyHost, nil
+	}
+
+	for _, rec := range records {
+		if normalizeTXTValue(rec) == token {
+			return true, verifyHost, nil
+		}
+	}
+	return false, verifyHost, nil
+}
+
+func normalizeTXTValue(s string) string {
+	return strings.Trim(strings.TrimSpace(s), "\"")
+}
+
+func normalizePlatformSubdomain(input string) (string, error) {
+	v := strings.TrimSpace(strings.ToLower(input))
+	if v == "" {
+		return "", fmt.Errorf("子域名前缀不能为空")
+	}
+	if len(v) > 64 {
+		return "", fmt.Errorf("子域名前缀长度不能超过 64")
+	}
+	if strings.HasPrefix(v, "-") || strings.HasSuffix(v, "-") {
+		return "", fmt.Errorf("子域名前缀不能以 - 开头或结尾")
+	}
+	if v == "www" {
+		return "", fmt.Errorf("子域名前缀不能使用保留值 www")
+	}
+	for _, ch := range v {
+		isAlpha := ch >= 'a' && ch <= 'z'
+		isDigit := ch >= '0' && ch <= '9'
+		if !isAlpha && !isDigit && ch != '-' {
+			return "", fmt.Errorf("子域名前缀仅支持小写字母、数字和连字符 -")
+		}
+	}
+	return v, nil
+}
+
+func (s *Service) decorateDomainVerificationRecord(td *TenantDomain) {
+	if td == nil {
+		return
+	}
+	domain := normalizeDomainName(td.Domain)
+	if domain == "" {
+		return
+	}
+	td.VerifyRecordType = "TXT"
+	td.VerifyRecordName = "_cms-verify." + domain
+	td.VerifyRecordValue = td.VerifyToken
 }
 
 // ─────────────────────────── Theme Marketplace (Public) ───────────────────────────

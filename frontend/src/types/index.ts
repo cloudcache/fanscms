@@ -340,6 +340,7 @@ export interface Tenant {
   uuid: string;
   creator_id: number;
   slug: string;
+  platform_subdomain?: string;
   name: string;
   tagline?: string;
   description?: string;
@@ -369,6 +370,9 @@ export interface Tenant {
   suspend_reason?: string;
   suspend_message?: string;
   settings?: string;
+  default_domain?: string;
+  default_site_url?: string;
+  creator_profile_url?: string;
   domains?: TenantDomain[];
   creator?: { id: number; username: string; display_name: string; avatar_url: string };
   created_at: string;
@@ -381,6 +385,9 @@ export interface TenantDomain {
   domain: string;
   is_primary: boolean;
   verify_token: string;
+  verify_record_type?: string;
+  verify_record_name?: string;
+  verify_record_value?: string;
   ssl_status: 'pending' | 'verifying' | 'provisioning' | 'active' | 'failed';
   verified_at?: string;
   last_check_at?: string;
