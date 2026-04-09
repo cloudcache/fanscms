@@ -1062,43 +1062,30 @@ func (b *SSGBuilder) buildStaticPages(site *template.SiteContext) error {
 }
 
 func (b *SSGBuilder) writeHomeEntryRedirect(site *template.SiteContext, contents []ContentRecord) error {
-	hasHome := false
-	hasZh := false
-	hasEn := false
-
-	for _, c := range contents {
-		switch strings.ToLower(strings.TrimSpace(c.Slug)) {
-		case "home":
-			hasHome = true
-		case "home-zh":
-			hasZh = true
-		case "home-en":
-			hasEn = true
-		}
+	homeMap, defaultLang, autoDetect, err := b.resolveHomeEntry(site, contents)
+	if err != nil {
+		return err
 	}
-
-	// No explicit home slug configured: keep root list page behavior.
-	if !hasHome && !hasZh && !hasEn {
+	if len(homeMap) == 0 {
 		return nil
 	}
 
-	fallback := "/"
-	switch {
-	case strings.HasPrefix(strings.ToLower(site.Language), "zh") && hasZh:
-		fallback = "/home-zh/"
-	case strings.HasPrefix(strings.ToLower(site.Language), "en") && hasEn:
-		fallback = "/home-en/"
-	case hasZh:
-		fallback = "/home-zh/"
-	case hasEn:
-		fallback = "/home-en/"
-	case hasHome:
-		fallback = "/home/"
+	supported := make([]string, 0, len(homeMap))
+	for lang := range homeMap {
+		supported = append(supported, lang)
 	}
+	sort.Strings(supported)
 
-	if fallback == "/" {
+	fallbackPath := homeMap[defaultLang]
+	if fallbackPath == "" && len(supported) > 0 {
+		fallbackPath = homeMap[supported[0]]
+	}
+	if fallbackPath == "" {
 		return nil
 	}
+
+	homeMapJSON, _ := json.Marshal(homeMap)
+	supportedJSON, _ := json.Marshal(supported)
 
 	redirectHTML := fmt.Sprintf(`<!doctype html>
 <html lang="en">
@@ -1110,18 +1097,69 @@ func (b *SSGBuilder) writeHomeEntryRedirect(site *template.SiteContext, contents
   <meta http-equiv="refresh" content="0;url=%s" />
   <script>
     (function () {
-      var hasZh = %t;
-      var hasEn = %t;
+      var homeMap = %s;
+      var supported = %s;
+      var defaultLang = %q;
+      var autoDetect = %t;
       var fallback = %q;
-      var nav = (navigator.language || "").toLowerCase();
-      var target = fallback;
-      if (hasZh && hasEn) {
-        target = nav.indexOf("zh") === 0 ? "/home-zh/" : "/home-en/";
-      } else if (hasZh) {
-        target = "/home-zh/";
-      } else if (hasEn) {
-        target = "/home-en/";
+
+      function normalizeLang(raw) {
+        if (!raw) return "";
+        raw = String(raw).toLowerCase().replace("_", "-").trim();
+        if (!raw) return "";
+        if (homeMap[raw]) return raw;
+        var shortCode = raw.split("-")[0];
+        if (homeMap[shortCode]) return shortCode;
+        return "";
       }
+
+      function getQueryLang() {
+        try {
+          var qs = new URLSearchParams(window.location.search || "");
+          return normalizeLang(qs.get("lang"));
+        } catch (e) {
+          return "";
+        }
+      }
+
+      function getCookieLang() {
+        var match = document.cookie.match(/(?:^|;\s*)site_lang=([^;]+)/);
+        return normalizeLang(match ? decodeURIComponent(match[1]) : "");
+      }
+
+      function getStorageLang() {
+        try {
+          return normalizeLang(window.localStorage.getItem("site_lang"));
+        } catch (e) {
+          return "";
+        }
+      }
+
+      function getAcceptLang() {
+        if (!autoDetect) return "";
+        var langs = navigator.languages && navigator.languages.length
+          ? navigator.languages
+          : [navigator.language || ""];
+        for (var i = 0; i < langs.length; i++) {
+          var normalized = normalizeLang(langs[i]);
+          if (normalized) return normalized;
+        }
+        return "";
+      }
+
+      var lang = getQueryLang();
+      var fromQuery = !!lang;
+      if (!lang) lang = getStorageLang() || getCookieLang();
+      if (!lang) lang = getAcceptLang();
+      if (!lang) lang = normalizeLang(defaultLang);
+      if (!lang && supported.length) lang = supported[0];
+
+      var target = homeMap[lang] || fallback;
+      if (fromQuery && lang) {
+        try { window.localStorage.setItem("site_lang", lang); } catch (e) {}
+        document.cookie = "site_lang=" + encodeURIComponent(lang) + ";path=/;max-age=31536000";
+      }
+
       if (target && target !== "/" && window.location.pathname !== target) {
         window.location.replace(target);
       }
@@ -1132,9 +1170,107 @@ func (b *SSGBuilder) writeHomeEntryRedirect(site *template.SiteContext, contents
   <p>Redirecting to <a href="%s">%s</a> ...</p>
 </body>
 </html>
-`, stdhtml.EscapeString(site.Title), fallback, hasZh, hasEn, fallback, fallback, fallback)
+`, stdhtml.EscapeString(site.Title), fallbackPath, string(homeMapJSON), string(supportedJSON), defaultLang, autoDetect, fallbackPath, fallbackPath, fallbackPath)
 
 	return writeFile(filepath.Join(b.outputDir, "index.html"), redirectHTML)
+}
+
+func (b *SSGBuilder) resolveHomeEntry(site *template.SiteContext, contents []ContentRecord) (map[string]string, string, bool, error) {
+	slugSet := make(map[string]struct{}, len(contents))
+	for _, c := range contents {
+		slug := strings.TrimSpace(strings.ToLower(c.Slug))
+		if slug != "" {
+			slugSet[slug] = struct{}{}
+		}
+	}
+
+	defaultLang := normalizeLangCode(site.Language)
+	if defaultLang == "" {
+		defaultLang = "zh"
+	}
+
+	if b.tenantCfg != nil && strings.TrimSpace(b.tenantCfg.Settings) != "" {
+		type localization struct {
+			Enabled            bool              `json:"enabled"`
+			SupportedLanguages []string          `json:"supported_languages"`
+			DefaultLanguage    string            `json:"default_language"`
+			AutoDetect         bool              `json:"auto_detect"`
+			HomeSlugs          map[string]string `json:"home_slugs"`
+		}
+		var settings struct {
+			Localization localization `json:"localization"`
+		}
+		if err := json.Unmarshal([]byte(b.tenantCfg.Settings), &settings); err == nil {
+			loc := settings.Localization
+			if len(loc.SupportedLanguages) > 0 && len(loc.HomeSlugs) > 0 {
+				homeMap := make(map[string]string)
+				supported := make([]string, 0, len(loc.SupportedLanguages))
+				seen := make(map[string]struct{}, len(loc.SupportedLanguages))
+				for _, raw := range loc.SupportedLanguages {
+					lang := normalizeLangCode(raw)
+					if lang == "" {
+						continue
+					}
+					if _, ok := seen[lang]; ok {
+						continue
+					}
+					seen[lang] = struct{}{}
+					supported = append(supported, lang)
+				}
+				if len(supported) > 0 {
+					for _, lang := range supported {
+						slug := strings.TrimSpace(strings.ToLower(loc.HomeSlugs[lang]))
+						if slug == "" {
+							return nil, "", false, fmt.Errorf("localization.home_slugs.%s is empty", lang)
+						}
+						if _, ok := slugSet[slug]; !ok {
+							return nil, "", false, fmt.Errorf("localization.home_slugs.%s points to missing page: %s", lang, slug)
+						}
+						homeMap[lang] = "/" + slug + "/"
+					}
+
+					defaultLang = normalizeLangCode(loc.DefaultLanguage)
+					if defaultLang == "" {
+						defaultLang = supported[0]
+					}
+					if _, ok := homeMap[defaultLang]; !ok {
+						return nil, "", false, fmt.Errorf("localization.default_language %q has no home slug mapping", defaultLang)
+					}
+					return homeMap, defaultLang, loc.AutoDetect, nil
+				}
+			}
+		}
+	}
+
+	// Backward-compatible fallback: infer from classic slugs (home/home-zh/home-en).
+	homeMap := make(map[string]string)
+	if _, ok := slugSet["home-zh"]; ok {
+		homeMap["zh"] = "/home-zh/"
+	}
+	if _, ok := slugSet["home-en"]; ok {
+		homeMap["en"] = "/home-en/"
+	}
+	if _, ok := slugSet["home"]; ok {
+		if _, hasDefault := homeMap[defaultLang]; !hasDefault {
+			homeMap[defaultLang] = "/home/"
+		}
+	}
+	if len(homeMap) == 0 {
+		return nil, "", false, nil
+	}
+	if _, ok := homeMap[defaultLang]; !ok {
+		for lang := range homeMap {
+			defaultLang = lang
+			break
+		}
+	}
+	return homeMap, defaultLang, len(homeMap) > 1, nil
+}
+
+func normalizeLangCode(raw string) string {
+	lang := strings.TrimSpace(strings.ToLower(raw))
+	lang = strings.ReplaceAll(lang, "_", "-")
+	return lang
 }
 
 // ---------------------------------------------------------------------------

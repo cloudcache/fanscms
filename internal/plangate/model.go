@@ -6,10 +6,10 @@ import (
 
 // CreatorPlan represents an admin-defined tier for creators.
 type CreatorPlan struct {
-	ID          uint      `gorm:"primaryKey;autoIncrement" json:"id"`
-	Name        string    `gorm:"type:varchar(64)" json:"name"`
-	Slug        string    `gorm:"type:varchar(64);uniqueIndex" json:"slug"`
-	Description *string   `gorm:"type:text" json:"description,omitempty"`
+	ID          uint    `gorm:"primaryKey;autoIncrement" json:"id"`
+	Name        string  `gorm:"type:varchar(64)" json:"name"`
+	Slug        string  `gorm:"type:varchar(64);uniqueIndex" json:"slug"`
+	Description *string `gorm:"type:text" json:"description,omitempty"`
 
 	// Pricing
 	Price        float64 `gorm:"type:decimal(10,2);default:0" json:"price"`
@@ -21,9 +21,9 @@ type CreatorPlan struct {
 	Features string `gorm:"type:json;not null" json:"features"`
 
 	// Display
-	SortOrder uint `gorm:"default:0" json:"sort_order"`
-	IsDefault bool `gorm:"default:false" json:"is_default"`
-	Highlight bool `gorm:"default:false" json:"highlight"`
+	SortOrder uint   `gorm:"default:0" json:"sort_order"`
+	IsDefault bool   `gorm:"default:false" json:"is_default"`
+	Highlight bool   `gorm:"default:false" json:"highlight"`
 	Status    string `gorm:"type:varchar(20);default:active" json:"status"` // active|inactive|archived
 
 	CreatedAt time.Time `json:"created_at"`
@@ -85,10 +85,10 @@ func (VisitorPlan) TableName() string { return "visitor_plans" }
 
 // VisitorSubscription records a reader's subscription to a creator's plan.
 type VisitorSubscription struct {
-	ID       uint64 `gorm:"primaryKey;autoIncrement" json:"id"`
-	TenantID uint64 `json:"tenant_id"`
-	UserID   int64  `json:"user_id"` // signed to match users.id (bigint)
-	PlanID   uint   `json:"plan_id"`
+	ID       uint64  `gorm:"primaryKey;autoIncrement" json:"id"`
+	TenantID uint64  `json:"tenant_id"`
+	UserID   int64   `json:"user_id"` // signed to match users.id (bigint)
+	PlanID   uint    `json:"plan_id"`
 	OrderID  *uint64 `json:"order_id,omitempty"`
 
 	Status      string     `gorm:"type:varchar(20);default:active" json:"status"`
@@ -122,37 +122,38 @@ type PlanFeatures struct {
 	PaidThemes     bool `json:"paid_themes"`
 	APIAccess      bool `json:"api_access"`
 	PriorityBuild  bool `json:"priority_build"`
+	MultiLanguage  bool `json:"multi_language"`
 }
 
 // ──────────────────── Request DTOs ────────────────────
 
 // CreateCreatorPlanRequest is the body for POST /admin/creator-plans.
 type CreateCreatorPlanRequest struct {
-	Name         string  `json:"name" binding:"required,max=64"`
-	Slug         string  `json:"slug" binding:"required,max=64"`
-	Description  *string `json:"description"`
-	Price        float64 `json:"price" binding:"min=0"`
-	Currency     string  `json:"currency" binding:"omitempty,max=8"`
-	BillingCycle string  `json:"billing_cycle" binding:"required,oneof=monthly quarterly yearly lifetime free"`
-	TrialDays    uint    `json:"trial_days"`
+	Name         string       `json:"name" binding:"required,max=64"`
+	Slug         string       `json:"slug" binding:"required,max=64"`
+	Description  *string      `json:"description"`
+	Price        float64      `json:"price" binding:"min=0"`
+	Currency     string       `json:"currency" binding:"omitempty,max=8"`
+	BillingCycle string       `json:"billing_cycle" binding:"required,oneof=monthly quarterly yearly lifetime free"`
+	TrialDays    uint         `json:"trial_days"`
 	Features     PlanFeatures `json:"features" binding:"required"`
-	SortOrder    uint    `json:"sort_order"`
-	IsDefault    bool    `json:"is_default"`
-	Highlight    bool    `json:"highlight"`
+	SortOrder    uint         `json:"sort_order"`
+	IsDefault    bool         `json:"is_default"`
+	Highlight    bool         `json:"highlight"`
 }
 
 // UpdateCreatorPlanRequest is the body for PUT /admin/creator-plans/:id.
 type UpdateCreatorPlanRequest struct {
-	Name         *string  `json:"name" binding:"omitempty,max=64"`
-	Description  *string  `json:"description"`
-	Price        *float64 `json:"price" binding:"omitempty,min=0"`
-	Currency     *string  `json:"currency" binding:"omitempty,max=8"`
-	BillingCycle *string  `json:"billing_cycle" binding:"omitempty,oneof=monthly quarterly yearly lifetime free"`
-	TrialDays    *uint    `json:"trial_days"`
+	Name         *string       `json:"name" binding:"omitempty,max=64"`
+	Description  *string       `json:"description"`
+	Price        *float64      `json:"price" binding:"omitempty,min=0"`
+	Currency     *string       `json:"currency" binding:"omitempty,max=8"`
+	BillingCycle *string       `json:"billing_cycle" binding:"omitempty,oneof=monthly quarterly yearly lifetime free"`
+	TrialDays    *uint         `json:"trial_days"`
 	Features     *PlanFeatures `json:"features"`
-	SortOrder    *uint    `json:"sort_order"`
-	IsDefault    *bool    `json:"is_default"`
-	Highlight    *bool    `json:"highlight"`
+	SortOrder    *uint         `json:"sort_order"`
+	IsDefault    *bool         `json:"is_default"`
+	Highlight    *bool         `json:"highlight"`
 }
 
 // AssignPlanRequest is the body for POST /admin/tenants/:id/assign-plan.

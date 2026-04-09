@@ -3,7 +3,9 @@ package main
 import (
 	"fmt"
 	"log"
+	"net/http"
 	"os"
+	"strings"
 
 	"cms/internal/admin"
 	"cms/internal/audit"
@@ -58,6 +60,13 @@ func main() {
 	if cfg.Database.DSN == "" {
 		log.Fatalf("Database DSN is empty! Set DB_DSN env var or configure database.dsn in config.yaml")
 	}
+	if cfg.Caddy.OnDemandEnabled && strings.TrimSpace(cfg.Caddy.OnDemandAskURL) == "" {
+		baseAsk := fmt.Sprintf("http://%s/api/v1/internal/caddy/on-demand-check", cfg.Caddy.BackendAddr)
+		if token := strings.TrimSpace(cfg.Caddy.OnDemandAskToken); token != "" {
+			baseAsk = baseAsk + "?token=" + token
+		}
+		cfg.Caddy.OnDemandAskURL = baseAsk
+	}
 
 	// Connect database
 	db, err := gorm.Open(mysql.Open(cfg.Database.DSN), &gorm.Config{})
@@ -111,20 +120,34 @@ func main() {
 	tenantService := tenant.NewService(db)
 
 	// Init Caddy manager for custom domain SSL provisioning
-	caddyManager := caddy.NewManager(caddy.Config{
-		AdminAPI:     cfg.Caddy.AdminAPI,
-		BackendAddr:  cfg.Caddy.BackendAddr,
-		FrontendAddr: cfg.Caddy.FrontendAddr,
-		Enabled:      cfg.Caddy.Enabled,
-	})
+	caddyCfg := caddy.Config{
+		AdminAPI:            cfg.Caddy.AdminAPI,
+		BackendAddr:         cfg.Caddy.BackendAddr,
+		FrontendAddr:        cfg.Caddy.FrontendAddr,
+		PublicRoot:          cfg.Caddy.PublicRoot,
+		Enabled:             cfg.Caddy.Enabled,
+		OnDemandEnabled:     cfg.Caddy.OnDemandEnabled,
+		OnDemandAskURL:      cfg.Caddy.OnDemandAskURL,
+		OnDemandAskToken:    cfg.Caddy.OnDemandAskToken,
+		OnDemandRateLimit:   cfg.Caddy.OnDemandRateLimit,
+		OnDemandAllowedIPs:  cfg.Caddy.OnDemandAllowedIPs,
+		OnDemandAllowSuffix: cfg.Caddy.OnDemandAllowSuffix,
+	}
+	caddyManager := caddy.NewManager(caddyCfg)
+	caddyAskValidator := caddy.NewAskValidator(db, caddyCfg)
 	// Sync existing verified domains on startup
 	if cfg.Caddy.Enabled {
-		var verifiedDomains []string
-		db.Raw("SELECT domain FROM tenant_domains WHERE ssl_status = 'active'").Scan(&verifiedDomains)
+		var verifiedDomains []caddy.DomainBinding
+		db.Raw(`
+			SELECT td.domain AS domain, t.slug AS tenant_slug
+			FROM tenant_domains td
+			JOIN tenants t ON t.id = td.tenant_id AND t.deleted_at IS NULL
+			WHERE td.ssl_status = 'active'`,
+		).Scan(&verifiedDomains)
 		if err := caddyManager.SyncDomains(verifiedDomains); err != nil {
 			log.Printf("WARNING: failed to sync Caddy domains: %v", err)
 		} else {
-			log.Printf("Caddy: synced %d domains", len(verifiedDomains))
+			log.Printf("Caddy: synced %d domain bindings", len(verifiedDomains))
 		}
 	}
 	contentService.SetModerator(moderationResolver)
@@ -269,6 +292,30 @@ func main() {
 	{
 		internal.POST("/build", renderHandler.TriggerBuild)
 		internal.POST("/cache-purge", renderHandler.CachePurge)
+		internal.GET("/caddy/on-demand-check", func(c *gin.Context) {
+			if strings.TrimSpace(cfg.Caddy.OnDemandAskToken) != "" {
+				if c.Query("token") != cfg.Caddy.OnDemandAskToken {
+					c.JSON(http.StatusUnauthorized, gin.H{"code": 40101, "message": "invalid ask token"})
+					return
+				}
+			}
+
+			domain := strings.TrimSpace(c.Query("domain"))
+			decision, err := caddyAskValidator.Check(c.Request.Context(), c.ClientIP(), domain)
+			if err != nil {
+				log.Printf("caddy ask check error: domain=%s ip=%s err=%v", domain, c.ClientIP(), err)
+				c.JSON(http.StatusInternalServerError, gin.H{"code": 50001, "message": "ask validation error"})
+				return
+			}
+			if !decision.Allowed {
+				log.Printf("caddy ask denied: domain=%s ip=%s reason=%s", domain, c.ClientIP(), decision.Reason)
+				c.JSON(http.StatusForbidden, gin.H{"code": 40301, "message": decision.Reason})
+				return
+			}
+
+			log.Printf("caddy ask allowed: domain=%s ip=%s", domain, c.ClientIP())
+			c.JSON(http.StatusOK, gin.H{"code": 0, "message": "ok"})
+		})
 	}
 
 	// Health check

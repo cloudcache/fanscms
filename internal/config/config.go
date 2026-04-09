@@ -56,10 +56,17 @@ type PayPalConfig struct {
 }
 
 type CaddyConfig struct {
-	AdminAPI     string `yaml:"admin_api"`     // Caddy admin API URL
-	BackendAddr  string `yaml:"backend_addr"`  // Backend upstream address
-	FrontendAddr string `yaml:"frontend_addr"` // Frontend upstream address
-	Enabled      bool   `yaml:"enabled"`       // If false, Caddy integration is disabled
+	AdminAPI            string   `yaml:"admin_api"`              // Caddy admin API URL
+	BackendAddr         string   `yaml:"backend_addr"`           // Backend upstream address
+	FrontendAddr        string   `yaml:"frontend_addr"`          // Legacy frontend upstream fallback
+	PublicRoot          string   `yaml:"public_root"`            // Static output base path
+	Enabled             bool     `yaml:"enabled"`                // If false, Caddy integration is disabled
+	OnDemandEnabled     bool     `yaml:"on_demand_enabled"`      // Enable on-demand TLS policy
+	OnDemandAskURL      string   `yaml:"on_demand_ask_url"`      // Ask endpoint URL
+	OnDemandAskToken    string   `yaml:"on_demand_ask_token"`    // Shared token for ask endpoint
+	OnDemandRateLimit   int      `yaml:"on_demand_rate_limit"`   // Ask requests per minute per source
+	OnDemandAllowedIPs  []string `yaml:"on_demand_allowed_ips"`  // Allowed source IP/CIDR list for ask endpoint
+	OnDemandAllowSuffix []string `yaml:"on_demand_allow_suffix"` // Optional allowed domain suffix list
 }
 
 type RabbitMQConfig struct {
@@ -225,6 +232,9 @@ func setDefaults(cfg *Config) {
 	}
 	if cfg.Caddy.FrontendAddr == "" {
 		cfg.Caddy.FrontendAddr = "localhost:3000"
+	}
+	if cfg.Caddy.PublicRoot == "" {
+		cfg.Caddy.PublicRoot = "./public"
 	}
 	_ = strings.ToLower // prevent unused import
 }

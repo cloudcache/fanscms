@@ -245,6 +245,24 @@ type UpdateSEORequest struct {
 	OGImage         *string `json:"og_image" binding:"omitempty,url"`
 }
 
+// LocalizationSettings represents tenant-level language entry configuration.
+type LocalizationSettings struct {
+	Enabled            bool              `json:"enabled"`
+	SupportedLanguages []string          `json:"supported_languages"`
+	DefaultLanguage    string            `json:"default_language"`
+	AutoDetect         bool              `json:"auto_detect"`
+	HomeSlugs          map[string]string `json:"home_slugs"`
+}
+
+// UpdateLocalizationRequest is the body for PUT /creator/site/localization.
+type UpdateLocalizationRequest struct {
+	Enabled            *bool             `json:"enabled"`
+	SupportedLanguages []string          `json:"supported_languages"`
+	DefaultLanguage    string            `json:"default_language"`
+	AutoDetect         *bool             `json:"auto_detect"`
+	HomeSlugs          map[string]string `json:"home_slugs"`
+}
+
 // AddDomainRequest is the body for POST /creator/domains
 type AddDomainRequest struct {
 	Domain string `json:"domain" binding:"required,fqdn"`

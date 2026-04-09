@@ -84,7 +84,8 @@ func ParseFeatures(featuresJSON string) (PlanFeatures, error) {
 }
 
 // CanUseFeature checks if a boolean feature is enabled for the tenant's plan.
-// Boolean features: custom_payment, custom_ads, custom_branding, paid_themes, api_access, priority_build.
+// Boolean features: custom_payment, custom_ads, custom_branding, paid_themes,
+// api_access, priority_build, multi_language.
 func (g *Gate) CanUseFeature(ctx context.Context, tenantID uint64, feature string) (*GateResult, error) {
 	plan, err := g.GetTenantPlan(ctx, tenantID)
 	if err != nil {
@@ -255,6 +256,8 @@ func getBoolFeature(f PlanFeatures, name string) bool {
 		return f.APIAccess
 	case "priority_build":
 		return f.PriorityBuild
+	case "multi_language":
+		return f.MultiLanguage
 	default:
 		return false
 	}
@@ -290,6 +293,7 @@ func featureLabel(feature string) string {
 		"paid_themes":     "付费主题",
 		"api_access":      "API 访问",
 		"priority_build":  "优先构建",
+		"multi_language":  "多语言站点",
 	}
 	if l, ok := labels[feature]; ok {
 		return l

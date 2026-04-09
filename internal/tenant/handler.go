@@ -78,6 +78,8 @@ func (h *Handler) RegisterRoutes(
 	creatorGroup.PUT("/site/design", h.RequireCapability("action.design.update"), h.UpdateDesign)
 	creatorGroup.PUT("/site/navigation", h.UpdateNavigation)
 	creatorGroup.PUT("/site/seo", h.UpdateSEO)
+	creatorGroup.GET("/site/localization", h.GetLocalization)
+	creatorGroup.PUT("/site/localization", h.RequireCapability("action.site.localization.update"), h.UpdateLocalization)
 
 	// --- Creator: Domain Management ---
 	creatorGroup.GET("/domains", h.ListDomains)
@@ -323,6 +325,64 @@ func (h *Handler) UpdateSEO(c *gin.Context) {
 	response.Success(c, updated)
 }
 
+// GetLocalization handles GET /creator/site/localization
+func (h *Handler) GetLocalization(c *gin.Context) {
+	tenant, ok := h.getTenant(c)
+	if !ok {
+		return
+	}
+
+	loc, err := h.service.GetLocalization(c.Request.Context(), tenant.ID)
+	if err != nil {
+		response.InternalError(c, "获取多语言配置失败")
+		return
+	}
+	response.Success(c, loc)
+}
+
+// UpdateLocalization handles PUT /creator/site/localization
+func (h *Handler) UpdateLocalization(c *gin.Context) {
+	tenant, ok := h.getTenant(c)
+	if !ok {
+		return
+	}
+
+	var req UpdateLocalizationRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	multiLanguageAllowed := false
+	result, err := h.gate.CanUseFeature(c.Request.Context(), tenant.ID, "multi_language")
+	if err != nil {
+		response.InternalError(c, "校验套餐能力失败")
+		return
+	}
+	multiLanguageAllowed = result.Allowed
+	if len(req.SupportedLanguages) > 1 && !result.Allowed {
+		gateError(c, result)
+		return
+	}
+
+	updated, err := h.service.UpdateLocalization(c.Request.Context(), tenant.ID, &req, multiLanguageAllowed)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+
+	if h.buildPublisher != nil {
+		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "localization_update", build.WithFullRebuild())
+	}
+
+	loc, err := h.service.GetLocalization(c.Request.Context(), updated.ID)
+	if err != nil {
+		response.Success(c, updated)
+		return
+	}
+	response.Success(c, loc)
+}
+
 // ─────────────────────────── Domain Management ───────────────────────────
 
 // ListDomains handles GET /creator/domains
@@ -418,7 +478,7 @@ func (h *Handler) VerifyDomain(c *gin.Context) {
 
 	// If domain is now verified/active, add to Caddy for auto-SSL
 	if domain.SSLStatus == "active" && h.caddy != nil {
-		if caddyErr := h.caddy.AddDomain(domain.Domain); caddyErr != nil {
+		if caddyErr := h.caddy.AddDomainBinding(domain.Domain, tenant.Slug); caddyErr != nil {
 			// Non-fatal: log but don't fail the request
 			c.Set("caddy_warning", caddyErr.Error())
 		}

@@ -1029,6 +1029,35 @@ class ApiClient {
     });
   }
 
+  async creatorGetLocalization() {
+    return this.request<ApiResponse<{
+      enabled: boolean;
+      supported_languages: string[];
+      default_language: string;
+      auto_detect: boolean;
+      home_slugs: Record<string, string>;
+    }>>('/creator/site/localization');
+  }
+
+  async creatorUpdateLocalization(data: {
+    enabled: boolean;
+    supported_languages: string[];
+    default_language: string;
+    auto_detect: boolean;
+    home_slugs: Record<string, string>;
+  }) {
+    return this.request<ApiResponse<{
+      enabled: boolean;
+      supported_languages: string[];
+      default_language: string;
+      auto_detect: boolean;
+      home_slugs: Record<string, string>;
+    }>>('/creator/site/localization', {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
   // ─────────────────────────── Creator: Domain Management ───────────────────────────
 
   async creatorGetDomains() {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -216,6 +217,221 @@ func (s *Service) UpdateSEO(ctx context.Context, tenantID uint64, req *UpdateSEO
 		return nil, err
 	}
 	return s.GetByID(ctx, tenantID)
+}
+
+// GetLocalization returns tenant localization settings with sensible defaults.
+func (s *Service) GetLocalization(ctx context.Context, tenantID uint64) (*LocalizationSettings, error) {
+	t, err := s.GetByID(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+
+	defaultLang := normalizeLanguageCode(t.Language)
+	if defaultLang == "" {
+		defaultLang = "zh"
+	}
+
+	settings := parseSettingsJSON(t.Settings)
+	loc := localizationFromSettings(settings, defaultLang)
+	return &loc, nil
+}
+
+// UpdateLocalization validates and updates tenant localization settings in tenant.settings JSON.
+func (s *Service) UpdateLocalization(ctx context.Context, tenantID uint64, req *UpdateLocalizationRequest, allowMultiLanguage bool) (*Tenant, error) {
+	t, err := s.GetByID(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if req == nil {
+		return nil, fmt.Errorf("请求参数不能为空")
+	}
+
+	defaultLang := normalizeLanguageCode(t.Language)
+	if defaultLang == "" {
+		defaultLang = "zh"
+	}
+
+	loc := LocalizationSettings{
+		Enabled:            req.Enabled != nil && *req.Enabled,
+		SupportedLanguages: normalizeLanguageList(req.SupportedLanguages),
+		DefaultLanguage:    normalizeLanguageCode(req.DefaultLanguage),
+		AutoDetect:         req.AutoDetect != nil && *req.AutoDetect,
+		HomeSlugs:          map[string]string{},
+	}
+
+	if len(loc.SupportedLanguages) == 0 {
+		if loc.DefaultLanguage != "" {
+			loc.SupportedLanguages = []string{loc.DefaultLanguage}
+		} else {
+			loc.SupportedLanguages = []string{defaultLang}
+		}
+	}
+
+	if loc.DefaultLanguage == "" {
+		loc.DefaultLanguage = loc.SupportedLanguages[0]
+	}
+
+	if !containsLanguage(loc.SupportedLanguages, loc.DefaultLanguage) {
+		return nil, fmt.Errorf("default_language 必须在 supported_languages 中")
+	}
+
+	if !allowMultiLanguage && len(loc.SupportedLanguages) > 1 {
+		return nil, fmt.Errorf("当前套餐不支持多语言站点")
+	}
+
+	// Single-language configuration should not be marked as multi-language enabled.
+	if len(loc.SupportedLanguages) <= 1 {
+		loc.Enabled = false
+	}
+
+	for _, lang := range loc.SupportedLanguages {
+		if req.HomeSlugs == nil {
+			return nil, fmt.Errorf("home_slugs 不能为空")
+		}
+		raw := strings.TrimSpace(req.HomeSlugs[lang])
+		if raw == "" {
+			return nil, fmt.Errorf("home_slugs.%s 不能为空", lang)
+		}
+		loc.HomeSlugs[lang] = raw
+	}
+
+	for lang, slug := range loc.HomeSlugs {
+		var count int64
+		if err := s.db.WithContext(ctx).
+			Table("contents").
+			Where("tenant_id = ? AND slug = ? AND type = 'page' AND status = 'published' AND deleted_at IS NULL", tenantID, slug).
+			Count(&count).Error; err != nil {
+			return nil, err
+		}
+		if count == 0 {
+			return nil, fmt.Errorf("home_slugs.%s 指向的页面不存在或未发布: %s", lang, slug)
+		}
+	}
+
+	settings := parseSettingsJSON(t.Settings)
+	settings["localization"] = loc
+
+	data, _ := json.Marshal(settings)
+	settingsStr := string(data)
+	if err := s.db.WithContext(ctx).
+		Model(&Tenant{}).
+		Where("id = ?", tenantID).
+		Update("settings", settingsStr).Error; err != nil {
+		return nil, err
+	}
+	return s.GetByID(ctx, tenantID)
+}
+
+func parseSettingsJSON(raw *string) map[string]interface{} {
+	settings := make(map[string]interface{})
+	if raw == nil || strings.TrimSpace(*raw) == "" {
+		return settings
+	}
+	_ = json.Unmarshal([]byte(*raw), &settings)
+	return settings
+}
+
+func normalizeLanguageCode(in string) string {
+	s := strings.TrimSpace(strings.ToLower(in))
+	s = strings.ReplaceAll(s, "_", "-")
+	return s
+}
+
+func normalizeLanguageList(in []string) []string {
+	out := make([]string, 0, len(in))
+	seen := make(map[string]struct{}, len(in))
+	for _, item := range in {
+		lang := normalizeLanguageCode(item)
+		if lang == "" {
+			continue
+		}
+		if _, ok := seen[lang]; ok {
+			continue
+		}
+		seen[lang] = struct{}{}
+		out = append(out, lang)
+	}
+	return out
+}
+
+func containsLanguage(items []string, target string) bool {
+	target = normalizeLanguageCode(target)
+	for _, item := range items {
+		if normalizeLanguageCode(item) == target {
+			return true
+		}
+	}
+	return false
+}
+
+func localizationFromSettings(settings map[string]interface{}, fallbackLang string) LocalizationSettings {
+	loc := LocalizationSettings{
+		Enabled:            false,
+		SupportedLanguages: []string{fallbackLang},
+		DefaultLanguage:    fallbackLang,
+		AutoDetect:         false,
+		HomeSlugs: map[string]string{
+			fallbackLang: "home",
+		},
+	}
+
+	raw, ok := settings["localization"]
+	if !ok {
+		return loc
+	}
+	obj, ok := raw.(map[string]interface{})
+	if !ok {
+		return loc
+	}
+
+	if v, ok := obj["enabled"].(bool); ok {
+		loc.Enabled = v
+	}
+	if v, ok := obj["auto_detect"].(bool); ok {
+		loc.AutoDetect = v
+	}
+	if v, ok := obj["default_language"].(string); ok {
+		if n := normalizeLanguageCode(v); n != "" {
+			loc.DefaultLanguage = n
+		}
+	}
+
+	if list, ok := obj["supported_languages"].([]interface{}); ok {
+		langs := make([]string, 0, len(list))
+		for _, item := range list {
+			str, _ := item.(string)
+			if n := normalizeLanguageCode(str); n != "" {
+				langs = append(langs, n)
+			}
+		}
+		if normalized := normalizeLanguageList(langs); len(normalized) > 0 {
+			loc.SupportedLanguages = normalized
+		}
+	}
+
+	if !containsLanguage(loc.SupportedLanguages, loc.DefaultLanguage) {
+		loc.DefaultLanguage = loc.SupportedLanguages[0]
+	}
+
+	loc.HomeSlugs = map[string]string{}
+	if rawMap, ok := obj["home_slugs"].(map[string]interface{}); ok {
+		for _, lang := range loc.SupportedLanguages {
+			if slug, ok := rawMap[lang].(string); ok && strings.TrimSpace(slug) != "" {
+				loc.HomeSlugs[lang] = strings.TrimSpace(slug)
+			}
+		}
+	}
+	for _, lang := range loc.SupportedLanguages {
+		if _, ok := loc.HomeSlugs[lang]; !ok {
+			if lang == loc.DefaultLanguage {
+				loc.HomeSlugs[lang] = "home"
+			} else {
+				loc.HomeSlugs[lang] = "home-" + lang
+			}
+		}
+	}
+
+	return loc
 }
 
 // ─────────────────────────── Domain Management ───────────────────────────

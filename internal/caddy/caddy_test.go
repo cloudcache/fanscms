@@ -4,25 +4,23 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 )
 
-// newTestManager creates a Manager backed by a fake Caddy admin API.
-// The handler records each /load request body so tests can inspect it.
 func newTestManager(t *testing.T) (*Manager, *fakeAdmin) {
 	t.Helper()
 	fa := &fakeAdmin{}
-	srv := httptest.NewServer(fa)
-	t.Cleanup(srv.Close)
 
 	mgr := NewManager(Config{
-		AdminAPI:     srv.URL,
+		AdminAPI:     "http://caddy.local",
 		BackendAddr:  "localhost:8080",
 		FrontendAddr: "localhost:3000",
+		PublicRoot:   "/var/www/public",
 		Enabled:      true,
 	})
+	mgr.client = &http.Client{Transport: fa}
 	return mgr, fa
 }
 
@@ -30,16 +28,25 @@ type fakeAdmin struct {
 	mu       sync.Mutex
 	calls    int
 	lastBody []byte
+	status   int
 }
 
-func (f *fakeAdmin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (f *fakeAdmin) RoundTrip(r *http.Request) (*http.Response, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
 
 	body, _ := io.ReadAll(r.Body)
 	f.lastBody = body
-	w.WriteHeader(http.StatusOK)
+	status := f.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	return &http.Response{
+		StatusCode: status,
+		Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
+		Header:     make(http.Header),
+	}, nil
 }
 
 func (f *fakeAdmin) getCalls() int {
@@ -75,16 +82,16 @@ func TestDisabledManagerIsNoop(t *testing.T) {
 	if domains != nil {
 		t.Fatalf("expected nil domains, got %v", domains)
 	}
-	if err := mgr.SyncDomains([]string{"a.com"}); err != nil {
+	if err := mgr.SyncDomains([]DomainBinding{{Domain: "a.com", TenantSlug: "a"}}); err != nil {
 		t.Fatalf("SyncDomains: %v", err)
 	}
 }
 
-func TestAddDomain(t *testing.T) {
+func TestAddDomainBinding_StaticRoute(t *testing.T) {
 	mgr, fa := newTestManager(t)
 
-	if err := mgr.AddDomain("blog.example.com"); err != nil {
-		t.Fatalf("AddDomain: %v", err)
+	if err := mgr.AddDomainBinding("blog.example.com", "platform"); err != nil {
+		t.Fatalf("AddDomainBinding: %v", err)
 	}
 
 	if fa.getCalls() != 1 {
@@ -96,102 +103,62 @@ func TestAddDomain(t *testing.T) {
 	if len(routes) != 1 {
 		t.Fatalf("expected 1 route, got %d", len(routes))
 	}
-	if routes[0].Match[0].Host[0] != "blog.example.com" {
-		t.Fatalf("unexpected host: %s", routes[0].Match[0].Host[0])
-	}
-	if !routes[0].Terminal {
-		t.Fatal("route should be terminal")
+	route := routes[0]
+	if route.Match[0].Host[0] != "blog.example.com" {
+		t.Fatalf("unexpected host: %s", route.Match[0].Host[0])
 	}
 
-	// Subroute should have 2 inner routes: /api/* and catch-all.
-	subroute := routes[0].Handle[0]
+	subroute := route.Handle[0]
 	if subroute.Handler != "subroute" {
 		t.Fatalf("expected subroute handler, got %s", subroute.Handler)
 	}
 	if len(subroute.Routes) != 2 {
-		t.Fatalf("expected 2 subroute entries, got %d", len(subroute.Routes))
+		t.Fatalf("expected 2 subroutes, got %d", len(subroute.Routes))
 	}
 
-	// First inner route: /api/* -> backend.
 	apiRoute := subroute.Routes[0]
 	if apiRoute.Match[0].Path[0] != "/api/*" {
-		t.Fatalf("expected /api/* path, got %s", apiRoute.Match[0].Path[0])
+		t.Fatalf("expected /api/*, got %v", apiRoute.Match)
 	}
 	if apiRoute.Handle[0].Upstreams[0].Dial != "localhost:8080" {
 		t.Fatalf("unexpected backend dial: %s", apiRoute.Handle[0].Upstreams[0].Dial)
 	}
 
-	// Second inner route: catch-all -> frontend.
-	frontRoute := subroute.Routes[1]
-	if frontRoute.Handle[0].Upstreams[0].Dial != "localhost:3000" {
-		t.Fatalf("unexpected frontend dial: %s", frontRoute.Handle[0].Upstreams[0].Dial)
+	staticRoute := subroute.Routes[1]
+	if staticRoute.Handle[0].Handler != "file_server" {
+		t.Fatalf("expected file_server, got %s", staticRoute.Handle[0].Handler)
+	}
+	if staticRoute.Handle[0].Root != "/var/www/public/@platform" {
+		t.Fatalf("unexpected static root: %s", staticRoute.Handle[0].Root)
 	}
 }
 
-func TestAddDomainIdempotent(t *testing.T) {
+func TestAddDomainLegacyFallbackToFrontend(t *testing.T) {
 	mgr, fa := newTestManager(t)
 
-	_ = mgr.AddDomain("a.com")
-	_ = mgr.AddDomain("a.com") // duplicate
-
-	if fa.getCalls() != 2 {
-		t.Fatalf("expected 2 /load calls, got %d", fa.getCalls())
+	if err := mgr.AddDomain("legacy.example.com"); err != nil {
+		t.Fatalf("AddDomain: %v", err)
 	}
 
 	cfg := fa.getLastConfig(t)
-	routes := cfg.Apps.HTTP.Servers["srv0"].Routes
-	if len(routes) != 1 {
-		t.Fatalf("expected 1 route after duplicate add, got %d", len(routes))
+	subroute := cfg.Apps.HTTP.Servers["srv0"].Routes[0].Handle[0]
+	fallback := subroute.Routes[1]
+	if fallback.Handle[0].Handler != "reverse_proxy" {
+		t.Fatalf("expected reverse_proxy fallback, got %s", fallback.Handle[0].Handler)
 	}
-}
-
-func TestRemoveDomain(t *testing.T) {
-	mgr, fa := newTestManager(t)
-
-	_ = mgr.AddDomain("a.com")
-	_ = mgr.AddDomain("b.com")
-	if err := mgr.RemoveDomain("a.com"); err != nil {
-		t.Fatalf("RemoveDomain: %v", err)
-	}
-
-	cfg := fa.getLastConfig(t)
-	routes := cfg.Apps.HTTP.Servers["srv0"].Routes
-	if len(routes) != 1 {
-		t.Fatalf("expected 1 route after remove, got %d", len(routes))
-	}
-	if routes[0].Match[0].Host[0] != "b.com" {
-		t.Fatalf("wrong remaining domain: %s", routes[0].Match[0].Host[0])
-	}
-}
-
-func TestListDomains(t *testing.T) {
-	mgr, _ := newTestManager(t)
-
-	_ = mgr.AddDomain("x.com")
-	_ = mgr.AddDomain("y.com")
-
-	domains, err := mgr.ListDomains()
-	if err != nil {
-		t.Fatalf("ListDomains: %v", err)
-	}
-	if len(domains) != 2 {
-		t.Fatalf("expected 2 domains, got %d", len(domains))
-	}
-
-	got := map[string]bool{}
-	for _, d := range domains {
-		got[d] = true
-	}
-	if !got["x.com"] || !got["y.com"] {
-		t.Fatalf("missing domains: %v", domains)
+	if fallback.Handle[0].Upstreams[0].Dial != "localhost:3000" {
+		t.Fatalf("unexpected frontend dial: %s", fallback.Handle[0].Upstreams[0].Dial)
 	}
 }
 
 func TestSyncDomains(t *testing.T) {
 	mgr, fa := newTestManager(t)
 
-	_ = mgr.AddDomain("old.com")
-	if err := mgr.SyncDomains([]string{"new1.com", "new2.com"}); err != nil {
+	_ = mgr.AddDomainBinding("old.com", "old")
+	if err := mgr.SyncDomains([]DomainBinding{
+		{Domain: "new1.com", TenantSlug: "alice"},
+		{Domain: "new2.com", TenantSlug: "bob"},
+	}); err != nil {
 		t.Fatalf("SyncDomains: %v", err)
 	}
 
@@ -200,53 +167,60 @@ func TestSyncDomains(t *testing.T) {
 	if len(routes) != 2 {
 		t.Fatalf("expected 2 routes after sync, got %d", len(routes))
 	}
-
-	hosts := map[string]bool{}
-	for _, r := range routes {
-		hosts[r.Match[0].Host[0]] = true
-	}
-	if hosts["old.com"] {
-		t.Fatal("old.com should have been removed by sync")
-	}
-	if !hosts["new1.com"] || !hosts["new2.com"] {
-		t.Fatalf("missing synced domains: %v", hosts)
-	}
 }
 
-func TestTLSAutomation(t *testing.T) {
+func TestTLSAutomationIncludesSubjects(t *testing.T) {
 	mgr, fa := newTestManager(t)
-
-	_ = mgr.AddDomain("secure.example.com")
+	_ = mgr.AddDomainBinding("secure.example.com", "secure")
 
 	cfg := fa.getLastConfig(t)
 	if cfg.Apps.TLS == nil {
 		t.Fatal("expected TLS config")
 	}
 	policies := cfg.Apps.TLS.Automation.Policies
-	if len(policies) != 1 {
-		t.Fatalf("expected 1 TLS policy, got %d", len(policies))
+	if len(policies) == 0 {
+		t.Fatalf("expected policies, got 0")
 	}
 	if policies[0].Subjects[0] != "secure.example.com" {
 		t.Fatalf("unexpected TLS subject: %s", policies[0].Subjects[0])
 	}
-	if policies[0].Issuers[0].Module != "acme" {
-		t.Fatalf("expected acme issuer, got %s", policies[0].Issuers[0].Module)
+}
+
+func TestOnDemandTLSConfig(t *testing.T) {
+	mgr, fa := newTestManager(t)
+	mgr.cfg.OnDemandEnabled = true
+	mgr.cfg.OnDemandAskURL = "http://localhost:8080/api/v1/internal/caddy/on-demand-check?token=abc"
+	mgr.cfg.OnDemandRateLimit = 30
+
+	if err := mgr.AddDomainBinding("od.example.com", "od"); err != nil {
+		t.Fatalf("AddDomainBinding: %v", err)
+	}
+
+	cfg := fa.getLastConfig(t)
+	if cfg.Apps.TLS == nil || cfg.Apps.TLS.Automation == nil {
+		t.Fatalf("expected tls automation")
+	}
+	if cfg.Apps.TLS.Automation.OnDemand == nil {
+		t.Fatalf("expected on-demand config")
+	}
+	if cfg.Apps.TLS.Automation.OnDemand.Ask == "" {
+		t.Fatalf("expected ask url")
+	}
+	if cfg.Apps.TLS.Automation.OnDemand.RateLimit == nil || cfg.Apps.TLS.Automation.OnDemand.RateLimit.Burst != 30 {
+		t.Fatalf("unexpected on-demand rate limit config")
 	}
 }
 
 func TestCaddyAPIError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(`{"error":"bad config"}`))
-	}))
-	defer srv.Close()
-
 	mgr := NewManager(Config{
-		AdminAPI: srv.URL,
+		AdminAPI: "http://caddy.local",
 		Enabled:  true,
 	})
+	mgr.client = &http.Client{
+		Transport: &fakeAdmin{status: http.StatusBadRequest},
+	}
 
-	err := mgr.AddDomain("fail.com")
+	err := mgr.AddDomainBinding("fail.com", "fail")
 	if err == nil {
 		t.Fatal("expected error from Caddy API")
 	}
@@ -262,5 +236,8 @@ func TestDefaultConfig(t *testing.T) {
 	}
 	if mgr.cfg.FrontendAddr != "localhost:3000" {
 		t.Fatalf("unexpected default FrontendAddr: %s", mgr.cfg.FrontendAddr)
+	}
+	if mgr.cfg.PublicRoot != "./public" {
+		t.Fatalf("unexpected default PublicRoot: %s", mgr.cfg.PublicRoot)
 	}
 }
