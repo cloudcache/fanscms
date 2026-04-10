@@ -89,7 +89,7 @@ export default function HomePage() {
     <div className="min-h-screen flex flex-col bg-bg">
       <Header />
 
-      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-12">
+      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-12 mt-10">
         {/* Category tabs */}
         <div className="border-b border-border mb-6">
           <div

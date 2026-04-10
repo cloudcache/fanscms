@@ -10,9 +10,10 @@ import (
 )
 
 type askTenant struct {
-	ID        uint64 `gorm:"primaryKey;autoIncrement"`
-	Slug      string
-	DeletedAt gorm.DeletedAt `gorm:"index"`
+	ID                uint64 `gorm:"primaryKey;autoIncrement"`
+	Slug              string
+	PlatformSubdomain string
+	DeletedAt         gorm.DeletedAt `gorm:"index"`
 }
 
 func (askTenant) TableName() string { return "tenants" }
@@ -35,7 +36,8 @@ func setupAskDB(t *testing.T) *gorm.DB {
 	if err := db.AutoMigrate(&askTenant{}, &askDomain{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	db.Create(&askTenant{ID: 1, Slug: "platform"})
+	db.Create(&askTenant{ID: 1, Slug: "platform", PlatformSubdomain: "platform"})
+	db.Create(&askTenant{ID: 2, Slug: "writer", PlatformSubdomain: "writer"})
 	db.Create(&askDomain{TenantID: 1, Domain: "platform.example.com", SSLStatus: "active"})
 	return db
 }
@@ -150,5 +152,20 @@ func TestAskValidatorRateLimit(t *testing.T) {
 	}
 	if !decision.Allowed {
 		t.Fatalf("expected allowed after window reset, got %s", decision.Reason)
+	}
+}
+
+func TestAskValidatorAllowPlatformSubdomainWithoutTenantDomainBinding(t *testing.T) {
+	db := setupAskDB(t)
+	v := NewAskValidator(db, Config{
+		PlatformDomain: "example.com",
+	})
+
+	decision, err := v.Check(context.Background(), "127.0.0.1", "writer.example.com")
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if !decision.Allowed {
+		t.Fatalf("expected allow for platform subdomain host, got reason=%s", decision.Reason)
 	}
 }

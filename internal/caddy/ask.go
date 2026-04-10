@@ -60,9 +60,51 @@ func (v *AskValidator) Check(ctx context.Context, remoteIP string, domain string
 		return nil, err
 	}
 	if count == 0 {
-		return &AskDecision{Allowed: false, Reason: "domain_not_bound"}, nil
+		allowed, err := v.allowPlatformSubdomain(ctx, domain)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			return &AskDecision{Allowed: false, Reason: "domain_not_bound"}, nil
+		}
 	}
 	return &AskDecision{Allowed: true, Reason: "ok"}, nil
+}
+
+func (v *AskValidator) allowPlatformSubdomain(ctx context.Context, domain string) (bool, error) {
+	platformDomain := strings.TrimSpace(strings.ToLower(v.cfg.PlatformDomain))
+	if platformDomain == "" {
+		return false, nil
+	}
+	suffix := "." + platformDomain
+	if !strings.HasSuffix(domain, suffix) {
+		return false, nil
+	}
+	subdomain := strings.TrimSuffix(domain, suffix)
+	if subdomain == "" || subdomain == "www" || strings.Contains(subdomain, ".") {
+		return false, nil
+	}
+
+	var count int64
+	err := v.db.WithContext(ctx).
+		Table("tenants AS t").
+		Where("t.deleted_at IS NULL").
+		Where("LOWER(COALESCE(NULLIF(t.platform_subdomain, ''), t.slug)) = ?", subdomain).
+		Count(&count).Error
+	if err != nil {
+		// Backward compatibility: older schemas may not have platform_subdomain yet.
+		if strings.Contains(strings.ToLower(err.Error()), "platform_subdomain") {
+			err = v.db.WithContext(ctx).
+				Table("tenants AS t").
+				Where("t.deleted_at IS NULL").
+				Where("LOWER(t.slug) = ?", subdomain).
+				Count(&count).Error
+		}
+	}
+	if err != nil {
+		return false, err
+	}
+	return count > 0, nil
 }
 
 func (v *AskValidator) allowSuffix(domain string) bool {

@@ -125,6 +125,7 @@ func main() {
 		BackendAddr:         cfg.Caddy.BackendAddr,
 		FrontendAddr:        cfg.Caddy.FrontendAddr,
 		PublicRoot:          cfg.Caddy.PublicRoot,
+		PlatformDomain:      cfg.Server.PlatformDomain,
 		Enabled:             cfg.Caddy.Enabled,
 		OnDemandEnabled:     cfg.Caddy.OnDemandEnabled,
 		OnDemandAskURL:      cfg.Caddy.OnDemandAskURL,

@@ -1,6 +1,7 @@
 package tenant
 
 import (
+	"net"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -25,6 +26,7 @@ func Middleware(svc *Service, platformDomain string) gin.HandlerFunc {
 		ctx := c.Request.Context()
 		var t *Tenant
 		var err error
+		normalizedPlatformDomain := normalizeLookupHost(platformDomain)
 
 		// 1. Try custom domain or subdomain
 		host := c.GetHeader("X-Forwarded-Host")
@@ -36,10 +38,11 @@ func Middleware(svc *Service, platformDomain string) gin.HandlerFunc {
 			host = host[:idx]
 		}
 
-		if host != "" && !strings.HasPrefix(host, "localhost") && !strings.HasPrefix(host, "127.") {
+		lookupHost := normalizeLookupHost(host)
+		if lookupHost != "" && !strings.HasPrefix(lookupHost, "localhost") && !strings.HasPrefix(lookupHost, "127.") && !isIPHost(lookupHost) {
 			// Custom domain (including platform-like host explicitly bound in tenant_domains).
-			if host != platformDomain {
-				t, err = svc.GetByDomain(ctx, host)
+			if lookupHost != normalizedPlatformDomain {
+				t, err = svc.GetByDomain(ctx, lookupHost)
 				if err == nil {
 					setTenant(c, t)
 					c.Next()
@@ -48,8 +51,8 @@ func Middleware(svc *Service, platformDomain string) gin.HandlerFunc {
 			}
 
 			// Check if it's a subdomain of the platform domain.
-			if host != platformDomain && strings.HasSuffix(host, "."+platformDomain) {
-				subdomain := strings.TrimSuffix(host, "."+platformDomain)
+			if lookupHost != normalizedPlatformDomain && strings.HasSuffix(lookupHost, "."+normalizedPlatformDomain) {
+				subdomain := strings.TrimSuffix(lookupHost, "."+normalizedPlatformDomain)
 				if subdomain != "" && subdomain != "www" {
 					t, err = svc.GetByPlatformSubdomain(ctx, subdomain)
 					if err == nil {
@@ -84,8 +87,8 @@ func Middleware(svc *Service, platformDomain string) gin.HandlerFunc {
 		}
 
 		// 3. Default to main site
-		t, _ = svc.ResolveTenant(ctx, "", "")
-		if t != nil {
+		t, err = svc.ResolveTenant(ctx, "", "")
+		if err == nil && t != nil && t.ID > 0 {
 			setTenant(c, t)
 		} else {
 			// Fallback: set tenant_id=1 (main site)
@@ -93,6 +96,15 @@ func Middleware(svc *Service, platformDomain string) gin.HandlerFunc {
 		}
 		c.Next()
 	}
+}
+
+func normalizeLookupHost(host string) string {
+	h := strings.TrimSpace(strings.ToLower(host))
+	return strings.Trim(h, "[]")
+}
+
+func isIPHost(host string) bool {
+	return net.ParseIP(host) != nil
 }
 
 func setTenant(c *gin.Context, t *Tenant) {

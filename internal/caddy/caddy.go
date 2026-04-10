@@ -18,6 +18,7 @@ type Config struct {
 	BackendAddr         string   `yaml:"backend_addr"`           // Backend upstream, default "localhost:8080"
 	FrontendAddr        string   `yaml:"frontend_addr"`          // Legacy fallback upstream when tenant slug is missing
 	PublicRoot          string   `yaml:"public_root"`            // Static root base, default "./public"
+	PlatformDomain      string   `yaml:"-"`                      // Platform base domain, e.g. "example.com"
 	Enabled             bool     `yaml:"enabled"`                // If false, all operations are no-ops
 	OnDemandEnabled     bool     `yaml:"on_demand_enabled"`      // Enable on-demand TLS policy
 	OnDemandAskURL      string   `yaml:"on_demand_ask_url"`      // Ask endpoint URL
