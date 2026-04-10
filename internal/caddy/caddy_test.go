@@ -55,6 +55,12 @@ func (f *fakeAdmin) getCalls() int {
 	return f.calls
 }
 
+func (f *fakeAdmin) setStatus(status int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.status = status
+}
+
 func (f *fakeAdmin) getLastConfig(t *testing.T) caddyConfig {
 	t.Helper()
 	f.mu.Lock()
@@ -166,6 +172,103 @@ func TestSyncDomains(t *testing.T) {
 	routes := cfg.Apps.HTTP.Servers["srv0"].Routes
 	if len(routes) != 2 {
 		t.Fatalf("expected 2 routes after sync, got %d", len(routes))
+	}
+}
+
+func TestStaticBindingsMergedWithDynamicSync(t *testing.T) {
+	mgr, fa := newTestManager(t)
+	mgr.cfg.StaticBindings = []DomainBinding{
+		{Domain: "app.example.com", TenantSlug: ""},
+		{Domain: "www.example.com", TenantSlug: "platform"},
+	}
+
+	if err := mgr.SyncDomains([]DomainBinding{
+		{Domain: "writer.example.com", TenantSlug: "writer"},
+	}); err != nil {
+		t.Fatalf("SyncDomains: %v", err)
+	}
+
+	cfg := fa.getLastConfig(t)
+	routes := cfg.Apps.HTTP.Servers["srv0"].Routes
+	if len(routes) != 3 {
+		t.Fatalf("expected 3 routes (2 static + 1 dynamic), got %d", len(routes))
+	}
+
+	hosts := make(map[string]bool, len(routes))
+	for _, route := range routes {
+		if len(route.Match) == 0 || len(route.Match[0].Host) == 0 {
+			continue
+		}
+		hosts[route.Match[0].Host[0]] = true
+	}
+	for _, expected := range []string{"app.example.com", "www.example.com", "writer.example.com"} {
+		if !hosts[expected] {
+			t.Fatalf("missing host route %s", expected)
+		}
+	}
+}
+
+func TestSyncDomains_ConflictWithStaticBinding(t *testing.T) {
+	mgr, _ := newTestManager(t)
+	mgr.cfg.StaticBindings = []DomainBinding{
+		{Domain: "app.example.com", TenantSlug: ""},
+	}
+
+	err := mgr.SyncDomains([]DomainBinding{
+		{Domain: "app.example.com", TenantSlug: "platform"},
+	})
+	if err == nil {
+		t.Fatalf("expected conflict error, got nil")
+	}
+	if !strings.Contains(err.Error(), "domain binding conflict") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestAddDomainBinding_RollbackOnReloadError(t *testing.T) {
+	mgr, fa := newTestManager(t)
+
+	if err := mgr.AddDomainBinding("ok.example.com", "ok"); err != nil {
+		t.Fatalf("AddDomainBinding ok: %v", err)
+	}
+
+	fa.setStatus(http.StatusBadRequest)
+	err := mgr.AddDomainBinding("bad.example.com", "bad")
+	if err == nil {
+		t.Fatalf("expected error when caddy load fails")
+	}
+
+	domains, listErr := mgr.ListDomains()
+	if listErr != nil {
+		t.Fatalf("ListDomains: %v", listErr)
+	}
+	if len(domains) != 1 || domains[0] != "ok.example.com" {
+		t.Fatalf("expected rollback to keep only ok.example.com, got %v", domains)
+	}
+}
+
+func TestRemoveDomain_RollbackOnReloadError(t *testing.T) {
+	mgr, fa := newTestManager(t)
+
+	if err := mgr.AddDomainBinding("keep.example.com", "keep"); err != nil {
+		t.Fatalf("AddDomainBinding keep: %v", err)
+	}
+	if err := mgr.AddDomainBinding("drop.example.com", "drop"); err != nil {
+		t.Fatalf("AddDomainBinding drop: %v", err)
+	}
+
+	fa.setStatus(http.StatusBadRequest)
+	err := mgr.RemoveDomain("drop.example.com")
+	if err == nil {
+		t.Fatalf("expected error when caddy load fails")
+	}
+
+	domains, listErr := mgr.ListDomains()
+	if listErr != nil {
+		t.Fatalf("ListDomains: %v", listErr)
+	}
+	if len(domains) != 2 {
+		t.Fatalf("expected rollback to keep both domains, got %v", domains)
 	}
 }
 

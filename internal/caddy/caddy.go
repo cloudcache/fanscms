@@ -14,18 +14,19 @@ import (
 
 // Config holds Caddy integration settings.
 type Config struct {
-	AdminAPI            string   `yaml:"admin_api"`              // Caddy admin API URL, default "http://localhost:2019"
-	BackendAddr         string   `yaml:"backend_addr"`           // Backend upstream, default "localhost:8080"
-	FrontendAddr        string   `yaml:"frontend_addr"`          // Legacy fallback upstream when tenant slug is missing
-	PublicRoot          string   `yaml:"public_root"`            // Static root base, default "./public"
-	PlatformDomain      string   `yaml:"-"`                      // Platform base domain, e.g. "example.com"
-	Enabled             bool     `yaml:"enabled"`                // If false, all operations are no-ops
-	OnDemandEnabled     bool     `yaml:"on_demand_enabled"`      // Enable on-demand TLS policy
-	OnDemandAskURL      string   `yaml:"on_demand_ask_url"`      // Ask endpoint URL
-	OnDemandAskToken    string   `yaml:"on_demand_ask_token"`    // Shared token for ask endpoint
-	OnDemandRateLimit   int      `yaml:"on_demand_rate_limit"`   // Ask burst per minute
-	OnDemandAllowedIPs  []string `yaml:"on_demand_allowed_ips"`  // Optional source IP allowlist for ask endpoint
-	OnDemandAllowSuffix []string `yaml:"on_demand_allow_suffix"` // Optional suffix allowlist for ask endpoint
+	AdminAPI            string          `yaml:"admin_api"`              // Caddy admin API URL, default "http://localhost:2019"
+	BackendAddr         string          `yaml:"backend_addr"`           // Backend upstream, default "localhost:8080"
+	FrontendAddr        string          `yaml:"frontend_addr"`          // Legacy fallback upstream when tenant slug is missing
+	PublicRoot          string          `yaml:"public_root"`            // Static root base, default "./public"
+	StaticBindings      []DomainBinding `yaml:"static_bindings"`        // Static host bindings managed by cms-server
+	PlatformDomain      string          `yaml:"-"`                      // Platform base domain, e.g. "example.com"
+	Enabled             bool            `yaml:"enabled"`                // If false, all operations are no-ops
+	OnDemandEnabled     bool            `yaml:"on_demand_enabled"`      // Enable on-demand TLS policy
+	OnDemandAskURL      string          `yaml:"on_demand_ask_url"`      // Ask endpoint URL
+	OnDemandAskToken    string          `yaml:"on_demand_ask_token"`    // Shared token for ask endpoint
+	OnDemandRateLimit   int             `yaml:"on_demand_rate_limit"`   // Ask burst per minute
+	OnDemandAllowedIPs  []string        `yaml:"on_demand_allowed_ips"`  // Optional source IP allowlist for ask endpoint
+	OnDemandAllowSuffix []string        `yaml:"on_demand_allow_suffix"` // Optional suffix allowlist for ask endpoint
 }
 
 // DomainBinding binds a host to a tenant static output root.
@@ -82,11 +83,16 @@ func (m *Manager) AddDomainBinding(domain, tenantSlug string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	m.bindings[domain] = DomainBinding{
+	next := cloneBindings(m.bindings)
+	next[domain] = DomainBinding{
 		Domain:     domain,
 		TenantSlug: strings.TrimSpace(tenantSlug),
 	}
-	return m.reload()
+	if err := m.reloadWithBindings(next); err != nil {
+		return err
+	}
+	m.bindings = next
+	return nil
 }
 
 // RemoveDomain removes a custom domain from Caddy.
@@ -102,8 +108,13 @@ func (m *Manager) RemoveDomain(domain string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	delete(m.bindings, domain)
-	return m.reload()
+	next := cloneBindings(m.bindings)
+	delete(next, domain)
+	if err := m.reloadWithBindings(next); err != nil {
+		return err
+	}
+	m.bindings = next
+	return nil
 }
 
 // ListDomains returns all currently configured custom domains.
@@ -130,24 +141,35 @@ func (m *Manager) SyncDomains(bindings []DomainBinding) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	m.bindings = make(map[string]DomainBinding, len(bindings))
+	next := make(map[string]DomainBinding, len(bindings))
 	for _, item := range bindings {
 		domain := normalizeDomain(item.Domain)
 		if domain == "" {
 			continue
 		}
-		m.bindings[domain] = DomainBinding{
+		next[domain] = DomainBinding{
 			Domain:     domain,
 			TenantSlug: strings.TrimSpace(item.TenantSlug),
 		}
 	}
-	return m.reload()
+	if err := m.reloadWithBindings(next); err != nil {
+		return err
+	}
+	m.bindings = next
+	return nil
 }
 
 // reload rebuilds the full Caddy JSON config and POSTs it to /load.
 // Must be called with m.mu held.
 func (m *Manager) reload() error {
-	cfg := m.buildConfig()
+	return m.reloadWithBindings(m.bindings)
+}
+
+func (m *Manager) reloadWithBindings(bindings map[string]DomainBinding) error {
+	cfg, err := m.buildConfig(bindings)
+	if err != nil {
+		return err
+	}
 
 	body, err := json.Marshal(cfg)
 	if err != nil {
@@ -246,16 +268,39 @@ type caddyTLSIssuer struct {
 
 // ──────────────────────── config builder ────────────────────────
 
-func (m *Manager) buildConfig() caddyConfig {
-	domains := make([]string, 0, len(m.bindings))
-	for domain := range m.bindings {
+func (m *Manager) buildConfig(dynamicBindings map[string]DomainBinding) (caddyConfig, error) {
+	merged := make(map[string]DomainBinding, len(m.cfg.StaticBindings)+len(dynamicBindings))
+	for _, binding := range m.cfg.StaticBindings {
+		domain := normalizeDomain(binding.Domain)
+		if domain == "" {
+			continue
+		}
+		merged[domain] = DomainBinding{
+			Domain:     domain,
+			TenantSlug: strings.TrimSpace(binding.TenantSlug),
+		}
+	}
+	for domain, binding := range dynamicBindings {
+		if existing, ok := merged[domain]; ok {
+			if strings.TrimSpace(existing.TenantSlug) != strings.TrimSpace(binding.TenantSlug) {
+				return caddyConfig{}, fmt.Errorf(
+					"caddy: domain binding conflict for %s (static tenant=%q dynamic tenant=%q)",
+					domain, existing.TenantSlug, binding.TenantSlug,
+				)
+			}
+		}
+		merged[domain] = binding
+	}
+
+	domains := make([]string, 0, len(merged))
+	for domain := range merged {
 		domains = append(domains, domain)
 	}
 	sort.Strings(domains)
 
 	routes := make([]caddyRoute, 0, len(domains))
 	for _, domain := range domains {
-		routes = append(routes, m.domainRoute(m.bindings[domain]))
+		routes = append(routes, m.domainRoute(merged[domain]))
 	}
 
 	cfg := caddyConfig{
@@ -302,7 +347,7 @@ func (m *Manager) buildConfig() caddyConfig {
 		cfg.Apps.TLS = &caddyTLSApp{Automation: automation}
 	}
 
-	return cfg
+	return cfg, nil
 }
 
 // domainRoute builds a single Caddy route for a domain.
@@ -372,4 +417,12 @@ func normalizeDomain(domain string) string {
 		d = d[:idx]
 	}
 	return strings.TrimSpace(d)
+}
+
+func cloneBindings(src map[string]DomainBinding) map[string]DomainBinding {
+	dst := make(map[string]DomainBinding, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
 }

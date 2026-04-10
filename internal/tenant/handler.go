@@ -284,7 +284,7 @@ func (h *Handler) addActiveTenantBindings(t *Tenant) {
 	var domains []string
 	_ = h.db.WithContext(context.Background()).
 		Table("tenant_domains").
-		Where("tenant_id = ? AND ssl_status = 'active'", t.ID).
+		Where("tenant_id = ? AND ssl_status IN ('active','verifying','provisioning')", t.ID).
 		Pluck("domain", &domains).Error
 	for _, domain := range domains {
 		_ = h.caddy.AddDomainBinding(domain, t.Slug)

@@ -67,6 +67,15 @@ func main() {
 		}
 		cfg.Caddy.OnDemandAskURL = baseAsk
 	}
+	if cfg.Caddy.OnDemandEnabled {
+		askURL := strings.TrimSpace(cfg.Caddy.OnDemandAskURL)
+		if strings.HasPrefix(askURL, "//") {
+			askURL = "http:" + askURL
+		} else if askURL != "" && !strings.HasPrefix(askURL, "http://") && !strings.HasPrefix(askURL, "https://") {
+			askURL = "http://" + askURL
+		}
+		cfg.Caddy.OnDemandAskURL = askURL
+	}
 
 	// Connect database
 	db, err := gorm.Open(mysql.Open(cfg.Database.DSN), &gorm.Config{})
@@ -120,11 +129,19 @@ func main() {
 	tenantService := tenant.NewService(db)
 
 	// Init Caddy manager for custom domain SSL provisioning
+	staticBindings := make([]caddy.DomainBinding, 0, len(cfg.Caddy.StaticBindings))
+	for _, b := range cfg.Caddy.StaticBindings {
+		staticBindings = append(staticBindings, caddy.DomainBinding{
+			Domain:     b.Domain,
+			TenantSlug: b.TenantSlug,
+		})
+	}
 	caddyCfg := caddy.Config{
 		AdminAPI:            cfg.Caddy.AdminAPI,
 		BackendAddr:         cfg.Caddy.BackendAddr,
 		FrontendAddr:        cfg.Caddy.FrontendAddr,
 		PublicRoot:          cfg.Caddy.PublicRoot,
+		StaticBindings:      staticBindings,
 		PlatformDomain:      cfg.Server.PlatformDomain,
 		Enabled:             cfg.Caddy.Enabled,
 		OnDemandEnabled:     cfg.Caddy.OnDemandEnabled,
@@ -167,7 +184,7 @@ func main() {
 			SELECT td.domain AS domain, t.slug AS tenant_slug
 			FROM tenant_domains td
 			JOIN tenants t ON t.id = td.tenant_id AND t.deleted_at IS NULL
-			WHERE td.ssl_status = 'active' AND t.status = 'active'`,
+			WHERE td.ssl_status IN ('active','verifying','provisioning') AND t.status = 'active'`,
 		).Scan(&verifiedDomains)
 		for _, b := range verifiedDomains {
 			key := strings.TrimSpace(strings.ToLower(b.Domain))

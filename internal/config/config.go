@@ -56,17 +56,23 @@ type PayPalConfig struct {
 }
 
 type CaddyConfig struct {
-	AdminAPI            string   `yaml:"admin_api"`              // Caddy admin API URL
-	BackendAddr         string   `yaml:"backend_addr"`           // Backend upstream address
-	FrontendAddr        string   `yaml:"frontend_addr"`          // Legacy frontend upstream fallback
-	PublicRoot          string   `yaml:"public_root"`            // Static output base path
-	Enabled             bool     `yaml:"enabled"`                // If false, Caddy integration is disabled
-	OnDemandEnabled     bool     `yaml:"on_demand_enabled"`      // Enable on-demand TLS policy
-	OnDemandAskURL      string   `yaml:"on_demand_ask_url"`      // Ask endpoint URL
-	OnDemandAskToken    string   `yaml:"on_demand_ask_token"`    // Shared token for ask endpoint
-	OnDemandRateLimit   int      `yaml:"on_demand_rate_limit"`   // Ask requests per minute per source
-	OnDemandAllowedIPs  []string `yaml:"on_demand_allowed_ips"`  // Allowed source IP/CIDR list for ask endpoint
-	OnDemandAllowSuffix []string `yaml:"on_demand_allow_suffix"` // Optional allowed domain suffix list
+	AdminAPI            string               `yaml:"admin_api"`              // Caddy admin API URL
+	BackendAddr         string               `yaml:"backend_addr"`           // Backend upstream address
+	FrontendAddr        string               `yaml:"frontend_addr"`          // Legacy frontend upstream fallback
+	PublicRoot          string               `yaml:"public_root"`            // Static output base path
+	StaticBindings      []CaddyStaticBinding `yaml:"static_bindings"`        // Static host bindings managed by cms-server
+	Enabled             bool                 `yaml:"enabled"`                // If false, Caddy integration is disabled
+	OnDemandEnabled     bool                 `yaml:"on_demand_enabled"`      // Enable on-demand TLS policy
+	OnDemandAskURL      string               `yaml:"on_demand_ask_url"`      // Ask endpoint URL
+	OnDemandAskToken    string               `yaml:"on_demand_ask_token"`    // Shared token for ask endpoint
+	OnDemandRateLimit   int                  `yaml:"on_demand_rate_limit"`   // Ask requests per minute per source
+	OnDemandAllowedIPs  []string             `yaml:"on_demand_allowed_ips"`  // Allowed source IP/CIDR list for ask endpoint
+	OnDemandAllowSuffix []string             `yaml:"on_demand_allow_suffix"` // Optional allowed domain suffix list
+}
+
+type CaddyStaticBinding struct {
+	Domain     string `yaml:"domain"`
+	TenantSlug string `yaml:"tenant_slug"` // empty = proxy to frontend_addr; non-empty = static tenant site
 }
 
 type RabbitMQConfig struct {
@@ -235,6 +241,20 @@ func setDefaults(cfg *Config) {
 	}
 	if cfg.Caddy.PublicRoot == "" {
 		cfg.Caddy.PublicRoot = "./public"
+	}
+	if len(cfg.Caddy.StaticBindings) == 0 {
+		platformDomain := strings.TrimSpace(strings.ToLower(cfg.Server.PlatformDomain))
+		if platformDomain != "" {
+			cfg.Caddy.StaticBindings = append(cfg.Caddy.StaticBindings,
+				CaddyStaticBinding{Domain: "app." + platformDomain, TenantSlug: ""},
+				CaddyStaticBinding{Domain: platformDomain, TenantSlug: "platform"},
+			)
+			if platformDomain != "localhost" {
+				cfg.Caddy.StaticBindings = append(cfg.Caddy.StaticBindings,
+					CaddyStaticBinding{Domain: "www." + platformDomain, TenantSlug: "platform"},
+				)
+			}
+		}
 	}
 	_ = strings.ToLower // prevent unused import
 }
