@@ -335,12 +335,8 @@ func (m *Manager) buildConfig(dynamicBindings map[string]DomainBinding) (caddyCo
 				od := &caddyTLSOnDemand{
 					Ask: strings.TrimSpace(m.cfg.OnDemandAskURL),
 				}
-				if m.cfg.OnDemandRateLimit > 0 {
-					od.RateLimit = &caddyTLSRateLimit{
-						Interval: "1m",
-						Burst:    m.cfg.OnDemandRateLimit,
-					}
-				}
+				// NOTE: Some Caddy versions reject on_demand rate_limit fields
+				// when loading JSON config. Keep ask-only on-demand for compatibility.
 				automation.OnDemand = od
 			}
 		}
@@ -415,6 +411,11 @@ func normalizeDomain(domain string) string {
 	}
 	if idx := strings.IndexByte(d, ':'); idx >= 0 {
 		d = d[:idx]
+	}
+	// Wildcard hosts are not supported in current automation flow.
+	// They require DNS-01 and can break fixed-domain issuance if mixed in.
+	if strings.Contains(d, "*") {
+		return ""
 	}
 	return strings.TrimSpace(d)
 }

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"cms/internal/admin"
 	"cms/internal/audit"
@@ -40,6 +41,74 @@ import (
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 )
+
+func collectCaddyDynamicBindings(db *gorm.DB, platformDomain string) ([]caddy.DomainBinding, error) {
+	allBindings := make(map[string]caddy.DomainBinding)
+
+	var platformBindings []caddy.DomainBinding
+	if err := db.Raw(`
+		SELECT
+			CONCAT(COALESCE(NULLIF(t.platform_subdomain, ''), t.slug), '.', ?) AS domain,
+			t.slug AS tenant_slug
+		FROM tenants t
+		WHERE t.deleted_at IS NULL
+		  AND t.status = 'active'
+		  AND COALESCE(NULLIF(t.platform_subdomain, ''), t.slug) <> ''`,
+		platformDomain,
+	).Scan(&platformBindings).Error; err != nil {
+		return nil, err
+	}
+	for _, b := range platformBindings {
+		key := strings.TrimSpace(strings.ToLower(b.Domain))
+		if key == "" {
+			continue
+		}
+		allBindings[key] = caddy.DomainBinding{
+			Domain:     key,
+			TenantSlug: b.TenantSlug,
+		}
+	}
+
+	var verifiedDomains []caddy.DomainBinding
+	if err := db.Raw(`
+		SELECT td.domain AS domain, t.slug AS tenant_slug
+		FROM tenant_domains td
+		JOIN tenants t ON t.id = td.tenant_id AND t.deleted_at IS NULL
+		WHERE td.ssl_status IN ('active','verifying','provisioning') AND t.status = 'active'`,
+	).Scan(&verifiedDomains).Error; err != nil {
+		return nil, err
+	}
+	for _, b := range verifiedDomains {
+		key := strings.TrimSpace(strings.ToLower(b.Domain))
+		if key == "" {
+			continue
+		}
+		allBindings[key] = caddy.DomainBinding{
+			Domain:     key,
+			TenantSlug: b.TenantSlug,
+		}
+	}
+
+	merged := make([]caddy.DomainBinding, 0, len(allBindings))
+	for _, b := range allBindings {
+		merged = append(merged, b)
+	}
+	return merged, nil
+}
+
+func syncCaddyWithFallback(manager *caddy.Manager, dynamicBindings []caddy.DomainBinding, reason string) bool {
+	if err := manager.SyncDomains(dynamicBindings); err != nil {
+		log.Printf("WARNING: failed to sync Caddy domains (%s): %v", reason, err)
+		if fallbackErr := manager.SyncDomains(nil); fallbackErr != nil {
+			log.Printf("ERROR: failed to apply Caddy static-only fallback (%s): %v", reason, fallbackErr)
+			return false
+		}
+		log.Printf("Caddy: static-only fallback applied (%s)", reason)
+		return true
+	}
+	log.Printf("Caddy: synced %d dynamic domain bindings (%s)", len(dynamicBindings), reason)
+	return true
+}
 
 func main() {
 	// Load config
@@ -155,57 +224,43 @@ func main() {
 	caddyAskValidator := caddy.NewAskValidator(db, caddyCfg)
 	// Sync existing verified domains on startup
 	if cfg.Caddy.Enabled {
-		allBindings := make(map[string]caddy.DomainBinding)
-
-		var platformBindings []caddy.DomainBinding
-		db.Raw(`
-			SELECT
-				CONCAT(COALESCE(NULLIF(t.platform_subdomain, ''), t.slug), '.', ?) AS domain,
-				t.slug AS tenant_slug
-			FROM tenants t
-			WHERE t.deleted_at IS NULL
-			  AND t.status = 'active'
-			  AND COALESCE(NULLIF(t.platform_subdomain, ''), t.slug) <> ''`,
-			cfg.Server.PlatformDomain,
-		).Scan(&platformBindings)
-		for _, b := range platformBindings {
-			key := strings.TrimSpace(strings.ToLower(b.Domain))
-			if key == "" {
-				continue
+		syncOnce := func(reason string) bool {
+			dynamicBindings, collectErr := collectCaddyDynamicBindings(db, cfg.Server.PlatformDomain)
+			if collectErr != nil {
+				log.Printf("WARNING: failed to collect Caddy dynamic bindings (%s): %v", reason, collectErr)
+				if fallbackErr := caddyManager.SyncDomains(nil); fallbackErr != nil {
+					log.Printf("ERROR: failed to apply Caddy static-only fallback (%s, collect error): %v", reason, fallbackErr)
+					return false
+				}
+				log.Printf("Caddy: static-only fallback applied (%s, collect error)", reason)
+				return true
 			}
-			allBindings[key] = caddy.DomainBinding{
-				Domain:     key,
-				TenantSlug: b.TenantSlug,
-			}
+			return syncCaddyWithFallback(caddyManager, dynamicBindings, reason)
 		}
 
-		var verifiedDomains []caddy.DomainBinding
-		db.Raw(`
-			SELECT td.domain AS domain, t.slug AS tenant_slug
-			FROM tenant_domains td
-			JOIN tenants t ON t.id = td.tenant_id AND t.deleted_at IS NULL
-			WHERE td.ssl_status IN ('active','verifying','provisioning') AND t.status = 'active'`,
-		).Scan(&verifiedDomains)
-		for _, b := range verifiedDomains {
-			key := strings.TrimSpace(strings.ToLower(b.Domain))
-			if key == "" {
-				continue
+		backoff := time.Second
+		synced := false
+		for attempt := 1; attempt <= 5; attempt++ {
+			if syncOnce(fmt.Sprintf("startup-attempt-%d", attempt)) {
+				synced = true
+				break
 			}
-			allBindings[key] = caddy.DomainBinding{
-				Domain:     key,
-				TenantSlug: b.TenantSlug,
+			time.Sleep(backoff)
+			if backoff < 15*time.Second {
+				backoff *= 2
 			}
+		}
+		if !synced {
+			log.Printf("ERROR: failed to push any Caddy config after startup retries")
 		}
 
-		merged := make([]caddy.DomainBinding, 0, len(allBindings))
-		for _, b := range allBindings {
-			merged = append(merged, b)
-		}
-		if err := caddyManager.SyncDomains(merged); err != nil {
-			log.Printf("WARNING: failed to sync Caddy domains: %v", err)
-		} else {
-			log.Printf("Caddy: synced %d domain bindings", len(merged))
-		}
+		go func() {
+			ticker := time.NewTicker(45 * time.Second)
+			defer ticker.Stop()
+			for range ticker.C {
+				syncOnce("periodic-reconcile")
+			}
+		}()
 	}
 	contentService.SetModerator(moderationResolver)
 	commentService.SetModerator(moderationResolver)

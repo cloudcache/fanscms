@@ -293,7 +293,6 @@ func TestOnDemandTLSConfig(t *testing.T) {
 	mgr, fa := newTestManager(t)
 	mgr.cfg.OnDemandEnabled = true
 	mgr.cfg.OnDemandAskURL = "http://localhost:8080/api/v1/internal/caddy/on-demand-check?token=abc"
-	mgr.cfg.OnDemandRateLimit = 30
 
 	if err := mgr.AddDomainBinding("od.example.com", "od"); err != nil {
 		t.Fatalf("AddDomainBinding: %v", err)
@@ -309,8 +308,8 @@ func TestOnDemandTLSConfig(t *testing.T) {
 	if cfg.Apps.TLS.Automation.OnDemand.Ask == "" {
 		t.Fatalf("expected ask url")
 	}
-	if cfg.Apps.TLS.Automation.OnDemand.RateLimit == nil || cfg.Apps.TLS.Automation.OnDemand.RateLimit.Burst != 30 {
-		t.Fatalf("unexpected on-demand rate limit config")
+	if cfg.Apps.TLS.Automation.OnDemand.RateLimit != nil {
+		t.Fatalf("expected no on-demand rate limit for compatibility mode")
 	}
 }
 
@@ -342,5 +341,14 @@ func TestDefaultConfig(t *testing.T) {
 	}
 	if mgr.cfg.PublicRoot != "./public" {
 		t.Fatalf("unexpected default PublicRoot: %s", mgr.cfg.PublicRoot)
+	}
+}
+
+func TestNormalizeDomain_RejectsWildcard(t *testing.T) {
+	if got := normalizeDomain("*.example.com"); got != "" {
+		t.Fatalf("expected wildcard domain to be rejected, got %q", got)
+	}
+	if got := normalizeDomain("https://*.example.com/path"); got != "" {
+		t.Fatalf("expected wildcard domain to be rejected, got %q", got)
 	}
 }
