@@ -1,0 +1,79 @@
+package router
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"strings"
+)
+
+// checkAccess determines whether the current request has permission to view
+// the full version of a protected page. It extracts the visitor's JWT token
+// and calls the cms-server internal access-check API.
+//
+// On any error (timeout, network, bad response) it returns false,
+// causing the router to serve the blur version (fail-safe).
+func (r *Router) checkAccess(req *http.Request, tenantID, contentID uint64) bool {
+	token := extractToken(req)
+	if token == "" {
+		return false // anonymous → blur
+	}
+
+	ctx, cancel := context.WithTimeout(req.Context(), r.cfg.AccessCheckTimeout)
+	defer cancel()
+
+	url := fmt.Sprintf("http://%s/api/v1/internal/router/access-check?tenant_id=%d&content_id=%d",
+		r.cfg.BackendAddr, tenantID, contentID)
+
+	checkReq, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		log.Printf("[router] access-check request build failed: %v", err)
+		return false
+	}
+	checkReq.Header.Set("Authorization", "Bearer "+token)
+	if r.cfg.InternalKey != "" {
+		checkReq.Header.Set("X-Internal-Key", r.cfg.InternalKey)
+	}
+
+	resp, err := r.httpClient.Do(checkReq)
+	if err != nil {
+		log.Printf("[router] access-check call failed: %v", err)
+		return false
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+
+	var result struct {
+		Allowed bool   `json:"allowed"`
+		Reason  string `json:"reason"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		log.Printf("[router] access-check decode failed: %v", err)
+		return false
+	}
+	return result.Allowed
+}
+
+// extractToken gets the visitor's JWT from Cookie or Authorization header.
+func extractToken(req *http.Request) string {
+	// 1. Try Authorization header
+	if auth := req.Header.Get("Authorization"); auth != "" {
+		if strings.HasPrefix(auth, "Bearer ") {
+			return strings.TrimPrefix(auth, "Bearer ")
+		}
+	}
+
+	// 2. Try cookie (visitor_token or access_token)
+	for _, name := range []string{"visitor_token", "access_token"} {
+		if c, err := req.Cookie(name); err == nil && c.Value != "" {
+			return c.Value
+		}
+	}
+
+	return ""
+}

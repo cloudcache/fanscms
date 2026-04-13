@@ -39,7 +39,8 @@ type BuildConfig struct {
 }
 
 type TemplateSection struct {
-	ThemesDir string `yaml:"themes_dir"`
+	ThemesDir      string `yaml:"themes_dir"`
+	TenantDataRoot string `yaml:"tenant_data_root"`
 }
 
 func LoadBuilderConfig(path string) (*BuilderConfig, error) {
@@ -79,6 +80,9 @@ func setBuilderDefaults(cfg *BuilderConfig) {
 	}
 	if cfg.Template.ThemesDir == "" {
 		cfg.Template.ThemesDir = "./themes"
+	}
+	if cfg.Template.TenantDataRoot == "" {
+		cfg.Template.TenantDataRoot = "./data/tenants"
 	}
 	if cfg.Database.MaxOpenConns == 0 {
 		cfg.Database.MaxOpenConns = 20

@@ -1,0 +1,141 @@
+package router
+
+import (
+	"strings"
+	"sync"
+	"time"
+)
+
+// TenantInfo holds the minimal tenant data needed by the router.
+type TenantInfo struct {
+	ID   uint64
+	Slug string
+}
+
+// tenantCache is a simple TTL cache for domain→tenant lookups.
+type tenantCache struct {
+	mu      sync.RWMutex
+	entries map[string]*tenantCacheEntry
+	ttl     time.Duration
+}
+
+type tenantCacheEntry struct {
+	info      *TenantInfo
+	expiresAt time.Time
+}
+
+func newTenantCache(ttl time.Duration) *tenantCache {
+	return &tenantCache{
+		entries: make(map[string]*tenantCacheEntry),
+		ttl:     ttl,
+	}
+}
+
+func (c *tenantCache) get(host string) (*TenantInfo, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	e, ok := c.entries[host]
+	if !ok || time.Now().After(e.expiresAt) {
+		return nil, false
+	}
+	return e.info, true
+}
+
+func (c *tenantCache) set(host string, info *TenantInfo) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries[host] = &tenantCacheEntry{
+		info:      info,
+		expiresAt: time.Now().Add(c.ttl),
+	}
+}
+
+// resolveTenant maps a Host header to a TenantInfo. Results are cached.
+func (r *Router) resolveTenant(host string) *TenantInfo {
+	host = normalizeHost(host)
+
+	if info, ok := r.tenants.get(host); ok {
+		return info
+	}
+
+	info := r.queryTenant(host)
+	r.tenants.set(host, info) // cache even nil (negative cache)
+	return info
+}
+
+// queryTenant performs the actual DB lookup.
+func (r *Router) queryTenant(host string) *TenantInfo {
+	// Try platform subdomain first (e.g. alice.263x.com)
+	if sub := extractSubdomain(host, r.cfg.PlatformDomain); sub != "" {
+		return r.queryTenantBySubdomain(sub)
+	}
+	// Try custom domain
+	return r.queryTenantByDomain(host)
+}
+
+func (r *Router) queryTenantBySubdomain(sub string) *TenantInfo {
+	var info TenantInfo
+	err := r.db.Raw(`
+		SELECT id, slug FROM tenants
+		WHERE (platform_subdomain = ? OR slug = ?)
+		  AND status = 'active' AND deleted_at IS NULL
+		LIMIT 1
+	`, sub, sub).Scan(&info).Error
+	if err != nil || info.ID == 0 {
+		return nil
+	}
+	return &info
+}
+
+func (r *Router) queryTenantByDomain(domain string) *TenantInfo {
+	var info TenantInfo
+	err := r.db.Raw(`
+		SELECT t.id, t.slug FROM tenant_domains td
+		JOIN tenants t ON t.id = td.tenant_id
+		WHERE td.domain = ?
+		  AND td.ssl_status IN ('active', 'verifying')
+		  AND t.status = 'active'
+		  AND t.deleted_at IS NULL
+		LIMIT 1
+	`, domain).Scan(&info).Error
+	if err != nil || info.ID == 0 {
+		return nil
+	}
+	return &info
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+// normalizeHost strips port and lowercases.
+func normalizeHost(host string) string {
+	if idx := strings.LastIndex(host, ":"); idx > 0 {
+		// Make sure it's a port, not part of IPv6
+		if !strings.Contains(host[idx:], "]") {
+			host = host[:idx]
+		}
+	}
+	return strings.ToLower(strings.TrimSpace(host))
+}
+
+// extractSubdomain returns the subdomain portion if host is *.platformDomain.
+// E.g. extractSubdomain("alice.263x.com", "263x.com") → "alice".
+// Returns "" if host is the platform domain itself or not a subdomain.
+func extractSubdomain(host, platformDomain string) string {
+	platformDomain = strings.ToLower(platformDomain)
+	if !strings.HasSuffix(host, "."+platformDomain) {
+		return ""
+	}
+	sub := strings.TrimSuffix(host, "."+platformDomain)
+	// Reject multi-level subdomains (e.g. "a.b.263x.com")
+	if strings.Contains(sub, ".") {
+		return ""
+	}
+	// Reject empty or platform-level subdomains
+	if sub == "" || sub == "www" || sub == "app" {
+		return ""
+	}
+	return sub
+}
+

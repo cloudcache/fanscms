@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"time"
 
 	"cms/internal/admin"
 	"cms/internal/audit"
@@ -34,6 +33,8 @@ import (
 	"cms/pkg/middleware"
 	"cms/pkg/mq"
 	"cms/pkg/storage"
+	"cms/pkg/tenantfs"
+	"cms/pkg/utils"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
@@ -42,6 +43,9 @@ import (
 	"gorm.io/gorm"
 )
 
+// collectCaddyDynamicBindings is DEPRECATED — kept as dead code for reference.
+// With cms-router handling all tenant routing, Caddy no longer needs per-domain config.
+// nolint:unused
 func collectCaddyDynamicBindings(db *gorm.DB, platformDomain string) ([]caddy.DomainBinding, error) {
 	allBindings := make(map[string]caddy.DomainBinding)
 
@@ -96,6 +100,8 @@ func collectCaddyDynamicBindings(db *gorm.DB, platformDomain string) ([]caddy.Do
 	return merged, nil
 }
 
+// syncCaddyWithFallback is DEPRECATED — kept as dead code for reference.
+// nolint:unused
 func syncCaddyWithFallback(manager *caddy.Manager, dynamicBindings []caddy.DomainBinding, reason string) bool {
 	if err := manager.SyncDomains(dynamicBindings); err != nil {
 		log.Printf("WARNING: failed to sync Caddy domains (%s): %v", reason, err)
@@ -197,20 +203,12 @@ func main() {
 	featureGate := plangate.NewGate(db)
 	tenantService := tenant.NewService(db)
 
-	// Init Caddy manager for custom domain SSL provisioning
-	staticBindings := make([]caddy.DomainBinding, 0, len(cfg.Caddy.StaticBindings))
-	for _, b := range cfg.Caddy.StaticBindings {
-		staticBindings = append(staticBindings, caddy.DomainBinding{
-			Domain:     b.Domain,
-			TenantSlug: b.TenantSlug,
-		})
-	}
+	// Caddy: with cms-router handling all tenant routing, Caddy is now TLS-only.
+	// We only need the AskValidator for on-demand TLS certificate validation.
+	// No more per-domain config push, no Manager.SyncDomains(), no startup sync loop.
 	caddyCfg := caddy.Config{
 		AdminAPI:            cfg.Caddy.AdminAPI,
 		BackendAddr:         cfg.Caddy.BackendAddr,
-		FrontendAddr:        cfg.Caddy.FrontendAddr,
-		PublicRoot:          cfg.Caddy.PublicRoot,
-		StaticBindings:      staticBindings,
 		PlatformDomain:      cfg.Server.PlatformDomain,
 		Enabled:             cfg.Caddy.Enabled,
 		OnDemandEnabled:     cfg.Caddy.OnDemandEnabled,
@@ -220,50 +218,12 @@ func main() {
 		OnDemandAllowedIPs:  cfg.Caddy.OnDemandAllowedIPs,
 		OnDemandAllowSuffix: cfg.Caddy.OnDemandAllowSuffix,
 	}
-	caddyManager := caddy.NewManager(caddyCfg)
 	caddyAskValidator := caddy.NewAskValidator(db, caddyCfg)
-	// Sync existing verified domains on startup
-	if cfg.Caddy.Enabled {
-		syncOnce := func(reason string) bool {
-			dynamicBindings, collectErr := collectCaddyDynamicBindings(db, cfg.Server.PlatformDomain)
-			if collectErr != nil {
-				log.Printf("WARNING: failed to collect Caddy dynamic bindings (%s): %v", reason, collectErr)
-				if fallbackErr := caddyManager.SyncDomains(nil); fallbackErr != nil {
-					log.Printf("ERROR: failed to apply Caddy static-only fallback (%s, collect error): %v", reason, fallbackErr)
-					return false
-				}
-				log.Printf("Caddy: static-only fallback applied (%s, collect error)", reason)
-				return true
-			}
-			return syncCaddyWithFallback(caddyManager, dynamicBindings, reason)
-		}
-
-		backoff := time.Second
-		synced := false
-		for attempt := 1; attempt <= 5; attempt++ {
-			if syncOnce(fmt.Sprintf("startup-attempt-%d", attempt)) {
-				synced = true
-				break
-			}
-			time.Sleep(backoff)
-			if backoff < 15*time.Second {
-				backoff *= 2
-			}
-		}
-		if !synced {
-			log.Printf("ERROR: failed to push any Caddy config after startup retries")
-		}
-
-		go func() {
-			ticker := time.NewTicker(45 * time.Second)
-			defer ticker.Stop()
-			for range ticker.C {
-				syncOnce("periodic-reconcile")
-			}
-		}()
-	}
 	contentService.SetModerator(moderationResolver)
 	commentService.SetModerator(moderationResolver)
+
+	// Per-tenant filesystem manager
+	tenantFS := tenantfs.NewManager(cfg.TenantData.TenantDataRoot, cfg.Template.ThemesDir)
 
 	// SSG config (needed by content/creator handlers for build triggers)
 	ssgConfig := &render.SSGConfig{
@@ -274,6 +234,7 @@ func main() {
 		BaseURL:     cfg.Template.BaseURL,
 		ContentDir:  cfg.ContentFile.BasePath,
 		PerPage:     cfg.Template.PerPage,
+		TenantFS:    tenantFS,
 	}
 
 	// Init MQ publisher (optional — gracefully degrades if RabbitMQ not configured)
@@ -313,7 +274,7 @@ func main() {
 	subscriptionHandler := subscription.NewHandler(subscriptionService, paymentRegistry)
 	renderHandler := render.NewRenderHandler(os.Getenv("INTERNAL_KEY"), db, ssgConfig)
 	themeManager := tmpl.NewThemeManager(cfg.Template.ThemesDir, cfg.Template.Theme)
-	themeHandler := tmpl.NewThemeHandler(themeManager)
+	themeHandler := tmpl.NewThemeHandler(themeManager, db, tenantFS)
 	auditHandler := audit.NewHandler(auditService)
 	siteConfigHandler := siteconfig.NewHandler(siteConfigService)
 	adminDashHandler := admin.NewAdminHandler(db)
@@ -323,13 +284,15 @@ func main() {
 	webhookHandler := build.NewWebhookHandler(db, buildPublisher)
 
 	// Creator system
-	creatorService := creator.NewCreatorService(db)
+	creatorService := creator.NewCreatorService(db, tenantFS)
 	creatorHandler := creator.NewCreatorHandler(creatorService, contentService, markdownService, db, buildPublisher)
 	importService := importer.NewService(db, tenantService, buildPublisher, "./storage/imports")
 	importHandler := importer.NewHandler(importService)
 
 	// Tenant / sub-site system
-	tenantHandler := tenant.NewHandler(tenantService, db, cfg.Template.ThemesDir, cfg.Server.PlatformDomain, markdownService, buildPublisher, featureGate, caddyManager)
+	// Pass nil for caddy manager — cms-router now handles all tenant routing.
+	// Tenant handler's caddy operations (AddDomainBinding, RemoveDomain, etc.) will be silently skipped.
+	tenantHandler := tenant.NewHandler(tenantService, db, cfg.Template.ThemesDir, cfg.Server.PlatformDomain, markdownService, buildPublisher, featureGate, nil, tenantFS)
 
 	// Setup Gin
 	if cfg.Server.Mode == "release" {
@@ -427,6 +390,87 @@ func main() {
 
 			log.Printf("caddy ask allowed: domain=%s ip=%s", domain, c.ClientIP())
 			c.JSON(http.StatusOK, gin.H{"code": 0, "message": "ok"})
+		})
+
+		// Router access-check: determines if a visitor can see full (vs blur) content.
+		// Called by cms-router for protected pages.
+		// GET /api/v1/internal/router/access-check?tenant_id=X&content_id=Y
+		// Headers: Authorization: Bearer {visitor_token}, X-Internal-Key: {key}
+		internal.GET("/router/access-check", func(c *gin.Context) {
+			// 1. Validate internal key
+			internalKey := strings.TrimSpace(cfg.Server.InternalKey)
+			if internalKey != "" {
+				if c.GetHeader("X-Internal-Key") != internalKey {
+					c.JSON(http.StatusUnauthorized, gin.H{"allowed": false, "reason": "invalid internal key"})
+					return
+				}
+			}
+
+			// 2. Parse parameters
+			tenantIDStr := c.Query("tenant_id")
+			contentIDStr := c.Query("content_id")
+			if tenantIDStr == "" || contentIDStr == "" {
+				c.JSON(http.StatusBadRequest, gin.H{"allowed": false, "reason": "missing tenant_id or content_id"})
+				return
+			}
+
+			var tenantID, contentID uint64
+			if _, err := fmt.Sscanf(tenantIDStr, "%d", &tenantID); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"allowed": false, "reason": "invalid tenant_id"})
+				return
+			}
+			if _, err := fmt.Sscanf(contentIDStr, "%d", &contentID); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"allowed": false, "reason": "invalid content_id"})
+				return
+			}
+
+			// 3. Extract and verify visitor JWT
+			authHeader := c.GetHeader("Authorization")
+			if !strings.HasPrefix(authHeader, "Bearer ") {
+				c.JSON(http.StatusOK, gin.H{"allowed": false, "reason": "no token"})
+				return
+			}
+			tokenStr := strings.TrimPrefix(authHeader, "Bearer ")
+
+			claims, err := utils.ParseAccessToken(cfg.JWT.Secret, tokenStr)
+			if err != nil {
+				c.JSON(http.StatusOK, gin.H{"allowed": false, "reason": "invalid token"})
+				return
+			}
+			userID := claims.UserID
+			if userID == 0 {
+				c.JSON(http.StatusOK, gin.H{"allowed": false, "reason": "invalid user"})
+				return
+			}
+
+			// 4. Check visitor subscription: any active subscription for this tenant grants access (V1)
+			var activeCount int64
+			db.Raw(`
+				SELECT COUNT(*) FROM visitor_subscriptions
+				WHERE tenant_id = ? AND user_id = ? AND status = 'active'
+				  AND (expires_at IS NULL OR expires_at > NOW())
+			`, tenantID, userID).Scan(&activeCount)
+
+			if activeCount > 0 {
+				c.JSON(http.StatusOK, gin.H{"allowed": true, "reason": "active_subscription"})
+				return
+			}
+
+			// 5. Check if user is the tenant creator (creators always see their own content)
+			var creatorID uint64
+			db.Raw("SELECT creator_id FROM tenants WHERE id = ? AND deleted_at IS NULL", tenantID).Scan(&creatorID)
+			if creatorID > 0 && creatorID == userID {
+				c.JSON(http.StatusOK, gin.H{"allowed": true, "reason": "creator"})
+				return
+			}
+
+			// 6. Check admin/superadmin role
+			if claims.Role == "admin" || claims.Role == "superadmin" {
+				c.JSON(http.StatusOK, gin.H{"allowed": true, "reason": "admin"})
+				return
+			}
+
+			c.JSON(http.StatusOK, gin.H{"allowed": false, "reason": "no_subscription"})
 		})
 	}
 

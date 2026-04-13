@@ -94,11 +94,13 @@ type PageContext struct {
 	CommentCount int
 	PrevPost     *PageSummary
 	NextPost     *PageSummary
-	Visibility   string
-	RequiredTier string
-	Language     string
-	Version      int
-	Params       map[string]interface{}
+	Visibility        string
+	RequiredTier      string
+	HasPaidBlocks     bool // markdown contains <!-- paid --> block-level tags
+	HasBlurredContent bool // true when rendering the blur version
+	Language          string
+	Version           int
+	Params            map[string]interface{}
 }
 
 // ListContext is passed to list.html templates

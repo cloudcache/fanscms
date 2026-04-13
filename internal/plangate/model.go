@@ -87,7 +87,7 @@ func (VisitorPlan) TableName() string { return "visitor_plans" }
 type VisitorSubscription struct {
 	ID       uint64  `gorm:"primaryKey;autoIncrement" json:"id"`
 	TenantID uint64  `json:"tenant_id"`
-	UserID   int64   `json:"user_id"` // signed to match users.id (bigint)
+	UserID   uint64  `json:"user_id"`
 	PlanID   uint    `json:"plan_id"`
 	OrderID  *uint64 `json:"order_id,omitempty"`
 

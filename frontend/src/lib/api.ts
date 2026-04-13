@@ -858,6 +858,23 @@ class ApiClient {
     });
   }
 
+  // ─── Admin: Tenant Template Editing ───
+
+  async adminGetTenantTemplateTree(tenantId: number) {
+    return this.request<ApiResponse<string[]>>(`/admin/tenants/${tenantId}/template-tree`);
+  }
+
+  async adminGetTenantTemplate(tenantId: number, path: string) {
+    return this.request<ApiResponse<{ path: string; content: string }>>(`/admin/tenants/${tenantId}/templates/${path}`);
+  }
+
+  async adminSaveTenantTemplate(tenantId: number, path: string, content: string) {
+    return this.request<ApiResponse<null>>(`/admin/tenants/${tenantId}/templates/${path}`, {
+      method: 'PUT',
+      body: JSON.stringify({ content }),
+    });
+  }
+
   // ─────────────────────────── Admin Build ───────────────────────────
 
   async adminListBuilds(params?: Record<string, string>) {

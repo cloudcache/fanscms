@@ -19,6 +19,7 @@ type Config struct {
 	Comment     CommentConfig     `yaml:"comment"`
 	Cache       CacheConfig       `yaml:"cache"`
 	Template    TemplateConfig    `yaml:"template"`
+	TenantData  TenantDataConfig  `yaml:"tenant_data"`
 	RabbitMQ    RabbitMQConfig    `yaml:"rabbitmq"`
 	Git         GitConfig         `yaml:"git"`
 	Caddy       CaddyConfig       `yaml:"caddy"`
@@ -87,16 +88,25 @@ type GitConfig struct {
 type TemplateConfig struct {
 	Engine    string `yaml:"engine"`     // "go" or "handlebars"
 	Theme     string `yaml:"theme"`      // active theme name
-	ThemesDir string `yaml:"themes_dir"` // default "./themes"
+	ThemesDir string `yaml:"themes_dir"` // default "./themes" (platform base themes)
 	OutputDir string `yaml:"output_dir"` // default "./public"
 	BaseURL   string `yaml:"base_url"`   // e.g. "https://example.com"
 	PerPage   int    `yaml:"per_page"`   // default 20
+}
+
+// TenantDataConfig controls per-tenant isolated data directories.
+// Layout: {TenantDataRoot}/{slug}/themes/{theme_name}/layouts/
+//         {TenantDataRoot}/{slug}/public/   (build output)
+//         {TenantDataRoot}/{slug}/uploads/  (media)
+type TenantDataConfig struct {
+	TenantDataRoot string `yaml:"tenant_data_root"` // default "./data/tenants"
 }
 
 type ServerConfig struct {
 	Port           int    `yaml:"port"`
 	Mode           string `yaml:"mode"`
 	PlatformDomain string `yaml:"platform_domain"` // e.g. "example.com" for subdomain tenant resolution
+	InternalKey    string `yaml:"internal_key"`     // shared secret for internal API calls (e.g. router→server)
 }
 
 type DatabaseConfig struct {
@@ -229,6 +239,9 @@ func setDefaults(cfg *Config) {
 	}
 	if cfg.Template.PerPage == 0 {
 		cfg.Template.PerPage = 20
+	}
+	if cfg.TenantData.TenantDataRoot == "" {
+		cfg.TenantData.TenantDataRoot = "./data/tenants"
 	}
 	if cfg.Caddy.AdminAPI == "" {
 		cfg.Caddy.AdminAPI = "http://localhost:2019"

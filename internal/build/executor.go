@@ -4,6 +4,7 @@ import (
 	"cms/internal/render"
 	"cms/pkg/gitrepo"
 	"cms/pkg/mq"
+	"cms/pkg/tenantfs"
 	"context"
 	"errors"
 	"fmt"
@@ -27,6 +28,7 @@ type Executor struct {
 	buildTimeout time.Duration
 	workerID     string
 	notifier     *Notifier
+	tenantFS     *tenantfs.Manager
 }
 
 // ExecutorConfig holds configuration for the Executor.
@@ -38,6 +40,7 @@ type ExecutorConfig struct {
 	ThemesDir    string
 	BuildTimeout time.Duration
 	WorkerID     string
+	TenantFS     *tenantfs.Manager
 }
 
 // NewExecutor creates a new Executor.
@@ -56,6 +59,7 @@ func NewExecutor(cfg ExecutorConfig) *Executor {
 		buildTimeout: cfg.BuildTimeout,
 		workerID:     cfg.WorkerID,
 		notifier:     NewNotifier(cfg.DB),
+		tenantFS:     cfg.TenantFS,
 	}
 }
 
@@ -177,6 +181,7 @@ func (e *Executor) runBuild(ctx context.Context, workDir string, msg mq.BuildMes
 			PerPage:     tenantCfg.PerPage,
 			TenantID:    msg.TenantID,
 			TenantSlug:  tenantCfg.Slug,
+			TenantFS:    e.tenantFS,
 		}
 
 		builder := render.NewSSGBuilder(e.db, ssgCfg)

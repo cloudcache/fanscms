@@ -3,6 +3,7 @@ package tenant
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"cms/internal/plangate"
 	"cms/pkg/middleware"
 	"cms/pkg/response"
+	"cms/pkg/tenantfs"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -30,10 +32,11 @@ type Handler struct {
 	buildPublisher *build.BuildPublisher
 	gate           *plangate.Gate
 	caddy          *caddy.Manager
+	tenantFS       *tenantfs.Manager
 }
 
 // NewHandler creates a new tenant handler.
-func NewHandler(service *Service, db *gorm.DB, themesDir, platformDomain string, markdownSvc *block.MarkdownService, buildPublisher *build.BuildPublisher, gate *plangate.Gate, caddyMgr *caddy.Manager) *Handler {
+func NewHandler(service *Service, db *gorm.DB, themesDir, platformDomain string, markdownSvc *block.MarkdownService, buildPublisher *build.BuildPublisher, gate *plangate.Gate, caddyMgr *caddy.Manager, tfs *tenantfs.Manager) *Handler {
 	return &Handler{
 		service:        service,
 		db:             db,
@@ -43,6 +46,7 @@ func NewHandler(service *Service, db *gorm.DB, themesDir, platformDomain string,
 		buildPublisher: buildPublisher,
 		gate:           gate,
 		caddy:          caddyMgr,
+		tenantFS:       tfs,
 	}
 }
 
@@ -618,6 +622,7 @@ func (h *Handler) ListInstalledThemes(c *gin.Context) {
 }
 
 // InstallTheme handles POST /creator/themes/install/:id
+// In addition to the DB record, copies theme files into tenant's isolated directory.
 func (h *Handler) InstallTheme(c *gin.Context) {
 	tenant, ok := h.getTenant(c)
 	if !ok {
@@ -632,7 +637,7 @@ func (h *Handler) InstallTheme(c *gin.Context) {
 
 	// Only paid/freemium themes require paid_themes capability.
 	var theme ThemeMarketplace
-	if err := h.db.Select("id", "pricing").First(&theme, themeID).Error; err != nil {
+	if err := h.db.Select("id", "pricing", "slug").First(&theme, themeID).Error; err != nil {
 		response.NotFound(c, "主题不存在")
 		return
 	}
@@ -647,6 +652,15 @@ func (h *Handler) InstallTheme(c *gin.Context) {
 		response.BadRequest(c, err.Error())
 		return
 	}
+
+	// Copy theme files into tenant's isolated directory
+	if h.tenantFS != nil && theme.Slug != "" {
+		if fsErr := h.tenantFS.InstallTheme(tenant.Slug, theme.Slug, false); fsErr != nil {
+			// Log but don't fail — DB record is already created
+			log.Printf("WARNING: failed to copy theme files for tenant %s theme %s: %v", tenant.Slug, theme.Slug, fsErr)
+		}
+	}
+
 	response.Success(c, install)
 }
 
@@ -825,6 +839,7 @@ func (h *Handler) AdminReviewTheme(c *gin.Context) {
 // ─────────────────────────── Creator: Template Editing ───────────────────────────
 
 // getCreatorThemeDir resolves the theme directory for the current creator's tenant.
+// Uses tenantFS to resolve per-tenant theme directory with fallback to platform base.
 func (h *Handler) getCreatorThemeDir(c *gin.Context) (layoutsDir string, ok bool) {
 	tenant, valid := h.getTenant(c)
 	if !valid {
@@ -836,7 +851,12 @@ func (h *Handler) getCreatorThemeDir(c *gin.Context) (layoutsDir string, ok bool
 		themeName = "default"
 	}
 
-	layoutsDir = filepath.Join(h.themesDir, themeName, "layouts")
+	// Use tenantFS: resolves to tenant's own copy if installed, else platform base
+	if h.tenantFS != nil {
+		layoutsDir = h.tenantFS.LayoutsPath(tenant.Slug, themeName)
+	} else {
+		layoutsDir = filepath.Join(h.themesDir, themeName, "layouts")
+	}
 	if _, err := os.Stat(layoutsDir); os.IsNotExist(err) {
 		response.NotFound(c, "主题目录不存在: "+themeName)
 		return "", false
@@ -902,10 +922,34 @@ func (h *Handler) ReadCreatorTemplate(c *gin.Context) {
 }
 
 // WriteCreatorTemplate handles PUT /creator/templates/*path
+// Writes always go to the tenant's own theme directory (copy-on-write via tenantFS).
 func (h *Handler) WriteCreatorTemplate(c *gin.Context) {
-	layoutsDir, ok := h.getCreatorThemeDir(c)
-	if !ok {
+	tenant, valid := h.getTenant(c)
+	if !valid {
 		return
+	}
+
+	themeName := tenant.ThemeName
+	if themeName == "" {
+		themeName = "default"
+	}
+
+	// Ensure tenant has their own copy of the theme before writing
+	if h.tenantFS != nil {
+		if !h.tenantFS.HasTenantTheme(tenant.Slug, themeName) {
+			if err := h.tenantFS.InstallTheme(tenant.Slug, themeName, false); err != nil {
+				response.InternalError(c, "初始化租户主题目录失败: "+err.Error())
+				return
+			}
+		}
+		// Write target is always tenant's own dir
+	}
+
+	var layoutsDir string
+	if h.tenantFS != nil {
+		layoutsDir = filepath.Join(h.tenantFS.TenantThemeDir(tenant.Slug, themeName), "layouts")
+	} else {
+		layoutsDir = filepath.Join(h.themesDir, themeName, "layouts")
 	}
 
 	relPath := strings.TrimPrefix(c.Param("path"), "/")
@@ -939,8 +983,7 @@ func (h *Handler) WriteCreatorTemplate(c *gin.Context) {
 	}
 
 	// Trigger build after template edit
-	tenant, ok := h.getTenant(c)
-	if ok && h.buildPublisher != nil {
+	if h.buildPublisher != nil {
 		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "template_edit")
 	}
 

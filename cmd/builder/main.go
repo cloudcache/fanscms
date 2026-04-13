@@ -3,6 +3,7 @@ package main
 import (
 	"cms/internal/build"
 	"cms/pkg/mq"
+	"cms/pkg/tenantfs"
 	"context"
 	"fmt"
 	"log"
@@ -65,6 +66,7 @@ func main() {
 	hostname, _ := os.Hostname()
 	workerID := fmt.Sprintf("%s:%d", hostname, os.Getpid())
 
+	tfs := tenantfs.NewManager(cfg.Template.TenantDataRoot, cfg.Template.ThemesDir)
 	executor := build.NewExecutor(build.ExecutorConfig{
 		DB:           db,
 		RepoBasePath: cfg.Git.RepoBasePath,
@@ -73,6 +75,7 @@ func main() {
 		ThemesDir:    cfg.Template.ThemesDir,
 		BuildTimeout: cfg.Build.Timeout,
 		WorkerID:     workerID,
+		TenantFS:     tfs,
 	})
 
 	// Create worker pool

@@ -19,7 +19,11 @@ import (
 	"time"
 	"unicode"
 
+	"cms/internal/block"
 	"cms/internal/template"
+	"cms/pkg/blur"
+	"cms/pkg/manifest"
+	"cms/pkg/tenantfs"
 
 	"github.com/google/uuid"
 	"github.com/yuin/goldmark"
@@ -42,8 +46,9 @@ type SSGConfig struct {
 	BaseURL     string
 	ContentDir  string
 	PerPage     int
-	TenantID    uint64 // 0 = global build, >0 = per-tenant build
-	TenantSlug  string // e.g. "alice" → output to public/@alice/
+	TenantID    uint64             // 0 = global build, >0 = per-tenant build
+	TenantSlug  string             // e.g. "alice" → output to public/@alice/
+	TenantFS    *tenantfs.Manager  // per-tenant filesystem manager (nil = legacy mode)
 }
 
 // TenantBuildConfig holds tenant-specific overrides loaded from the tenants table.
@@ -108,17 +113,19 @@ type BuildResult struct {
 
 // SSGBuilder drives the full static-site generation pipeline.
 type SSGBuilder struct {
-	db           *gorm.DB
-	engine       template.Engine
-	themeManager *template.ThemeManager
-	outputDir    string
-	baseURL      string
-	contentDir   string
-	perPage      int
-	tenantID     uint64
-	tenantSlug   string
-	tenantCfg    *TenantBuildConfig // nil for main site
-	md           goldmark.Markdown
+	db              *gorm.DB
+	engine          template.Engine
+	themeManager    *template.ThemeManager
+	outputDir       string
+	baseURL         string
+	contentDir      string
+	perPage         int
+	tenantID        uint64
+	tenantSlug      string
+	tenantCfg       *TenantBuildConfig // nil for main site
+	md              goldmark.Markdown
+	tenantFS        *tenantfs.Manager
+	manifestBuilder *manifest.Builder
 }
 
 // NewSSGBuilder creates a ready-to-use builder. Goldmark is configured with
@@ -153,6 +160,7 @@ func NewSSGBuilder(db *gorm.DB, cfg *SSGConfig) *SSGBuilder {
 		tenantID:     cfg.TenantID,
 		tenantSlug:   cfg.TenantSlug,
 		md:           md,
+		tenantFS:     cfg.TenantFS,
 	}
 }
 
@@ -187,10 +195,18 @@ func (b *SSGBuilder) Build(req BuildRequest) (*BuildResult, error) {
 		b.baseURL = strings.TrimRight(b.baseURL, "/") + "/@" + tcfg.Slug
 
 		// Override theme if tenant has a custom one
-		if tcfg.ThemeName != "" && tcfg.ThemeName != "default" {
+		themeName := tcfg.ThemeName
+		if themeName == "" {
+			themeName = "default"
+		}
+		// Use tenantFS to resolve theme dir: tenant's own copy if exists, else platform base
+		if b.tenantFS != nil {
+			themeDir := b.tenantFS.ThemeDir(tcfg.Slug, themeName)
+			b.themeManager = template.NewThemeManager(filepath.Dir(themeDir), themeName)
+		} else if themeName != "default" {
 			b.themeManager = template.NewThemeManager(
 				b.themeManager.GetThemesDir(),
-				tcfg.ThemeName,
+				themeName,
 			)
 		}
 
@@ -234,6 +250,15 @@ func (b *SSGBuilder) Build(req BuildRequest) (*BuildResult, error) {
 	// Ensure output dir
 	if err := os.MkdirAll(b.outputDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create output dir: %w", err)
+	}
+
+	// Initialise manifest builder for tenant builds
+	if b.tenantID > 0 {
+		themeName := ""
+		if b.tenantCfg != nil {
+			themeName = b.tenantCfg.ThemeName
+		}
+		b.manifestBuilder = manifest.NewBuilder(b.tenantID, b.tenantSlug, buildID, themeName)
 	}
 
 	// 5. Build pages
@@ -281,6 +306,13 @@ func (b *SSGBuilder) Build(req BuildRequest) (*BuildResult, error) {
 
 	if err := b.generateRSSFeed(site, summaries); err != nil {
 		result.Errors = append(result.Errors, "rss: "+err.Error())
+	}
+
+	// Write manifest.json for tenant builds
+	if b.manifestBuilder != nil {
+		if err := b.manifestBuilder.Write(b.outputDir); err != nil {
+			result.Errors = append(result.Errors, "manifest: "+err.Error())
+		}
 	}
 
 	result.PagesBuilt = pagesBuilt
@@ -793,6 +825,10 @@ func (b *SSGBuilder) buildSinglePages(site *template.SiteContext, contents []Con
 
 // buildOneSinglePage renders a single content page. Isolated with defer/recover
 // so a template panic in one page cannot crash the build loop.
+//
+// For protected content (page-level visibility or block-level <!-- paid --> tags),
+// it outputs two versions under protected/full/ and protected/blur/.
+// Public content goes under public/.
 func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []ContentRecord, i int, c ContentRecord) (retErr error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -808,8 +844,21 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 	// Process shortcodes
 	processed, _ := b.processShortcodes(rawMD, nil)
 
-	// Convert markdown to HTML
-	rendered := b.renderMarkdown(processed)
+	// Parse access tags to detect block-level paid sections
+	parsed := block.ParseAccessTags(processed)
+	hasPaidBlocks := false
+	for _, sec := range parsed.Sections {
+		if sec.Access.Type == "paid" || sec.Access.Type == "paid_once" {
+			hasPaidBlocks = true
+			break
+		}
+	}
+
+	// Determine if this page needs dual (blur/full) versions
+	needsDual := hasPaidBlocks || isPageProtected(c.Visibility)
+
+	// Render full HTML: all sections, including paid ones
+	fullHTML := b.renderSectionsToHTML(parsed.Sections, false)
 
 	publishedAt := time.Time{}
 	if c.PublishedAt != nil {
@@ -820,7 +869,7 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 		Site:       site,
 		Title:      c.Title,
 		Slug:       c.Slug,
-		Content:    htmltemplate.HTML(rendered),
+		Content:    htmltemplate.HTML(fullHTML),
 		RawContent: rawMD,
 		Excerpt:    c.Excerpt,
 		CoverImage: c.CoverImage,
@@ -829,19 +878,20 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 			DisplayName: c.AuthorName,
 			AvatarURL:   c.AuthorAvatar,
 		},
-		Type:         c.Type,
-		PublishedAt:  publishedAt,
-		UpdatedAt:    c.UpdatedAt,
-		Categories:   c.Categories,
-		Tags:         c.Tags,
-		ReadTime:     estimateReadTime(rawMD),
-		Reactions:    c.Reactions,
-		CommentCount: c.CommentCount,
-		Visibility:   c.Visibility,
-		RequiredTier: c.RequiredTier,
-		Language:     c.Language,
-		Version:      c.Version,
-		Params:       make(map[string]interface{}),
+		Type:          c.Type,
+		PublishedAt:   publishedAt,
+		UpdatedAt:     c.UpdatedAt,
+		Categories:    c.Categories,
+		Tags:          c.Tags,
+		ReadTime:      estimateReadTime(rawMD),
+		Reactions:     c.Reactions,
+		CommentCount:  c.CommentCount,
+		Visibility:    c.Visibility,
+		RequiredTier:  c.RequiredTier,
+		HasPaidBlocks: hasPaidBlocks,
+		Language:      c.Language,
+		Version:       c.Version,
+		Params:        make(map[string]interface{}),
 	}
 
 	// Prev / next links
@@ -862,19 +912,88 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 		ctx.PrevPost = &template.PageSummary{Title: n.Title, Slug: n.Slug, PublishedAt: na}
 	}
 
-	// Choose layout: {type}/single.html or _default/single.html
+	// Choose layout
 	layoutName := c.Type + "/single.html"
 	if !b.engine.HasTemplate(layoutName) {
 		layoutName = "_default/single.html"
 	}
 
-	out, err := b.engine.Render(layoutName, ctx)
-	if err != nil {
-		return fmt.Errorf("render single %q: %w", c.Slug, err)
+	relPath := filepath.Join(c.Slug, "index.html")
+
+	if !needsDual {
+		// --- Public content: single version ---
+		out, renderErr := b.engine.Render(layoutName, ctx)
+		if renderErr != nil {
+			return fmt.Errorf("render single %q: %w", c.Slug, renderErr)
+		}
+		outPath := filepath.Join(b.outputDir, "public", relPath)
+		if b.manifestBuilder != nil {
+			b.manifestBuilder.AddPublic(relPath, c.ID)
+		} else {
+			// Legacy mode (no manifest): write to flat outputDir
+			outPath = filepath.Join(b.outputDir, relPath)
+		}
+		return writeFile(outPath, out)
 	}
 
-	outPath := filepath.Join(b.outputDir, c.Slug, "index.html")
-	return writeFile(outPath, out)
+	// --- Protected content: dual versions ---
+
+	// 1. Full version
+	fullOut, err := b.engine.Render(layoutName, ctx)
+	if err != nil {
+		return fmt.Errorf("render full %q: %w", c.Slug, err)
+	}
+	fullPath := filepath.Join(b.outputDir, "protected", "full", relPath)
+	if err := writeFile(fullPath, fullOut); err != nil {
+		return err
+	}
+
+	// 2. Blur version — render sections with paid blocks obfuscated
+	blurHTML := b.renderSectionsToHTML(parsed.Sections, true)
+	blurCtx := *ctx // shallow copy
+	blurCtx.Content = htmltemplate.HTML(blurHTML)
+	blurCtx.HasBlurredContent = true
+
+	blurOut, err := b.engine.Render(layoutName, &blurCtx)
+	if err != nil {
+		return fmt.Errorf("render blur %q: %w", c.Slug, err)
+	}
+	blurPath := filepath.Join(b.outputDir, "protected", "blur", relPath)
+	if err := writeFile(blurPath, blurOut); err != nil {
+		return err
+	}
+
+	// 3. Manifest entry
+	if b.manifestBuilder != nil {
+		b.manifestBuilder.AddProtected(relPath, c.ID, c.Visibility, c.RequiredTier, hasPaidBlocks)
+	}
+
+	return nil
+}
+
+// isPageProtected returns true if the page-level visibility requires a subscription.
+func isPageProtected(visibility string) bool {
+	switch visibility {
+	case "subscribed", "subscribers_only", "subscription_required", "tier_required":
+		return true
+	}
+	return false
+}
+
+// renderSectionsToHTML renders parsed markdown sections to HTML.
+// If blurPaid is true, paid sections are obfuscated via the blur package.
+func (b *SSGBuilder) renderSectionsToHTML(sections []block.ContentSection, blurPaid bool) string {
+	blurCfg := blur.DefaultConfig()
+	var buf strings.Builder
+	for _, sec := range sections {
+		html := b.renderMarkdown(sec.Content)
+		isPaid := sec.Access.Type == "paid" || sec.Access.Type == "paid_once"
+		if blurPaid && isPaid {
+			html = `<div class="cms-paid-section cms-blurred">` + blur.HTML(html, blurCfg) + `</div>`
+		}
+		buf.WriteString(html)
+	}
+	return buf.String()
 }
 
 // ---------------------------------------------------------------------------
