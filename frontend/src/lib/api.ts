@@ -17,6 +17,7 @@ import type {
   SiteConfig,
   ContentVersion,
   DashboardStats,
+  BuildJob,
   MarkdownContent,
   UploadResult,
   Theme,
@@ -33,6 +34,11 @@ import type {
   ThemeInstallation,
   CreatorPlan,
   CreatorPlanInfo,
+  CreatorPermissions,
+  CapabilityCatalog,
+  CapabilitiesEffectSet,
+  ImportArtifact,
+  ImportJob,
   VisitorPlan,
   VisitorSubscription,
 } from '@/types';
@@ -398,7 +404,10 @@ class ApiClient {
   }
 
   async createOrder(productId: number, paymentChannel: string) {
-    return this.request<ApiResponse<{ id: number; order_no: string; amount: number }>>('/orders', {
+    return this.request<ApiResponse<{
+      order: Order;
+      checkout: { session_id?: string; redirect_url?: string; provider_ref?: string } | null;
+    }>>('/orders', {
       method: 'POST',
       body: JSON.stringify({ product_id: productId, payment_channel: paymentChannel }),
     });
@@ -412,6 +421,18 @@ class ApiClient {
 
   async getTags() {
     return this.request<ApiResponse<Tag[]>>('/tags');
+  }
+
+  // ─────────────────────────── Admin: Categories & Tags ───────────────────────────
+
+  async adminGetCategories(tenantId?: number) {
+    const qs = tenantId ? `?tenant_id=${tenantId}` : '';
+    return this.request<ApiResponse<Category[]>>(`/admin/categories${qs}`);
+  }
+
+  async adminGetTags(tenantId?: number) {
+    const qs = tenantId ? `?tenant_id=${tenantId}` : '';
+    return this.request<ApiResponse<Tag[]>>(`/admin/tags${qs}`);
   }
 
   // ─────────────────────────── Creator: Categories & Tags ───────────────────────────
@@ -499,8 +520,35 @@ class ApiClient {
     });
   }
 
+  async adminBatchUpdateContentStatus(ids: string[], status: string, scheduledAt?: string, expiredAt?: string) {
+    return this.request<ApiResponse<{
+      total: number;
+      success: number;
+      failed: Array<{ id: string; error: string }>;
+    }>>('/admin/contents/batch/status', {
+      method: 'PUT',
+      body: JSON.stringify({
+        ids,
+        status,
+        scheduled_at: scheduledAt,
+        expired_at: expiredAt,
+      }),
+    });
+  }
+
   async adminDeleteContent(id: string) {
     return this.request<ApiResponse<null>>(`/admin/contents/${id}`, { method: 'DELETE' });
+  }
+
+  async adminBatchDeleteContents(ids: string[]) {
+    return this.request<ApiResponse<{
+      total: number;
+      success: number;
+      failed: Array<{ id: string; error: string }>;
+    }>>('/admin/contents/batch/delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    });
   }
 
   // ─────────────────────────── Admin Markdown ───────────────────────────
@@ -619,8 +667,30 @@ class ApiClient {
     });
   }
 
+  async adminBatchUpdateCommentStatus(ids: number[], status: string) {
+    return this.request<ApiResponse<{
+      total: number;
+      success: number;
+      failed: Array<{ id: number; error: string }>;
+    }>>('/admin/comments/batch/status', {
+      method: 'PUT',
+      body: JSON.stringify({ ids, status }),
+    });
+  }
+
   async adminDeleteComment(id: number) {
     return this.request<ApiResponse<null>>(`/admin/comments/${id}`, { method: 'DELETE' });
+  }
+
+  async adminBatchDeleteComments(ids: number[]) {
+    return this.request<ApiResponse<{
+      total: number;
+      success: number;
+      failed: Array<{ id: number; error: string }>;
+    }>>('/admin/comments/batch/delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    });
   }
 
   // ─────────────────────────── Admin Media ───────────────────────────
@@ -712,6 +782,21 @@ class ApiClient {
     });
   }
 
+  async adminUpdateTenantTheme(
+    id: number,
+    data: {
+      theme_mode: 'platform' | 'marketplace' | 'custom';
+      theme_name: string;
+      theme_engine?: 'go' | 'handlebars';
+      theme_id?: number;
+    },
+  ) {
+    return this.request<ApiResponse<Tenant>>(`/admin/tenants/${id}/theme`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
   async adminSuspendTenant(id: number, reason: string, message: string) {
     return this.request<ApiResponse<Tenant>>(`/admin/tenants/${id}/suspend`, {
       method: 'POST',
@@ -773,17 +858,39 @@ class ApiClient {
     });
   }
 
+  // ─── Admin: Tenant Template Editing ───
+
+  async adminGetTenantTemplateTree(tenantId: number) {
+    return this.request<ApiResponse<string[]>>(`/admin/tenants/${tenantId}/template-tree`);
+  }
+
+  async adminGetTenantTemplate(tenantId: number, path: string) {
+    return this.request<ApiResponse<{ path: string; content: string }>>(`/admin/tenants/${tenantId}/templates/${path}`);
+  }
+
+  async adminSaveTenantTemplate(tenantId: number, path: string, content: string) {
+    return this.request<ApiResponse<null>>(`/admin/tenants/${tenantId}/templates/${path}`, {
+      method: 'PUT',
+      body: JSON.stringify({ content }),
+    });
+  }
+
   // ─────────────────────────── Admin Build ───────────────────────────
 
-  async adminTriggerBuild(fullRebuild: boolean, contentIds?: number[]) {
-    return this.request<ApiResponse<{ build_id: string; status: string }>>('/internal/build', {
+  async adminListBuilds(params?: Record<string, string>) {
+    return this.request<ApiResponse<BuildJob[]>>(`/admin/builds${this.buildQs(params)}`);
+  }
+
+  async adminTriggerBuild(fullRebuild: boolean, contentIds?: number[], tenantId?: number) {
+    const tid = tenantId ?? 1;
+    return this.request<ApiResponse<{ build_job_id: number; status: string; message?: string }>>('/admin/builds/trigger', {
       method: 'POST',
-      body: JSON.stringify({ full_rebuild: fullRebuild, content_ids: contentIds || [] }),
+      body: JSON.stringify({ tenant_id: tid, full_rebuild: fullRebuild, content_ids: contentIds || [] }),
     });
   }
 
   async adminPurgeCache(keys?: string[]) {
-    return this.request<ApiResponse<null>>('/internal/cache-purge', {
+    return this.request<ApiResponse<{ status: string; keys: string[] }>>('/admin/builds/cache-purge', {
       method: 'POST',
       body: JSON.stringify({ keys: keys || [], purge_all: !keys || keys.length === 0 }),
     });
@@ -936,14 +1043,22 @@ class ApiClient {
 
   // ─────────────────────────── Public: Creator Sub-site ───────────────────────────
 
-  async getPublicSite(slug: string) {
-    return this.request<ApiResponse<Record<string, unknown>>>(`/site/${slug}`);
+  async getPublicSite<T = Record<string, unknown>>(slug: string) {
+    return this.request<ApiResponse<T>>(`/site/${slug}`);
   }
 
   async getPublicSiteContents(slug: string, page = 1, perPage = 20, type?: string) {
     let url = `/site/${slug}/contents?page=${page}&per_page=${perPage}`;
     if (type) url += `&type=${type}`;
     return this.request<ApiResponse<Content[]>>(url);
+  }
+
+  async getPublicSiteContent(siteSlug: string, contentSlug: string) {
+    return this.request<ApiResponse<Content>>(`/site/${siteSlug}/contents/${contentSlug}`);
+  }
+
+  async getPublicSiteContentMarkdown(siteSlug: string, contentSlug: string) {
+    return this.request<ApiResponse<{ content: string }>>(`/site/${siteSlug}/contents/${contentSlug}/markdown`);
   }
 
   // ─────────────────────────── Creator: Site Management ───────────────────────────
@@ -975,6 +1090,35 @@ class ApiClient {
 
   async creatorUpdateSEO(data: Record<string, unknown>) {
     return this.request<ApiResponse<Tenant>>('/creator/site/seo', {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async creatorGetLocalization() {
+    return this.request<ApiResponse<{
+      enabled: boolean;
+      supported_languages: string[];
+      default_language: string;
+      auto_detect: boolean;
+      home_slugs: Record<string, string>;
+    }>>('/creator/site/localization');
+  }
+
+  async creatorUpdateLocalization(data: {
+    enabled: boolean;
+    supported_languages: string[];
+    default_language: string;
+    auto_detect: boolean;
+    home_slugs: Record<string, string>;
+  }) {
+    return this.request<ApiResponse<{
+      enabled: boolean;
+      supported_languages: string[];
+      default_language: string;
+      auto_detect: boolean;
+      home_slugs: Record<string, string>;
+    }>>('/creator/site/localization', {
       method: 'PUT',
       body: JSON.stringify(data),
     });
@@ -1073,6 +1217,89 @@ class ApiClient {
     });
   }
 
+  // ─────────────────────────── Creator: Imports ───────────────────────────
+
+  async creatorImportUpload(file: File, sourceType: 'hugo' | 'ghost' | 'wordpress' | '') {
+    const form = new FormData();
+    form.append('file', file);
+    if (sourceType) form.append('source_type', sourceType);
+    return this.upload<ApiResponse<ImportArtifact>>('/creator/imports/upload', form);
+  }
+
+  async creatorImportCreateJob(payload: {
+    source_type: 'hugo' | 'ghost' | 'wordpress';
+    source_mode: 'upload_file' | 'remote_url' | 'api_pull';
+    artifact_id?: number;
+    options?: Record<string, unknown>;
+  }) {
+    return this.request<ApiResponse<ImportJob>>('/creator/imports', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async creatorImportListJobs(params?: { page?: number; per_page?: number; status?: string; source_type?: string }) {
+    const query: Record<string, string> = {};
+    if (params?.page) query.page = String(params.page);
+    if (params?.per_page) query.per_page = String(params.per_page);
+    if (params?.status) query.status = params.status;
+    if (params?.source_type) query.source_type = params.source_type;
+    return this.request<ApiResponse<ImportJob[]>>(`/creator/imports${this.buildQs(query)}`);
+  }
+
+  async creatorImportGetJob(id: number) {
+    return this.request<ApiResponse<ImportJob>>(`/creator/imports/${id}`);
+  }
+
+  async creatorImportGetReport(id: number) {
+    // report schema is flexible in current backend implementation
+    return this.request<ApiResponse<Record<string, unknown>>>(`/creator/imports/${id}/report`);
+  }
+
+  async creatorImportPreflight(
+    id: number,
+    payload = { scan_navigation: true, scan_media_links: true, scan_shortcodes: true }
+  ) {
+    return this.request<ApiResponse<Record<string, unknown>>>(`/creator/imports/${id}/preflight`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async creatorImportExecute(
+    id: number,
+    payload: {
+      confirm_token: string;
+      navigation_mode?: 'replace' | 'append' | 'skip';
+      slug_strategy?: 'suffix' | 'skip' | 'overwrite';
+      language_strategy?: 'keep_source' | 'map' | 'default';
+      default_language?: string;
+      language_map?: Record<string, string>;
+      import_comments?: boolean;
+      import_authors?: 'map_to_current' | 'create_shadow' | 'skip';
+      dry_run?: boolean;
+    }
+  ) {
+    return this.request<ApiResponse<ImportJob>>(`/creator/imports/${id}/execute`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async creatorImportCancel(id: number) {
+    return this.request<ApiResponse<ImportJob>>(`/creator/imports/${id}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  }
+
+  async creatorImportRollback(id: number, mode: 'strict' | 'best_effort', reason: string) {
+    return this.request<ApiResponse<ImportJob>>(`/creator/imports/${id}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify({ mode, reason }),
+    });
+  }
+
   // ─────────────────────────── Admin: Creator Plans ───────────────────────────
 
   async adminGetCreatorPlans(status?: string) {
@@ -1108,10 +1335,69 @@ class ApiClient {
     });
   }
 
+  async adminGetCreatorPlanCapabilities(id: number) {
+    return this.request<ApiResponse<{ plan_id: number; plan_slug: string; allows: string[]; denies: string[] }>>(
+      `/admin/creator-plans/${id}/capabilities`,
+    );
+  }
+
+  async adminUpdateCreatorPlanCapabilities(id: number, allows: string[], denies: string[]) {
+    return this.request<ApiResponse<{ plan_id: number; allows: string[]; denies: string[] }>>(
+      `/admin/creator-plans/${id}/capabilities`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ allows, denies }),
+      },
+    );
+  }
+
+  // ─────────────────────────── Admin: Capabilities ───────────────────────────
+
+  async adminGetCapabilities(params?: { layer?: string; resource?: string; status?: string; page?: number; per_page?: number }) {
+    const query: Record<string, string> = {};
+    if (params?.layer) query.layer = params.layer;
+    if (params?.resource) query.resource = params.resource;
+    if (params?.status) query.status = params.status;
+    if (params?.page) query.page = String(params.page);
+    if (params?.per_page) query.per_page = String(params.per_page);
+    return this.request<ApiResponse<CapabilityCatalog[]>>(`/admin/capabilities${this.buildQs(query)}`);
+  }
+
+  async adminCreateCapability(payload: Partial<CapabilityCatalog>) {
+    return this.request<ApiResponse<CapabilityCatalog>>('/admin/capabilities', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async adminUpdateCapability(code: string, payload: Partial<CapabilityCatalog>) {
+    return this.request<ApiResponse<CapabilityCatalog>>(`/admin/capabilities/${encodeURIComponent(code)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async adminGetRoleCapabilities(role: string) {
+    return this.request<ApiResponse<{ role: string; allows: string[]; denies: string[] }>>(`/admin/roles/${role}/capabilities`);
+  }
+
+  async adminUpdateRoleCapabilities(role: string, data: CapabilitiesEffectSet) {
+    return this.request<ApiResponse<{ role: string; allows: string[]; denies: string[] }>>(`/admin/roles/${role}/capabilities`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
   // ─────────────────────────── Creator: Plan & Visitor Plans ───────────────────────────
 
   async creatorGetPlan() {
     return this.request<ApiResponse<CreatorPlanInfo>>('/creator/plan');
+  }
+
+  async creatorGetPermissions(includeQuota = true, includeDenied = false) {
+    return this.request<ApiResponse<CreatorPermissions>>(
+      `/creator/permissions?include_quota=${includeQuota ? 'true' : 'false'}&include_denied=${includeDenied ? 'true' : 'false'}`,
+    );
   }
 
   async creatorGetVisitorPlans() {

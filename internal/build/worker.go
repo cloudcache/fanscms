@@ -45,6 +45,8 @@ func (p *WorkerPool) Start(ctx context.Context) {
 	log.Printf("[build] worker pool starting with %d workers", p.size)
 
 	p.consumer.Listen(func(msg *mq.BuildMessage, delivery amqp.Delivery) {
+		msg.RetryCount = retryCount(delivery)
+
 		// Check if this job is superseded
 		if p.isSuperseded(msg) {
 			delivery.Ack(false)
@@ -99,4 +101,27 @@ func (p *WorkerPool) isSuperseded(msg *mq.BuildMessage) bool {
 		return false // can't determine, don't skip
 	}
 	return status == StatusCancelled
+}
+
+func retryCount(delivery amqp.Delivery) int {
+	if delivery.Headers != nil {
+		if deaths, ok := delivery.Headers["x-death"].([]interface{}); ok {
+			for _, d := range deaths {
+				if table, ok := d.(amqp.Table); ok {
+					switch v := table["count"].(type) {
+					case int64:
+						return int(v)
+					case int32:
+						return int(v)
+					case int:
+						return v
+					}
+				}
+			}
+		}
+	}
+	if delivery.Redelivered {
+		return 1
+	}
+	return 0
 }

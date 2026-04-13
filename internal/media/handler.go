@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"cms/internal/tenant"
 	"cms/pkg/middleware"
 	"cms/pkg/response"
 
@@ -12,12 +13,13 @@ import (
 
 // MediaHandler holds HTTP handlers for media endpoints.
 type MediaHandler struct {
-	svc *MediaService
+	svc       *MediaService
+	tenantSvc *tenant.Service
 }
 
 // NewMediaHandler creates a new MediaHandler.
-func NewMediaHandler(svc *MediaService) *MediaHandler {
-	return &MediaHandler{svc: svc}
+func NewMediaHandler(svc *MediaService, tenantSvc *tenant.Service) *MediaHandler {
+	return &MediaHandler{svc: svc, tenantSvc: tenantSvc}
 }
 
 // RegisterRoutes registers media routes.
@@ -42,6 +44,11 @@ func (h *MediaHandler) UploadMedia(c *gin.Context) {
 		response.Unauthorized(c, "user not authenticated")
 		return
 	}
+	tenantID, ok := h.resolveTenantIDForWrite(c, uploaderID)
+	if !ok {
+		response.BadRequest(c, "无法解析租户信息")
+		return
+	}
 
 	file, header, err := c.Request.FormFile("file")
 	if err != nil {
@@ -53,7 +60,7 @@ func (h *MediaHandler) UploadMedia(c *gin.Context) {
 	altText := c.PostForm("alt_text")
 	accessLevel := c.PostForm("access_level")
 
-	m, err := h.svc.Upload(c.Request.Context(), uploaderID, file, header, altText, accessLevel)
+	m, err := h.svc.Upload(c.Request.Context(), tenantID, uploaderID, file, header, altText, accessLevel)
 	if err != nil {
 		if isUploadValidationError(err) {
 			response.UnprocessableEntity(c, 42206, err.Error())
@@ -76,7 +83,14 @@ func (h *MediaHandler) ListMedia(c *gin.Context) {
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	perPage, _ := strconv.Atoi(c.DefaultQuery("per_page", "20"))
 
+	tenantID, ok := h.resolveTenantIDForRead(c)
+	if !ok {
+		response.BadRequest(c, "无法解析租户信息")
+		return
+	}
+
 	params := ListParams{
+		TenantID: tenantID,
 		MimeType: c.Query("mime_type"),
 		Keyword:  c.Query("keyword"),
 		Page:     page,
@@ -98,7 +112,12 @@ func (h *MediaHandler) ListMedia(c *gin.Context) {
 
 // GetMedia handles GET /media/:id.
 func (h *MediaHandler) GetMedia(c *gin.Context) {
-	m, err := h.svc.GetByUUID(c.Request.Context(), c.Param("id"))
+	tenantID, ok := h.resolveTenantIDForRead(c)
+	if !ok {
+		response.BadRequest(c, "无法解析租户信息")
+		return
+	}
+	m, err := h.svc.GetByUUID(c.Request.Context(), c.Param("id"), tenantID)
 	if err != nil {
 		response.NotFound(c, "media not found")
 		return
@@ -116,8 +135,13 @@ func (h *MediaHandler) DeleteMedia(c *gin.Context) {
 		return
 	}
 	userRole := middleware.GetRole(c)
+	tenantID, ok := h.resolveTenantIDForRead(c)
+	if !ok {
+		response.BadRequest(c, "无法解析租户信息")
+		return
+	}
 
-	err := h.svc.Delete(c.Request.Context(), c.Param("id"), userID, userRole)
+	err := h.svc.Delete(c.Request.Context(), c.Param("id"), userID, userRole, tenantID)
 	if err != nil {
 		switch err.Error() {
 		case "media not found":
@@ -138,8 +162,9 @@ func (h *MediaHandler) DeleteMedia(c *gin.Context) {
 func (h *MediaHandler) ServeMediaFile(c *gin.Context) {
 	userID, _ := middleware.GetUserID(c)
 	userRole := middleware.GetRole(c)
+	tenantID, _ := tenant.GetTenantID(c)
 
-	storagePath, mimeType, err := h.svc.GetFileAccess(c.Request.Context(), c.Param("id"), userID, userRole)
+	storagePath, mimeType, err := h.svc.GetFileAccess(c.Request.Context(), c.Param("id"), userID, userRole, tenantID)
 	if err != nil {
 		switch err.Error() {
 		case "media not found":
@@ -159,6 +184,48 @@ func (h *MediaHandler) ServeMediaFile(c *gin.Context) {
 	}
 
 	c.Data(http.StatusOK, mimeType, data)
+}
+
+func (h *MediaHandler) resolveTenantIDForRead(c *gin.Context) (uint64, bool) {
+	if middleware.HasMinRole(middleware.GetRole(c), "admin") {
+		if id, err := parseTenantIDQuery(c); err == nil {
+			return id, true
+		}
+		return 0, true
+	}
+	return h.resolveTenantIDForWrite(c, 0)
+}
+
+func (h *MediaHandler) resolveTenantIDForWrite(c *gin.Context, userID uint64) (uint64, bool) {
+	if tid, ok := tenant.GetTenantID(c); ok && tid > 0 {
+		return tid, true
+	}
+	if userID == 0 {
+		var ok bool
+		userID, ok = middleware.GetUserID(c)
+		if !ok {
+			return 0, false
+		}
+	}
+	if h.tenantSvc == nil {
+		return 0, false
+	}
+	t, err := h.tenantSvc.GetByCreatorID(c.Request.Context(), userID)
+	if err != nil {
+		return 0, false
+	}
+	return t.ID, true
+}
+
+func parseTenantIDQuery(c *gin.Context) (uint64, error) {
+	if v := c.Query("tenant_id"); v != "" {
+		id, err := strconv.ParseUint(v, 10, 64)
+		if err != nil {
+			return 0, err
+		}
+		return id, nil
+	}
+	return 0, nil
 }
 
 // isUploadValidationError checks if the error is from upload validation.

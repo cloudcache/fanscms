@@ -50,22 +50,30 @@ func (r *Registry) GetPlatformGateway(name string) (Gateway, error) {
 //	    "provider": "stripe",
 //	    "secret_key": "sk_...",
 //	    "webhook_secret": "whsec_...",
-//	    "paypal_client_id": "...",
-//	    "paypal_client_secret": "...",
-//	    "paypal_sandbox": true
+//	    "client_id": "...",
+//	    "client_secret": "...",
+//	    "sandbox": true
 //	  }
 //	}
 type creatorPaymentConfig struct {
-	Provider          string `json:"provider"` // "stripe", "paypal", or "x402"
-	SecretKey         string `json:"secret_key"`
-	WebhookSecret     string `json:"webhook_secret"`
-	PayPalClientID    string `json:"paypal_client_id"`
-	PayPalSecret      string `json:"paypal_client_secret"`
-	PayPalSandbox     bool   `json:"paypal_sandbox"`
+	Provider      string `json:"provider"` // "stripe", "paypal", or "x402"
+	SecretKey     string `json:"secret_key"`
+	WebhookSecret string `json:"webhook_secret"`
+
+	PayPalClientID string `json:"client_id"`
+	PayPalSecret   string `json:"client_secret"`
+	PayPalSandbox  *bool  `json:"sandbox"`
+
+	// Backward-compatible keys (legacy)
+	PayPalClientIDAlt string `json:"paypal_client_id"`
+	PayPalSecretAlt   string `json:"paypal_client_secret"`
+	PayPalSandboxAlt  *bool  `json:"paypal_sandbox"`
+
+	PayPalWebhookID string `json:"paypal_webhook_id"`
 	// x402 fields
-	X402Address       string `json:"x402_address"`        // wallet address
-	X402Chain         string `json:"x402_chain"`           // "base", "ethereum", etc.
-	X402Facilitator   string `json:"x402_facilitator_url"` // optional
+	X402Address     string `json:"x402_address"`         // wallet address
+	X402Chain       string `json:"x402_chain"`           // "base", "ethereum", etc.
+	X402Facilitator string `json:"x402_facilitator_url"` // optional
 }
 
 // tenantSettingsRow is a minimal struct for querying the tenant's settings column.
@@ -118,10 +126,24 @@ func (r *Registry) GetCreatorGateway(tenantID uint64, provider string) (Gateway,
 		return NewStripeGateway(cfg.SecretKey, cfg.WebhookSecret), nil
 
 	case "paypal":
-		if cfg.PayPalClientID == "" || cfg.PayPalSecret == "" {
+		clientID := cfg.PayPalClientID
+		if clientID == "" {
+			clientID = cfg.PayPalClientIDAlt
+		}
+		secret := cfg.PayPalSecret
+		if secret == "" {
+			secret = cfg.PayPalSecretAlt
+		}
+		sandbox := false
+		if cfg.PayPalSandbox != nil {
+			sandbox = *cfg.PayPalSandbox
+		} else if cfg.PayPalSandboxAlt != nil {
+			sandbox = *cfg.PayPalSandboxAlt
+		}
+		if clientID == "" || secret == "" {
 			return nil, fmt.Errorf("payment: tenant %d paypal credentials not set", tenantID)
 		}
-		return NewPayPalGateway(cfg.PayPalClientID, cfg.PayPalSecret, cfg.PayPalSandbox), nil
+		return NewPayPalGateway(clientID, secret, sandbox, cfg.PayPalWebhookID), nil
 
 	case "x402":
 		if cfg.X402Address == "" {

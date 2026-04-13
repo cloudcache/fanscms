@@ -22,6 +22,7 @@ export default function CreatorSettingsPage() {
   const [language, setLanguage] = useState('zh');
   const [timezone, setTimezone] = useState('Asia/Shanghai');
   const [perPage, setPerPage] = useState(10);
+  const [platformSubdomain, setPlatformSubdomain] = useState('');
 
   useEffect(() => {
     loadSite();
@@ -42,6 +43,7 @@ export default function CreatorSettingsPage() {
       setLanguage(s.language);
       setTimezone(s.timezone);
       setPerPage(s.per_page);
+      setPlatformSubdomain(s.platform_subdomain || s.slug);
     } catch {
       setMessage('加载站点信息失败');
     } finally {
@@ -64,8 +66,10 @@ export default function CreatorSettingsPage() {
         language,
         timezone,
         per_page: perPage,
+        platform_subdomain: platformSubdomain,
       })) as ApiResponse<Tenant>;
       setSite(res.data);
+      setPlatformSubdomain(res.data.platform_subdomain || res.data.slug);
       setMessage('保存成功');
     } catch (err: unknown) {
       setMessage('保存失败: ' + (err instanceof Error ? err.message : '未知错误'));
@@ -104,6 +108,30 @@ export default function CreatorSettingsPage() {
       )}
 
       <div className="space-y-6 bg-white rounded-xl border border-border p-6">
+        {site && (
+          <div className="rounded-lg border border-border-light bg-bg-secondary/40 p-4">
+            <p className="text-sm font-medium text-text mb-2">站点访问快捷方式</p>
+            <div className="space-y-1.5 text-sm">
+              <a
+                href={site.default_site_url || '#'}
+                target="_blank"
+                rel="noreferrer"
+                className="text-primary hover:underline break-all"
+              >
+                {site.default_site_url || `${site.platform_subdomain || site.slug}.<platform_domain>`}
+              </a>
+              <a
+                href={site.creator_profile_url || `/u/${site.slug}`}
+                target="_blank"
+                rel="noreferrer"
+                className="text-text-secondary hover:underline break-all"
+              >
+                {site.creator_profile_url || `/u/${site.slug}`}
+              </a>
+            </div>
+          </div>
+        )}
+
         <div>
           <label className="block text-sm font-medium text-text mb-1">站点名称 *</label>
           <input
@@ -171,7 +199,17 @@ export default function CreatorSettingsPage() {
           />
         </div>
 
-        <div className="grid grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+          <div>
+            <label className="block text-sm font-medium text-text mb-1">平台子域名</label>
+            <input
+              type="text"
+              value={platformSubdomain}
+              onChange={(e) => setPlatformSubdomain(e.target.value.toLowerCase())}
+              className="w-full px-3 py-2 border border-border rounded-lg text-sm"
+              placeholder="my-site"
+            />
+          </div>
           <div>
             <label className="block text-sm font-medium text-text mb-1">品牌主色</label>
             <div className="flex items-center gap-2">
@@ -218,7 +256,7 @@ export default function CreatorSettingsPage() {
         <div className="pt-4 border-t border-border">
           <button
             onClick={handleSave}
-            disabled={saving || !name}
+            disabled={saving || !name || !platformSubdomain}
             className="inline-flex items-center gap-2 px-4 py-2 bg-primary text-white rounded-lg text-sm font-medium hover:bg-primary/90 disabled:opacity-50"
           >
             {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}

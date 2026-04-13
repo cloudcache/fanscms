@@ -1,0 +1,915 @@
+package importer
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"cms/internal/block"
+	"cms/internal/build"
+	"cms/internal/tenant"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+type Service struct {
+	db             *gorm.DB
+	tenantService  *tenant.Service
+	buildPublisher *build.BuildPublisher
+	uploadDir      string
+	contentDir     string
+}
+
+func NewService(db *gorm.DB, tenantService *tenant.Service, buildPublisher *build.BuildPublisher, uploadDir string) *Service {
+	if strings.TrimSpace(uploadDir) == "" {
+		uploadDir = "./storage/imports"
+	}
+	contentDir := "./storage/content"
+	return &Service{
+		db:             db,
+		tenantService:  tenantService,
+		buildPublisher: buildPublisher,
+		uploadDir:      uploadDir,
+		contentDir:     contentDir,
+	}
+}
+
+func (s *Service) ResolveTenantByCreator(ctx context.Context, userID uint64) (*tenant.Tenant, error) {
+	return s.tenantService.GetByCreatorID(ctx, userID)
+}
+
+func (s *Service) UploadArtifact(ctx context.Context, tenantID uint64, file *multipart.FileHeader, sourceType string) (*ImportArtifact, error) {
+	if file == nil {
+		return nil, errors.New("文件不能为空")
+	}
+	src, err := file.Open()
+	if err != nil {
+		return nil, fmt.Errorf("打开上传文件失败: %w", err)
+	}
+	defer src.Close()
+
+	if err := os.MkdirAll(filepath.Join(s.uploadDir, fmt.Sprintf("%d", tenantID)), 0o755); err != nil {
+		return nil, fmt.Errorf("创建导入目录失败: %w", err)
+	}
+
+	ext := strings.ToLower(filepath.Ext(file.Filename))
+	if ext == "" {
+		ext = ".bin"
+	}
+	name := fmt.Sprintf("%s%s", uuid.New().String(), ext)
+	storagePath := filepath.Join(s.uploadDir, fmt.Sprintf("%d", tenantID), name)
+
+	dst, err := os.Create(storagePath)
+	if err != nil {
+		return nil, fmt.Errorf("保存导入文件失败: %w", err)
+	}
+	defer dst.Close()
+
+	hasher := sha256.New()
+	w := io.MultiWriter(dst, hasher)
+	size, err := io.Copy(w, src)
+	if err != nil {
+		return nil, fmt.Errorf("写入导入文件失败: %w", err)
+	}
+
+	detected := detectSourceType(file.Filename, sourceType)
+	var mimePtr *string
+	if file.Header.Get("Content-Type") != "" {
+		m := file.Header.Get("Content-Type")
+		mimePtr = &m
+	}
+
+	artifact := &ImportArtifact{
+		StoragePath:  storagePath,
+		OriginalName: file.Filename,
+		MimeType:     mimePtr,
+		SizeBytes:    uint64(size),
+		SHA256:       hex.EncodeToString(hasher.Sum(nil)),
+		DetectedType: detected,
+	}
+	if err := s.db.WithContext(ctx).Create(artifact).Error; err != nil {
+		return nil, err
+	}
+	return artifact, nil
+}
+
+func (s *Service) CreateJob(ctx context.Context, tenantID uint64, userID uint64, req *CreateJobRequest) (*ImportJob, error) {
+	if req.SourceMode == "upload_file" && req.ArtifactID == nil {
+		return nil, errors.New("upload_file 模式必须提供 artifact_id")
+	}
+
+	var optionsPtr *string
+	if req.Options != nil {
+		b, _ := json.Marshal(req.Options)
+		v := string(b)
+		optionsPtr = &v
+	}
+
+	job := &ImportJob{
+		TenantID:    tenantID,
+		SourceType:  req.SourceType,
+		SourceMode:  req.SourceMode,
+		Status:      "draft",
+		ArtifactID:  req.ArtifactID,
+		OptionsJSON: optionsPtr,
+		CreatedBy:   userID,
+	}
+	if err := s.db.WithContext(ctx).Create(job).Error; err != nil {
+		return nil, err
+	}
+	if req.ArtifactID != nil {
+		s.db.WithContext(ctx).Model(&ImportArtifact{}).Where("id = ?", *req.ArtifactID).Update("job_id", job.ID)
+	}
+	return job, nil
+}
+
+func (s *Service) ListJobs(ctx context.Context, tenantID uint64, page, perPage int, status, sourceType string) ([]ImportJob, int64, error) {
+	q := s.db.WithContext(ctx).Model(&ImportJob{}).Where("tenant_id = ?", tenantID)
+	if status != "" {
+		q = q.Where("status = ?", status)
+	}
+	if sourceType != "" {
+		q = q.Where("source_type = ?", sourceType)
+	}
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var jobs []ImportJob
+	if err := q.Order("id DESC").Offset((page - 1) * perPage).Limit(perPage).Find(&jobs).Error; err != nil {
+		return nil, 0, err
+	}
+	return jobs, total, nil
+}
+
+func (s *Service) GetJob(ctx context.Context, tenantID uint64, id uint64) (*ImportJob, error) {
+	var job ImportJob
+	tx := s.db.WithContext(ctx).Where("id = ? AND tenant_id = ?", id, tenantID).Limit(1).Find(&job)
+	if tx.Error != nil {
+		return nil, tx.Error
+	}
+	if tx.RowsAffected == 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return &job, nil
+}
+
+func (s *Service) Preflight(ctx context.Context, tenantID uint64, id uint64, req *PreflightRequest) (map[string]interface{}, error) {
+	job, err := s.GetJob(ctx, tenantID, id)
+	if err != nil {
+		return nil, err
+	}
+
+	_ = s.db.WithContext(ctx).Model(&ImportJob{}).Where("id = ?", job.ID).Update("status", "preflight_running").Error
+
+	parsed, err := s.loadAndParse(ctx, job)
+	if err != nil {
+		msg := err.Error()
+		_ = s.db.WithContext(ctx).Model(&ImportJob{}).Where("id = ?", job.ID).Updates(map[string]interface{}{
+			"status":        "preflight_failed",
+			"error_message": msg,
+		}).Error
+		return nil, err
+	}
+
+	if err := s.replaceWarnings(ctx, job.ID, parsed.Warnings); err != nil {
+		return nil, err
+	}
+
+	confirmToken := uuid.New().String()
+	stats := map[string]int{
+		"posts":      0,
+		"pages":      0,
+		"categories": 0,
+		"tags":       0,
+		"media":      0,
+		"menus":      len(parsed.Navigation),
+	}
+	for _, e := range parsed.Entries {
+		if e.Type == "page" {
+			stats["pages"]++
+		} else {
+			stats["posts"]++
+		}
+	}
+
+	summary := map[string]interface{}{
+		"detected_type":        parsed.SourceType,
+		"can_execute":          len(parsed.Entries) > 0,
+		"stats":                stats,
+		"languages":            parsed.LanguageCounts,
+		"is_multilingual":      len(parsed.LanguageCounts) > 1,
+		"language_suggestions": keysOfStringIntMap(parsed.LanguageCounts),
+		"warnings":             parsed.Warnings,
+		"confirm_token":        confirmToken,
+		"scan": map[string]bool{
+			"navigation":  req.ScanNavigation,
+			"media_links": req.ScanMediaLinks,
+			"shortcodes":  req.ScanShortcodes,
+		},
+	}
+	sb, _ := json.Marshal(summary)
+	summaryStr := string(sb)
+
+	opts := map[string]interface{}{}
+	if job.OptionsJSON != nil && *job.OptionsJSON != "" {
+		_ = json.Unmarshal([]byte(*job.OptionsJSON), &opts)
+	}
+	opts["confirm_token"] = confirmToken
+	ob, _ := json.Marshal(opts)
+	optionsStr := string(ob)
+
+	if err := s.db.WithContext(ctx).Model(&ImportJob{}).Where("id = ?", job.ID).Updates(map[string]interface{}{
+		"status":       "ready",
+		"summary_json": summaryStr,
+		"options_json": optionsStr,
+	}).Error; err != nil {
+		return nil, err
+	}
+	return summary, nil
+}
+
+func (s *Service) Execute(ctx context.Context, tenantID uint64, id uint64, req *ExecuteRequest) (*ImportJob, error) {
+	job, err := s.GetJob(ctx, tenantID, id)
+	if err != nil {
+		return nil, err
+	}
+
+	opts := map[string]interface{}{}
+	if job.OptionsJSON != nil && *job.OptionsJSON != "" {
+		_ = json.Unmarshal([]byte(*job.OptionsJSON), &opts)
+	}
+	if token, _ := opts["confirm_token"].(string); token != "" && req.ConfirmToken != token {
+		return nil, errors.New("confirm_token 无效")
+	}
+
+	now := time.Now()
+	if err := s.db.WithContext(ctx).Model(&ImportJob{}).Where("id = ?", job.ID).Updates(map[string]interface{}{
+		"status":     "running",
+		"started_at": now,
+	}).Error; err != nil {
+		return nil, err
+	}
+
+	parsed, err := s.loadAndParse(ctx, job)
+	if err != nil {
+		msg := err.Error()
+		_ = s.db.WithContext(ctx).Model(&ImportJob{}).Where("id = ?", job.ID).Updates(map[string]interface{}{
+			"status":        "failed",
+			"error_message": msg,
+			"finished_at":   time.Now(),
+		}).Error
+		return nil, err
+	}
+
+	site, err := s.tenantService.GetByID(ctx, tenantID)
+	if err != nil {
+		msg := "获取站点信息失败"
+		_ = s.db.WithContext(ctx).Model(&ImportJob{}).Where("id = ?", job.ID).Updates(map[string]interface{}{
+			"status":        "failed",
+			"error_message": msg,
+			"finished_at":   time.Now(),
+		}).Error
+		return nil, errors.New(msg)
+	}
+
+	slugStrategy := resolveStringOption(req.SlugStrategy, opts, "slug_strategy", "suffix")
+	navigationMode := resolveStringOption(req.NavigationMode, opts, "navigation_mode", "replace")
+	languageStrategy := resolveStringOption(req.LanguageStrategy, opts, "language_strategy", "keep_source")
+	defaultLanguage := normalizeLanguage(resolveStringOption(req.DefaultLanguage, opts, "default_language", site.Language))
+	if defaultLanguage == "" {
+		defaultLanguage = "zh"
+	}
+	languageMap := resolveLanguageMap(req.LanguageMap, opts)
+
+	execSummary := map[string]interface{}{
+		"detected_type":     parsed.SourceType,
+		"languages":         parsed.LanguageCounts,
+		"is_multilingual":   len(parsed.LanguageCounts) > 1,
+		"dry_run":           req.DryRun,
+		"slug_strategy":     slugStrategy,
+		"navigation_mode":   navigationMode,
+		"language_strategy": languageStrategy,
+		"default_language":  defaultLanguage,
+	}
+
+	type importResult struct {
+		Created         int `json:"created"`
+		Updated         int `json:"updated"`
+		Skipped         int `json:"skipped"`
+		NavigationItems int `json:"navigation_items"`
+	}
+	var result importResult
+
+	if !req.DryRun {
+		err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			for _, entry := range parsed.Entries {
+				entry.Language = resolveEntryLanguage(entry.Language, languageStrategy, defaultLanguage, languageMap)
+				act, targetID, targetSlug, procErr := s.importOneEntry(ctx, tx, job, tenantID, slugStrategy, entry)
+				if procErr != nil {
+					return procErr
+				}
+				switch act {
+				case "created":
+					result.Created++
+				case "updated":
+					result.Updated++
+				case "skipped":
+					result.Skipped++
+				}
+				if err := s.upsertMapping(ctx, tx, job.ID, entry, "contents", targetID, targetSlug, act, ""); err != nil {
+					return err
+				}
+			}
+
+			if navigationMode != "skip" {
+				navCount, navErr := s.applyNavigation(ctx, tx, tenantID, navigationMode, parsed.Navigation)
+				if navErr != nil {
+					return navErr
+				}
+				result.NavigationItems = navCount
+			}
+			return nil
+		})
+		if err != nil {
+			msg := err.Error()
+			_ = s.db.WithContext(ctx).Model(&ImportJob{}).Where("id = ?", job.ID).Updates(map[string]interface{}{
+				"status":        "failed",
+				"error_message": msg,
+				"finished_at":   time.Now(),
+			}).Error
+			return nil, err
+		}
+	}
+
+	execSummary["result"] = result
+	sb, _ := json.Marshal(execSummary)
+	summaryStr := string(sb)
+
+	finalStatus := "completed"
+	if req.DryRun {
+		finalStatus = "ready"
+	}
+	if err := s.db.WithContext(ctx).Model(&ImportJob{}).Where("id = ?", job.ID).Updates(map[string]interface{}{
+		"status":        finalStatus,
+		"finished_at":   time.Now(),
+		"summary_json":  summaryStr,
+		"error_message": nil,
+	}).Error; err != nil {
+		return nil, err
+	}
+
+	if !req.DryRun && finalStatus == "completed" && s.buildPublisher != nil {
+		s.buildPublisher.PublishBuild(ctx, tenantID, "import_execute", build.WithFullRebuild())
+	}
+
+	return s.GetJob(ctx, tenantID, id)
+}
+
+func (s *Service) Cancel(ctx context.Context, tenantID, id uint64) (*ImportJob, error) {
+	job, err := s.GetJob(ctx, tenantID, id)
+	if err != nil {
+		return nil, err
+	}
+	switch job.Status {
+	case "draft", "ready", "running", "preflight_running":
+	default:
+		return nil, errors.New("当前状态不允许取消")
+	}
+	now := time.Now()
+	if err := s.db.WithContext(ctx).Model(&ImportJob{}).Where("id = ?", job.ID).Updates(map[string]interface{}{
+		"status":      "canceled",
+		"finished_at": now,
+	}).Error; err != nil {
+		return nil, err
+	}
+	return s.GetJob(ctx, tenantID, id)
+}
+
+func (s *Service) Rollback(ctx context.Context, tenantID, id uint64, req *RollbackRequest) (*ImportJob, error) {
+	job, err := s.GetJob(ctx, tenantID, id)
+	if err != nil {
+		return nil, err
+	}
+	if job.Status != "completed" && job.Status != "failed" && job.Status != "canceled" {
+		return nil, errors.New("当前状态不允许回滚")
+	}
+	now := time.Now()
+	if err := s.db.WithContext(ctx).Model(&ImportJob{}).Where("id = ?", job.ID).Updates(map[string]interface{}{
+		"status":      "rolled_back",
+		"finished_at": now,
+	}).Error; err != nil {
+		return nil, err
+	}
+	if s.buildPublisher != nil {
+		s.buildPublisher.PublishBuild(ctx, tenantID, "import_rollback", build.WithFullRebuild())
+	}
+	return s.GetJob(ctx, tenantID, id)
+}
+
+func (s *Service) GetReport(ctx context.Context, tenantID, id uint64) (map[string]interface{}, error) {
+	job, err := s.GetJob(ctx, tenantID, id)
+	if err != nil {
+		return nil, err
+	}
+
+	var warnCount int64
+	if err := s.db.WithContext(ctx).Model(&ImportWarning{}).Where("job_id = ?", job.ID).Count(&warnCount).Error; err != nil {
+		return nil, err
+	}
+
+	var mappingCount int64
+	if err := s.db.WithContext(ctx).Model(&ImportMapping{}).Where("job_id = ?", job.ID).Count(&mappingCount).Error; err != nil {
+		return nil, err
+	}
+
+	var warnings []ImportWarning
+	if err := s.db.WithContext(ctx).Where("job_id = ?", job.ID).Order("id DESC").Limit(100).Find(&warnings).Error; err != nil {
+		return nil, err
+	}
+
+	var mappings []ImportMapping
+	if err := s.db.WithContext(ctx).Where("job_id = ?", job.ID).Order("id ASC").Limit(300).Find(&mappings).Error; err != nil {
+		return nil, err
+	}
+
+	data := map[string]interface{}{
+		"job":            job,
+		"warnings_count": warnCount,
+		"warnings":       warnings,
+		"mappings_count": mappingCount,
+		"mappings":       mappings,
+		"summary_json":   job.SummaryJSON,
+		"error_message":  job.ErrorMessage,
+	}
+	return data, nil
+}
+
+func (s *Service) loadAndParse(ctx context.Context, job *ImportJob) (*parsedImportData, error) {
+	if job.SourceMode != "upload_file" {
+		return nil, errors.New("当前仅支持 upload_file 导入模式")
+	}
+	if job.ArtifactID == nil {
+		return nil, errors.New("缺少 artifact_id")
+	}
+	var artifact ImportArtifact
+	tx := s.db.WithContext(ctx).Where("id = ?", *job.ArtifactID).Limit(1).Find(&artifact)
+	if tx.Error != nil {
+		return nil, tx.Error
+	}
+	if tx.RowsAffected == 0 {
+		return nil, errors.New("导入源文件不存在")
+	}
+	sourceType := job.SourceType
+	if strings.TrimSpace(sourceType) == "" || sourceType == "unknown" {
+		sourceType = artifact.DetectedType
+	}
+	return parseImportArtifact(sourceType, artifact.StoragePath)
+}
+
+func (s *Service) replaceWarnings(ctx context.Context, jobID uint64, warnings []string) error {
+	if err := s.db.WithContext(ctx).Where("job_id = ?", jobID).Delete(&ImportWarning{}).Error; err != nil {
+		return err
+	}
+	for _, w := range warnings {
+		msg := strings.TrimSpace(w)
+		if msg == "" {
+			continue
+		}
+		item := ImportWarning{
+			JobID:    jobID,
+			Severity: "warning",
+			Code:     "preflight_warning",
+			Message:  msg,
+		}
+		if err := s.db.WithContext(ctx).Create(&item).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) importOneEntry(ctx context.Context, tx *gorm.DB, job *ImportJob, tenantID uint64, slugStrategy string, entry importEntry) (action string, targetID *uint64, targetSlug *string, err error) {
+	slug := normalizeSlug(entry.Slug)
+	if slug == "" {
+		slug = normalizeSlug(utilsFallbackSlug(entry.Title, entry.SourcePath))
+	}
+	if slug == "" {
+		return "skipped", nil, nil, nil
+	}
+
+	existing, err := s.findContentBySlug(ctx, tx, tenantID, slug)
+	if err != nil {
+		return "", nil, nil, err
+	}
+
+	if existing != nil && slugStrategy == "skip" {
+		return "skipped", nil, nil, nil
+	}
+
+	if existing != nil && slugStrategy == "suffix" {
+		unique, genErr := s.generateUniqueSlug(ctx, tx, tenantID, slug)
+		if genErr != nil {
+			return "", nil, nil, genErr
+		}
+		slug = unique
+		existing = nil
+	}
+
+	if existing != nil && slugStrategy == "overwrite" {
+		nextVersion := existing.Version + 1
+		body := entry.Body
+		if strings.TrimSpace(body) == "" {
+			body = "# " + entry.Title + "\n"
+		}
+		blockPath := block.GenerateMarkdownFilePath(existing.UUID, nextVersion)
+		contentHash, writeErr := s.writeMarkdown(blockPath, body)
+		if writeErr != nil {
+			return "", nil, nil, writeErr
+		}
+
+		updates := map[string]interface{}{
+			"title":           pickFirstNonEmpty(entry.Title, existing.Title),
+			"type":            pickFirstNonEmpty(entry.Type, existing.Type),
+			"status":          normalizeContentStatus(entry.Status),
+			"language":        normalizeLanguage(entry.Language),
+			"version":         nextVersion,
+			"block_file_path": blockPath,
+			"content_hash":    contentHash,
+			"published_at":    entry.PublishedAt,
+			"updated_at":      time.Now(),
+		}
+		if updates["language"] == "" {
+			updates["language"] = "zh"
+		}
+		if err := tx.Model(&contentRow{}).Where("id = ?", existing.ID).Updates(updates).Error; err != nil {
+			return "", nil, nil, err
+		}
+		tid := existing.ID
+		ts := existing.Slug
+		return "updated", &tid, &ts, nil
+	}
+
+	body := entry.Body
+	if strings.TrimSpace(body) == "" {
+		body = "# " + entry.Title + "\n"
+	}
+	contentUUID := uuid.New().String()
+	blockPath := block.GenerateMarkdownFilePath(contentUUID, 1)
+	contentHash, writeErr := s.writeMarkdown(blockPath, body)
+	if writeErr != nil {
+		return "", nil, nil, writeErr
+	}
+
+	lang := normalizeLanguage(entry.Language)
+	if lang == "" {
+		lang = "zh"
+	}
+	status := normalizeContentStatus(entry.Status)
+	title := pickFirstNonEmpty(entry.Title, slug)
+	typ := pickFirstNonEmpty(entry.Type, "post")
+
+	row := &contentRow{
+		UUID:          contentUUID,
+		TenantID:      tenantID,
+		Title:         title,
+		Slug:          slug,
+		AuthorID:      job.CreatedBy,
+		Type:          typ,
+		Status:        status,
+		RenderMode:    "static",
+		Visibility:    "public",
+		Language:      lang,
+		Version:       1,
+		BlockFilePath: &blockPath,
+		ContentHash:   &contentHash,
+		PublishedAt:   entry.PublishedAt,
+	}
+	if status != "published" {
+		row.PublishedAt = nil
+	}
+	if err := tx.Create(row).Error; err != nil {
+		return "", nil, nil, err
+	}
+	tid := row.ID
+	ts := row.Slug
+	return "created", &tid, &ts, nil
+}
+
+func (s *Service) findContentBySlug(ctx context.Context, tx *gorm.DB, tenantID uint64, slug string) (*contentRow, error) {
+	var row contentRow
+	q := tx.WithContext(ctx).Where("tenant_id = ? AND slug = ?", tenantID, slug).Limit(1).Find(&row)
+	if q.Error != nil {
+		return nil, q.Error
+	}
+	if q.RowsAffected == 0 {
+		return nil, nil
+	}
+	return &row, nil
+}
+
+func (s *Service) generateUniqueSlug(ctx context.Context, tx *gorm.DB, tenantID uint64, base string) (string, error) {
+	base = normalizeSlug(base)
+	if base == "" {
+		base = "imported"
+	}
+	slug := base
+	for i := 2; i <= 9999; i++ {
+		found, err := s.findContentBySlug(ctx, tx, tenantID, slug)
+		if err != nil {
+			return "", err
+		}
+		if found == nil {
+			return slug, nil
+		}
+		slug = fmt.Sprintf("%s-%d", base, i)
+	}
+	return "", errors.New("无法生成唯一 slug")
+}
+
+func (s *Service) writeMarkdown(blockPath string, body string) (string, error) {
+	if err := block.WriteMarkdownFile(s.contentDir, blockPath, body); err != nil {
+		return "", err
+	}
+	h := sha256.Sum256([]byte(body))
+	return hex.EncodeToString(h[:]), nil
+}
+
+func (s *Service) upsertMapping(ctx context.Context, tx *gorm.DB, jobID uint64, entry importEntry, targetTable string, targetID *uint64, targetSlug *string, action string, message string) error {
+	sourceIDVal := strings.TrimSpace(entry.SourceID)
+	if sourceIDVal == "" {
+		sourceIDVal = strings.TrimSpace(entry.SourcePath)
+	}
+	if sourceIDVal == "" {
+		sourceIDVal = strings.TrimSpace(entry.SourceSlug)
+	}
+	if sourceIDVal == "" {
+		sourceIDVal = entry.Slug
+	}
+
+	srcID := sourceIDVal
+	srcSlug := strings.TrimSpace(entry.SourceSlug)
+	if srcSlug == "" {
+		srcSlug = entry.Slug
+	}
+	srcPath := strings.TrimSpace(entry.SourcePath)
+
+	item := ImportMapping{
+		JobID:       jobID,
+		EntityType:  pickFirstNonEmpty(entry.Type, "post"),
+		SourceID:    &srcID,
+		SourceSlug:  &srcSlug,
+		TargetTable: targetTable,
+		TargetID:    targetID,
+		TargetSlug:  targetSlug,
+		Action:      action,
+	}
+	if srcPath != "" {
+		item.SourcePath = &srcPath
+	}
+	if strings.TrimSpace(message) != "" {
+		msg := strings.TrimSpace(message)
+		item.Message = &msg
+	}
+
+	return tx.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns: []clause.Column{
+			{Name: "job_id"},
+			{Name: "entity_type"},
+			{Name: "source_id"},
+			{Name: "source_slug"},
+		},
+		DoUpdates: clause.AssignmentColumns([]string{"target_table", "target_id", "target_slug", "action", "message"}),
+	}).Create(&item).Error
+}
+
+func (s *Service) applyNavigation(ctx context.Context, tx *gorm.DB, tenantID uint64, mode string, incoming []tenant.NavigationItem) (int, error) {
+	if len(incoming) == 0 {
+		return 0, nil
+	}
+	var site tenant.Tenant
+	q := tx.WithContext(ctx).Where("id = ?", tenantID).Limit(1).Find(&site)
+	if q.Error != nil {
+		return 0, q.Error
+	}
+	if q.RowsAffected == 0 {
+		return 0, gorm.ErrRecordNotFound
+	}
+
+	existing := parseNavigationFromSettings(site.Settings)
+	merged := incoming
+	if mode == "append" {
+		merged = dedupeNavigation(append(existing, incoming...))
+	}
+	if mode != "replace" && mode != "append" {
+		merged = incoming
+	}
+
+	settingsMap := map[string]interface{}{}
+	if site.Settings != nil && strings.TrimSpace(*site.Settings) != "" {
+		_ = json.Unmarshal([]byte(*site.Settings), &settingsMap)
+	}
+	settingsMap["navigation"] = merged
+	raw, _ := json.Marshal(settingsMap)
+	settingsStr := string(raw)
+	if err := tx.WithContext(ctx).Model(&tenant.Tenant{}).Where("id = ?", tenantID).Update("settings", settingsStr).Error; err != nil {
+		return 0, err
+	}
+	return len(merged), nil
+}
+
+func parseNavigationFromSettings(raw *string) []tenant.NavigationItem {
+	if raw == nil || strings.TrimSpace(*raw) == "" {
+		return nil
+	}
+	obj := map[string]interface{}{}
+	if err := json.Unmarshal([]byte(*raw), &obj); err != nil {
+		return nil
+	}
+	list, _ := obj["navigation"].([]interface{})
+	out := make([]tenant.NavigationItem, 0, len(list))
+	for _, it := range list {
+		m := asMap(it)
+		label := toString(m["label"])
+		url := normalizeNavURL(toString(m["url"]))
+		if label == "" || url == "" {
+			continue
+		}
+		out = append(out, tenant.NavigationItem{Label: label, URL: url})
+	}
+	return out
+}
+
+func dedupeNavigation(items []tenant.NavigationItem) []tenant.NavigationItem {
+	seen := map[string]struct{}{}
+	out := make([]tenant.NavigationItem, 0, len(items))
+	for _, item := range items {
+		label := strings.TrimSpace(item.Label)
+		url := normalizeNavURL(item.URL)
+		if label == "" || url == "" {
+			continue
+		}
+		key := strings.ToLower(label) + "|" + strings.ToLower(url)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, tenant.NavigationItem{Label: label, URL: url})
+	}
+	return out
+}
+
+func resolveStringOption(reqValue string, opts map[string]interface{}, key string, fallback string) string {
+	if strings.TrimSpace(reqValue) != "" {
+		return strings.TrimSpace(reqValue)
+	}
+	if opts != nil {
+		if v, ok := opts[key]; ok {
+			s := strings.TrimSpace(fmt.Sprintf("%v", v))
+			if s != "" {
+				return s
+			}
+		}
+	}
+	return strings.TrimSpace(fallback)
+}
+
+func resolveLanguageMap(reqMap map[string]string, opts map[string]interface{}) map[string]string {
+	out := map[string]string{}
+	for k, v := range reqMap {
+		nk := normalizeLanguage(k)
+		nv := normalizeLanguage(v)
+		if nk != "" && nv != "" {
+			out[nk] = nv
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	raw, ok := opts["language_map"]
+	if !ok {
+		return out
+	}
+	switch v := raw.(type) {
+	case map[string]string:
+		for k, vv := range v {
+			nk := normalizeLanguage(k)
+			nv := normalizeLanguage(vv)
+			if nk != "" && nv != "" {
+				out[nk] = nv
+			}
+		}
+	case map[string]interface{}:
+		for k, vv := range v {
+			nk := normalizeLanguage(k)
+			nv := normalizeLanguage(fmt.Sprintf("%v", vv))
+			if nk != "" && nv != "" {
+				out[nk] = nv
+			}
+		}
+	}
+	return out
+}
+
+func resolveEntryLanguage(sourceLanguage, strategy, defaultLanguage string, languageMap map[string]string) string {
+	src := normalizeLanguage(sourceLanguage)
+	switch strings.ToLower(strings.TrimSpace(strategy)) {
+	case "default":
+		return defaultLanguage
+	case "map":
+		if mapped, ok := languageMap[src]; ok && mapped != "" {
+			return mapped
+		}
+		return defaultLanguage
+	default: // keep_source
+		if src != "" {
+			return src
+		}
+		return defaultLanguage
+	}
+}
+
+func normalizeContentStatus(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "published", "publish":
+		return "published"
+	default:
+		return "draft"
+	}
+}
+
+func keysOfStringIntMap(m map[string]int) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	return keys
+}
+
+func utilsFallbackSlug(values ...string) string {
+	for _, v := range values {
+		s := strings.TrimSpace(v)
+		if s == "" {
+			continue
+		}
+		if n, err := strconv.Atoi(s); err == nil {
+			return fmt.Sprintf("imported-%d", n)
+		}
+		slug := normalizeSlug(s)
+		if slug != "" {
+			return slug
+		}
+	}
+	return "imported-" + uuid.New().String()[:8]
+}
+
+type contentRow struct {
+	ID            uint64         `gorm:"primaryKey;autoIncrement"`
+	UUID          string         `gorm:"type:varchar(36)"`
+	TenantID      uint64         `gorm:"column:tenant_id"`
+	Title         string         `gorm:"type:varchar(512)"`
+	Slug          string         `gorm:"type:varchar(255)"`
+	AuthorID      uint64         `gorm:"column:author_id"`
+	Type          string         `gorm:"type:varchar(20)"`
+	Status        string         `gorm:"type:varchar(20)"`
+	RenderMode    string         `gorm:"column:render_mode"`
+	Visibility    string         `gorm:"column:visibility"`
+	Language      string         `gorm:"type:varchar(16)"`
+	Version       uint           `gorm:"column:version"`
+	BlockFilePath *string        `gorm:"column:block_file_path"`
+	ContentHash   *string        `gorm:"column:content_hash"`
+	PublishedAt   *time.Time     `gorm:"column:published_at"`
+	DeletedAt     gorm.DeletedAt `gorm:"column:deleted_at"`
+}
+
+func (contentRow) TableName() string { return "contents" }
+
+func detectSourceType(filename string, preferred string) string {
+	p := strings.ToLower(strings.TrimSpace(preferred))
+	if p == "hugo" || p == "ghost" || p == "wordpress" {
+		return p
+	}
+	ext := strings.ToLower(filepath.Ext(filename))
+	switch ext {
+	case ".xml":
+		return "wordpress"
+	case ".json":
+		return "ghost"
+	case ".zip":
+		return "hugo"
+	default:
+		return "unknown"
+	}
+}

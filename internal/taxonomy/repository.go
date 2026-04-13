@@ -14,10 +14,17 @@ func NewCategoryRepository(db *gorm.DB) *CategoryRepository {
 	return &CategoryRepository{db: db}
 }
 
-// FindAll returns all categories ordered by sort_order.
-func (r *CategoryRepository) FindAll() ([]Category, error) {
+// FindAll returns categories for a tenant (tenantID=0 means all).
+func (r *CategoryRepository) FindAll(tenantID uint64) ([]Category, error) {
 	var categories []Category
-	if err := r.db.Order("sort_order ASC, id ASC").Find(&categories).Error; err != nil {
+	query := r.db.Model(&Category{})
+	if tenantID > 0 {
+		query = query.Where("tenant_id = ?", tenantID)
+	} else {
+		query = query.Select("categories.*, tenants.slug AS tenant_slug").
+			Joins("LEFT JOIN tenants ON tenants.id = categories.tenant_id")
+	}
+	if err := query.Order("sort_order ASC, id ASC").Find(&categories).Error; err != nil {
 		return nil, err
 	}
 	return categories, nil
@@ -32,10 +39,19 @@ func (r *CategoryRepository) FindByID(id uint) (*Category, error) {
 	return &cat, nil
 }
 
-// FindBySlug retrieves a category by slug.
-func (r *CategoryRepository) FindBySlug(slug string) (*Category, error) {
+// FindBySlug retrieves a category by slug within a tenant.
+func (r *CategoryRepository) FindBySlug(tenantID uint64, slug string) (*Category, error) {
 	var cat Category
-	if err := r.db.Where("slug = ?", slug).First(&cat).Error; err != nil {
+	if err := r.db.Where("tenant_id = ? AND slug = ?", tenantID, slug).First(&cat).Error; err != nil {
+		return nil, err
+	}
+	return &cat, nil
+}
+
+// FindByIDAndTenant retrieves a category by ID within a tenant.
+func (r *CategoryRepository) FindByIDAndTenant(tenantID uint64, id uint) (*Category, error) {
+	var cat Category
+	if err := r.db.Where("tenant_id = ? AND id = ?", tenantID, id).First(&cat).Error; err != nil {
 		return nil, err
 	}
 	return &cat, nil
@@ -74,10 +90,10 @@ func (r *CategoryRepository) HasContent(id uint) (bool, error) {
 	return count > 0, nil
 }
 
-// SlugExists checks if a slug is already taken, optionally excluding a given ID.
-func (r *CategoryRepository) SlugExists(slug string, excludeID uint) (bool, error) {
+// SlugExists checks if a slug is already taken within a tenant, optionally excluding a given ID.
+func (r *CategoryRepository) SlugExists(tenantID uint64, slug string, excludeID uint) (bool, error) {
 	var count int64
-	query := r.db.Model(&Category{}).Where("slug = ?", slug)
+	query := r.db.Model(&Category{}).Where("tenant_id = ? AND slug = ?", tenantID, slug)
 	if excludeID > 0 {
 		query = query.Where("id != ?", excludeID)
 	}
@@ -97,10 +113,17 @@ func NewTagRepository(db *gorm.DB) *TagRepository {
 	return &TagRepository{db: db}
 }
 
-// FindAll returns all tags ordered by name.
-func (r *TagRepository) FindAll() ([]Tag, error) {
+// FindAll returns tags for a tenant (tenantID=0 means all).
+func (r *TagRepository) FindAll(tenantID uint64) ([]Tag, error) {
 	var tags []Tag
-	if err := r.db.Order("name ASC").Find(&tags).Error; err != nil {
+	query := r.db.Model(&Tag{})
+	if tenantID > 0 {
+		query = query.Where("tenant_id = ?", tenantID)
+	} else {
+		query = query.Select("tags.*, tenants.slug AS tenant_slug").
+			Joins("LEFT JOIN tenants ON tenants.id = tags.tenant_id")
+	}
+	if err := query.Order("name ASC").Find(&tags).Error; err != nil {
 		return nil, err
 	}
 	return tags, nil
@@ -130,10 +153,10 @@ func (r *TagRepository) Delete(id uint) error {
 	return r.db.Delete(&Tag{}, id).Error
 }
 
-// SlugExists checks if a tag slug already exists.
-func (r *TagRepository) SlugExists(slug string) (bool, error) {
+// SlugExists checks if a tag slug already exists within a tenant.
+func (r *TagRepository) SlugExists(tenantID uint64, slug string) (bool, error) {
 	var count int64
-	if err := r.db.Model(&Tag{}).Where("slug = ?", slug).Count(&count).Error; err != nil {
+	if err := r.db.Model(&Tag{}).Where("tenant_id = ? AND slug = ?", tenantID, slug).Count(&count).Error; err != nil {
 		return false, err
 	}
 	return count > 0, nil

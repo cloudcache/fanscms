@@ -338,8 +338,9 @@ func (h *CreatorHandler) GetMyContent(c *gin.Context) {
 		return
 	}
 
+	tenantID := h.getCreatorTenantID(c, userID)
 	uuid := c.Param("id")
-	ct, err := h.contentSvc.GetByUUID(uuid)
+	ct, err := h.contentSvc.GetByUUIDForTenant(uuid, tenantID)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			response.NotFound(c, "内容不存在")
@@ -364,8 +365,9 @@ func (h *CreatorHandler) UpdateMyContent(c *gin.Context) {
 		return
 	}
 
+	tenantID := h.getCreatorTenantID(c, userID)
 	uuid := c.Param("id")
-	ct, err := h.contentSvc.GetByUUID(uuid)
+	ct, err := h.contentSvc.GetByUUIDForTenant(uuid, tenantID)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			response.NotFound(c, "内容不存在")
@@ -401,8 +403,9 @@ func (h *CreatorHandler) UpdateMyContentStatus(c *gin.Context) {
 		return
 	}
 
+	tenantID := h.getCreatorTenantID(c, userID)
 	uuid := c.Param("id")
-	ct, err := h.contentSvc.GetByUUID(uuid)
+	ct, err := h.contentSvc.GetByUUIDForTenant(uuid, tenantID)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			response.NotFound(c, "内容不存在")
@@ -453,8 +456,9 @@ func (h *CreatorHandler) DeleteMyContent(c *gin.Context) {
 		return
 	}
 
+	tenantID := h.getCreatorTenantID(c, userID)
 	uuid := c.Param("id")
-	ct, err := h.contentSvc.GetByUUID(uuid)
+	ct, err := h.contentSvc.GetByUUIDForTenant(uuid, tenantID)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			response.NotFound(c, "内容不存在")
@@ -484,8 +488,9 @@ func (h *CreatorHandler) ListMyContentVersions(c *gin.Context) {
 		return
 	}
 
+	tenantID := h.getCreatorTenantID(c, userID)
 	uuid := c.Param("id")
-	ct, err := h.contentSvc.GetByUUID(uuid)
+	ct, err := h.contentSvc.GetByUUIDForTenant(uuid, tenantID)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			response.NotFound(c, "内容不存在")
@@ -516,8 +521,9 @@ func (h *CreatorHandler) RollbackMyContent(c *gin.Context) {
 		return
 	}
 
+	tenantID := h.getCreatorTenantID(c, userID)
 	uuid := c.Param("id")
-	ct, err := h.contentSvc.GetByUUID(uuid)
+	ct, err := h.contentSvc.GetByUUIDForTenant(uuid, tenantID)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			response.NotFound(c, "内容不存在")
@@ -825,7 +831,13 @@ func (h *CreatorHandler) canAccessContent(c *gin.Context, ct *content.Content, u
 // the numeric ID and content. Writes an error response on failure.
 func (h *CreatorHandler) resolveContentID(c *gin.Context) (uint64, *content.Content, error) {
 	uuid := c.Param("id")
-	ct, err := h.contentSvc.GetByUUID(uuid)
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return 0, nil, fmt.Errorf("unauthorized")
+	}
+	tenantID := h.getCreatorTenantID(c, userID)
+	ct, err := h.contentSvc.GetByUUIDForTenant(uuid, tenantID)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			response.NotFound(c, "内容不存在")
@@ -880,4 +892,3 @@ func (h *CreatorHandler) getCreatorTenantID(c *gin.Context, userID uint64) uint6
 	}
 	return tenantID
 }
-

@@ -32,13 +32,15 @@ type GitConfig struct {
 
 type BuildConfig struct {
 	OutputPath  string        `yaml:"output_path"`
+	ContentPath string        `yaml:"content_path"`
 	TmpPath     string        `yaml:"tmp_path"`
 	WorkerCount int           `yaml:"worker_count"`
 	Timeout     time.Duration `yaml:"timeout"`
 }
 
 type TemplateSection struct {
-	ThemesDir string `yaml:"themes_dir"`
+	ThemesDir      string `yaml:"themes_dir"`
+	TenantDataRoot string `yaml:"tenant_data_root"`
 }
 
 func LoadBuilderConfig(path string) (*BuilderConfig, error) {
@@ -64,6 +66,9 @@ func setBuilderDefaults(cfg *BuilderConfig) {
 	if cfg.Build.OutputPath == "" {
 		cfg.Build.OutputPath = "./public"
 	}
+	if cfg.Build.ContentPath == "" {
+		cfg.Build.ContentPath = "./content-files"
+	}
 	if cfg.Build.TmpPath == "" {
 		cfg.Build.TmpPath = "./tmp"
 	}
@@ -75,6 +80,9 @@ func setBuilderDefaults(cfg *BuilderConfig) {
 	}
 	if cfg.Template.ThemesDir == "" {
 		cfg.Template.ThemesDir = "./themes"
+	}
+	if cfg.Template.TenantDataRoot == "" {
+		cfg.Template.TenantDataRoot = "./data/tenants"
 	}
 	if cfg.Database.MaxOpenConns == 0 {
 		cfg.Database.MaxOpenConns = 20

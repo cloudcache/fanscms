@@ -37,10 +37,22 @@ func (r *MediaRepository) FindByUUID(uuid string) (*Media, error) {
 	return &m, nil
 }
 
+// FindByUUIDAndTenant retrieves a media record by UUID within a tenant.
+func (r *MediaRepository) FindByUUIDAndTenant(uuid string, tenantID uint64) (*Media, error) {
+	var m Media
+	if err := r.db.Where("tenant_id = ? AND uuid = ?", tenantID, uuid).First(&m).Error; err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
 // List retrieves a paginated list of media with optional filters.
 func (r *MediaRepository) List(params ListParams) ([]Media, int64, error) {
 	query := r.db.Model(&Media{})
 
+	if params.TenantID > 0 {
+		query = query.Where("tenant_id = ?", params.TenantID)
+	}
 	if params.MimeType != "" {
 		query = query.Where("mime_type LIKE ?", params.MimeType+"%")
 	}

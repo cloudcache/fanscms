@@ -6,7 +6,20 @@ import Link from 'next/link';
 import { api } from '@/lib/api';
 import type { Content, ApiResponse } from '@/types';
 import MarkdownRenderer from '@/components/MarkdownRenderer';
+import ReactionBar from '@/components/ReactionBar';
 import { ArrowLeft, Calendar, Clock, Tag } from 'lucide-react';
+
+interface SiteInfo {
+  id: number;
+  slug: string;
+  name: string;
+  settings?: string;
+}
+
+interface NavigationItem {
+  label: string;
+  url: string;
+}
 
 export default function SitePostPage() {
   const params = useParams();
@@ -14,13 +27,21 @@ export default function SitePostPage() {
   const slug = params.slug as string;
 
   const [content, setContent] = useState<Content | null>(null);
+  const [site, setSite] = useState<SiteInfo | null>(null);
+  const [markdown, setMarkdown] = useState('');
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     async function fetchContent() {
       try {
-        const res = (await api.getContent(slug)) as ApiResponse<Content>;
-        setContent(res.data);
+        const [contentRes, markdownRes, siteRes] = await Promise.all([
+          api.getPublicSiteContent(username, slug) as Promise<ApiResponse<Content>>,
+          api.getPublicSiteContentMarkdown(username, slug) as Promise<ApiResponse<{ content: string }>>,
+          api.getPublicSite(username) as Promise<ApiResponse<SiteInfo>>,
+        ]);
+        setContent(contentRes.data);
+        setMarkdown(markdownRes.data?.content || '');
+        setSite(siteRes.data || null);
       } catch (err) {
         console.error('Failed to load content:', err);
       } finally {
@@ -28,7 +49,9 @@ export default function SitePostPage() {
       }
     }
     fetchContent();
-  }, [slug]);
+  }, [slug, username]);
+
+  const navigation = parseNavigation(site?.settings);
 
   if (loading) {
     return (
@@ -88,6 +111,20 @@ export default function SitePostPage() {
         {/* Title */}
         <h1 className="text-3xl font-bold text-text mb-4 leading-tight">{content.title}</h1>
 
+        {navigation.length > 0 && (
+          <nav className="flex flex-wrap items-center gap-3 text-sm mb-5">
+            {navigation.map((item, idx) => (
+              <Link
+                key={`${item.url}-${idx}`}
+                href={item.url}
+                className="text-primary hover:underline"
+              >
+                {item.label}
+              </Link>
+            ))}
+          </nav>
+        )}
+
         {/* Meta */}
         <div className="flex flex-wrap items-center gap-4 text-sm text-text-secondary mb-8 pb-6 border-b border-border-light">
           <span className="flex items-center gap-1">
@@ -118,9 +155,29 @@ export default function SitePostPage() {
 
         {/* Body */}
         <div className="prose prose-lg max-w-none">
-          <MarkdownRenderer content={content.body || content.excerpt || ''} />
+          <MarkdownRenderer content={markdown || content.excerpt || ''} />
+        </div>
+
+        {/* Reaction bar */}
+        <div className="mt-10">
+          <ReactionBar
+            slug={slug}
+            initialLikes={content.reaction_counts?.like ?? 0}
+            initialDislikes={content.reaction_counts?.dislike ?? 0}
+          />
         </div>
       </article>
     </div>
   );
+}
+
+function parseNavigation(settings?: string): NavigationItem[] {
+  if (!settings) return [];
+  try {
+    const parsed = JSON.parse(settings) as { navigation?: NavigationItem[] };
+    if (!Array.isArray(parsed.navigation)) return [];
+    return parsed.navigation.filter((i) => i && i.label && i.url);
+  } catch {
+    return [];
+  }
 }

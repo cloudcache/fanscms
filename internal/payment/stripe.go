@@ -4,17 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"sync"
 
 	stripe "github.com/stripe/stripe-go/v82"
 	"github.com/stripe/stripe-go/v82/checkout/session"
 	"github.com/stripe/stripe-go/v82/webhook"
 )
-
-// stripeMu protects stripe.Key which is a package-global variable.
-// Without this lock, concurrent requests from different tenants could
-// overwrite each other's secret keys.
-var stripeMu sync.Mutex
 
 // StripeGateway implements Gateway using Stripe Checkout Sessions.
 type StripeGateway struct {
@@ -73,12 +67,12 @@ func (g *StripeGateway) CreateCheckoutSession(params *CheckoutParams) (*Checkout
 	// Add metadata
 	sessionParams.Metadata = meta
 
-	// Lock around stripe.Key assignment and API call to prevent
-	// concurrent tenants from overwriting each other's secret keys.
-	stripeMu.Lock()
-	stripe.Key = g.SecretKey
-	sess, err := session.New(sessionParams)
-	stripeMu.Unlock()
+	// Use an explicit client key to avoid relying on global stripe.Key state.
+	client := session.Client{
+		B:   stripe.GetBackend(stripe.APIBackend),
+		Key: g.SecretKey,
+	}
+	sess, err := client.New(sessionParams)
 	if err != nil {
 		return nil, fmt.Errorf("stripe: failed to create checkout session: %w", err)
 	}

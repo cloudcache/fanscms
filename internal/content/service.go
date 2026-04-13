@@ -65,7 +65,7 @@ func (s *ContentService) Create(req CreateContentRequest, authorID uint64, tenan
 	}
 
 	// Ensure slug uniqueness.
-	uniqueSlug, err := s.ensureUniqueSlug(slug, 0)
+	uniqueSlug, err := s.ensureUniqueSlug(tenantID, slug, 0)
 	if err != nil {
 		return nil, fmt.Errorf("slug generation failed: %w", err)
 	}
@@ -136,9 +136,19 @@ func (s *ContentService) GetByUUID(uuid string) (*Content, error) {
 	return s.repo.FindByUUID(uuid)
 }
 
+// GetByUUIDForTenant retrieves a content by UUID within a tenant.
+func (s *ContentService) GetByUUIDForTenant(uuid string, tenantID uint64) (*Content, error) {
+	return s.repo.FindByUUIDAndTenant(uuid, tenantID)
+}
+
 // GetBySlug retrieves a content by slug.
 func (s *ContentService) GetBySlug(slug string) (*Content, error) {
 	return s.repo.FindBySlug(slug)
+}
+
+// GetBySlugForTenant retrieves a content by slug within a tenant.
+func (s *ContentService) GetBySlugForTenant(slug string, tenantID uint64) (*Content, error) {
+	return s.repo.FindBySlugAndTenant(slug, tenantID)
 }
 
 // Update modifies an existing content and creates a version snapshot.
@@ -147,7 +157,7 @@ func (s *ContentService) Update(content *Content, req UpdateContentRequest, edit
 		content.Title = req.Title
 	}
 	if req.Slug != "" && req.Slug != content.Slug {
-		uniqueSlug, err := s.ensureUniqueSlug(req.Slug, content.ID)
+		uniqueSlug, err := s.ensureUniqueSlug(content.TenantID, req.Slug, content.ID)
 		if err != nil {
 			return fmt.Errorf("slug generation failed: %w", err)
 		}
@@ -376,12 +386,12 @@ func (s *ContentService) isValidTransition(from, to string) bool {
 	return false
 }
 
-// ensureUniqueSlug makes a slug unique by appending a numeric suffix if needed.
-func (s *ContentService) ensureUniqueSlug(base string, excludeID uint64) (string, error) {
+// ensureUniqueSlug makes a slug unique within a tenant by appending a numeric suffix if needed.
+func (s *ContentService) ensureUniqueSlug(tenantID uint64, base string, excludeID uint64) (string, error) {
 	slug := utils.Slugify(base)
 	for i := 0; i < 100; i++ {
 		candidate := utils.SlugifyWithSuffix(slug, i)
-		exists, err := s.repo.SlugExists(candidate, excludeID)
+		exists, err := s.repo.SlugExists(tenantID, candidate, excludeID)
 		if err != nil {
 			return "", err
 		}

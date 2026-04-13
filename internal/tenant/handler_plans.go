@@ -582,7 +582,7 @@ func (h *Handler) VisitorSubscribe(c *gin.Context) {
 	if vp.Price == 0 || vp.BillingCycle == "free" {
 		sub := plangate.VisitorSubscription{
 			TenantID:  t.ID,
-			UserID:    int64(userID),
+			UserID:    userID,
 			PlanID:    vp.ID,
 			Status:    "active",
 			StartedAt: now,
@@ -684,17 +684,18 @@ func (h *Handler) VisitorCancelSubscription(c *gin.Context) {
 
 // PaymentGatewayConfig represents the payment gateway settings stored in tenant settings JSON.
 type PaymentGatewayConfig struct {
-	Provider       string `json:"provider"`        // "stripe", "paypal", or "x402"
-	SecretKey      string `json:"secret_key"`      // Stripe secret key
-	WebhookSecret  string `json:"webhook_secret"`  // Stripe webhook secret
-	PublishableKey string `json:"publishable_key"` // Stripe publishable key (for frontend)
-	ClientID       string `json:"client_id"`       // PayPal client ID
-	ClientSecret   string `json:"client_secret"`   // PayPal client secret
-	Sandbox        bool   `json:"sandbox"`         // PayPal sandbox mode
+	Provider        string `json:"provider"`          // "stripe", "paypal", or "x402"
+	SecretKey       string `json:"secret_key"`        // Stripe secret key
+	WebhookSecret   string `json:"webhook_secret"`    // Stripe webhook secret
+	PublishableKey  string `json:"publishable_key"`   // Stripe publishable key (for frontend)
+	ClientID        string `json:"client_id"`         // PayPal client ID
+	ClientSecret    string `json:"client_secret"`     // PayPal client secret
+	Sandbox         bool   `json:"sandbox"`           // PayPal sandbox mode
+	PayPalWebhookID string `json:"paypal_webhook_id"` // PayPal webhook ID (signature verification)
 	// x402 fields
-	X402Address      string `json:"x402_address"`        // wallet address
-	X402Chain        string `json:"x402_chain"`           // "base", "ethereum", etc.
-	X402Facilitator  string `json:"x402_facilitator_url"` // optional facilitator URL
+	X402Address     string `json:"x402_address"`         // wallet address
+	X402Chain       string `json:"x402_chain"`           // "base", "ethereum", etc.
+	X402Facilitator string `json:"x402_facilitator_url"` // optional facilitator URL
 }
 
 type TenantSettings struct {

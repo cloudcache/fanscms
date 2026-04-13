@@ -1,17 +1,22 @@
 package tenant
 
 import (
+	"context"
+	"errors"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 
+	"cms/internal/block"
 	"cms/internal/build"
 	"cms/internal/caddy"
 	"cms/internal/plangate"
 	"cms/pkg/middleware"
 	"cms/pkg/response"
+	"cms/pkg/tenantfs"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -22,14 +27,27 @@ type Handler struct {
 	service        *Service
 	db             *gorm.DB
 	themesDir      string // base themes directory, e.g. "themes/"
+	platformDomain string
+	markdownSvc    *block.MarkdownService
 	buildPublisher *build.BuildPublisher
 	gate           *plangate.Gate
 	caddy          *caddy.Manager
+	tenantFS       *tenantfs.Manager
 }
 
 // NewHandler creates a new tenant handler.
-func NewHandler(service *Service, db *gorm.DB, themesDir string, buildPublisher *build.BuildPublisher, gate *plangate.Gate, caddyMgr *caddy.Manager) *Handler {
-	return &Handler{service: service, db: db, themesDir: themesDir, buildPublisher: buildPublisher, gate: gate, caddy: caddyMgr}
+func NewHandler(service *Service, db *gorm.DB, themesDir, platformDomain string, markdownSvc *block.MarkdownService, buildPublisher *build.BuildPublisher, gate *plangate.Gate, caddyMgr *caddy.Manager, tfs *tenantfs.Manager) *Handler {
+	return &Handler{
+		service:        service,
+		db:             db,
+		themesDir:      themesDir,
+		platformDomain: strings.TrimSpace(strings.ToLower(platformDomain)),
+		markdownSvc:    markdownSvc,
+		buildPublisher: buildPublisher,
+		gate:           gate,
+		caddy:          caddyMgr,
+		tenantFS:       tfs,
+	}
 }
 
 // gateError sends a 403 response with plan gate details.
@@ -65,15 +83,17 @@ func (h *Handler) RegisterRoutes(
 	// --- Creator: Site Management ---
 	creatorGroup.GET("/site", h.GetSite)
 	creatorGroup.PUT("/site", h.UpdateSite)
-	creatorGroup.PUT("/site/design", h.UpdateDesign)
+	creatorGroup.PUT("/site/design", h.RequireCapability("action.design.update"), h.UpdateDesign)
 	creatorGroup.PUT("/site/navigation", h.UpdateNavigation)
 	creatorGroup.PUT("/site/seo", h.UpdateSEO)
+	creatorGroup.GET("/site/localization", h.GetLocalization)
+	creatorGroup.PUT("/site/localization", h.RequireCapability("action.site.localization.update"), h.UpdateLocalization)
 
 	// --- Creator: Domain Management ---
 	creatorGroup.GET("/domains", h.ListDomains)
-	creatorGroup.POST("/domains", h.AddDomain)
-	creatorGroup.DELETE("/domains/:id", h.DeleteDomain)
-	creatorGroup.POST("/domains/:id/verify", h.VerifyDomain)
+	creatorGroup.POST("/domains", h.RequireCapability("action.domain.create"), h.AddDomain)
+	creatorGroup.DELETE("/domains/:id", h.RequireCapability("action.domain.delete"), h.DeleteDomain)
+	creatorGroup.POST("/domains/:id/verify", h.RequireCapability("action.domain.verify"), h.VerifyDomain)
 
 	// --- Creator: Theme Management ---
 	creatorGroup.GET("/themes/installed", h.ListInstalledThemes)
@@ -82,13 +102,15 @@ func (h *Handler) RegisterRoutes(
 	creatorGroup.PUT("/themes/activate", h.ActivateTheme)
 
 	// --- Creator: Template Editing ---
-	creatorGroup.GET("/template-tree", h.ListTemplateFiles)
-	creatorGroup.GET("/templates/*path", h.ReadCreatorTemplate)
-	creatorGroup.PUT("/templates/*path", h.WriteCreatorTemplate)
+	creatorGroup.GET("/template-tree", h.RequireCapability("action.template.read"), h.ListTemplateFiles)
+	creatorGroup.GET("/templates/*path", h.RequireCapability("action.template.read"), h.ReadCreatorTemplate)
+	creatorGroup.PUT("/templates/*path", h.RequireCapability("action.template.write"), h.WriteCreatorTemplate)
 
 	// --- Public: Creator Sub-site ---
 	publicGroup.GET("/site/:slug", h.PublicGetSite)
 	publicGroup.GET("/site/:slug/contents", h.PublicListSiteContents)
+	publicGroup.GET("/site/:slug/contents/:content_slug", h.PublicGetSiteContent)
+	publicGroup.GET("/site/:slug/contents/:content_slug/markdown", h.PublicGetSiteContentMarkdown)
 
 	// --- Public: Theme Marketplace ---
 	publicGroup.GET("/themes/marketplace", h.ListMarketplaceThemes)
@@ -103,6 +125,7 @@ func (h *Handler) RegisterRoutes(
 	// --- Admin: Site Moderation & Control ---
 	adminGroup.GET("/tenants", h.AdminListTenants)
 	adminGroup.PUT("/tenants/:id/moderation", h.AdminUpdateModeration)
+	adminGroup.PUT("/tenants/:id/theme", h.AdminUpdateTenantTheme)
 	adminGroup.POST("/tenants/:id/suspend", h.AdminSuspendTenant)
 	adminGroup.POST("/tenants/:id/unsuspend", h.AdminUnsuspendTenant)
 	adminGroup.PUT("/contents/:id/admin-note", h.AdminSetContentNote)
@@ -114,9 +137,19 @@ func (h *Handler) RegisterRoutes(
 	adminGroup.PUT("/creator-plans/:id/status", h.AdminUpdateCreatorPlanStatus)
 	adminGroup.GET("/creator-plans/:id/subscribers", h.AdminListPlanSubscribers)
 	adminGroup.POST("/tenants/:id/assign-plan", h.AdminAssignPlan)
+	adminGroup.GET("/creator-plans/:id/capabilities", h.AdminGetCreatorPlanCapabilities)
+	adminGroup.PUT("/creator-plans/:id/capabilities", h.AdminUpdateCreatorPlanCapabilities)
+
+	// --- Admin: Capability Catalog ---
+	adminGroup.GET("/capabilities", h.AdminListCapabilities)
+	adminGroup.POST("/capabilities", h.AdminCreateCapability)
+	adminGroup.PUT("/capabilities/:code", h.AdminUpdateCapability)
+	adminGroup.GET("/roles/:role/capabilities", h.AdminGetRoleCapabilities)
+	adminGroup.PUT("/roles/:role/capabilities", h.AdminUpdateRoleCapabilities)
 
 	// --- Creator: Plan Info & Visitor Plans ---
 	creatorGroup.GET("/plan", h.CreatorGetPlan)
+	creatorGroup.GET("/permissions", h.CreatorGetPermissions)
 	creatorGroup.GET("/visitor-plans", h.CreatorListVisitorPlans)
 	creatorGroup.POST("/visitor-plans", h.CreatorCreateVisitorPlan)
 	creatorGroup.PUT("/visitor-plans/:id", h.CreatorUpdateVisitorPlan)
@@ -125,7 +158,7 @@ func (h *Handler) RegisterRoutes(
 
 	// --- Creator: Payment Gateway Settings ---
 	creatorGroup.GET("/payment-settings", h.CreatorGetPaymentSettings)
-	creatorGroup.PUT("/payment-settings", h.CreatorUpdatePaymentSettings)
+	creatorGroup.PUT("/payment-settings", h.RequireCapability("action.payment.custom_config"), h.CreatorUpdatePaymentSettings)
 
 	// --- Public: Creator Plans & Visitor Plans ---
 	publicGroup.GET("/creator-plans", h.PublicListCreatorPlans)
@@ -136,6 +169,13 @@ func (h *Handler) RegisterRoutes(
 
 // getTenant resolves the current creator's tenant from JWT userID.
 func (h *Handler) getTenant(c *gin.Context) (*Tenant, bool) {
+	if val, exists := c.Get("tenant_obj"); exists {
+		if t, ok := val.(*Tenant); ok && t != nil {
+			h.decorateTenantQuickAccess(t)
+			return t, true
+		}
+	}
+
 	userID, ok := middleware.GetUserID(c)
 	if !ok {
 		response.Unauthorized(c, "未认证")
@@ -151,6 +191,9 @@ func (h *Handler) getTenant(c *gin.Context) (*Tenant, bool) {
 		response.InternalError(c, "获取站点信息失败")
 		return nil, false
 	}
+	h.decorateTenantQuickAccess(tenant)
+	h.ensurePlatformSubdomainBinding(c, tenant)
+	c.Set("tenant_obj", tenant)
 	return tenant, true
 }
 
@@ -164,6 +207,92 @@ func parsePagination(c *gin.Context) (int, int) {
 		perPage = 20
 	}
 	return page, perPage
+}
+
+func (h *Handler) siteScheme() string {
+	if strings.HasPrefix(h.platformDomain, "localhost") || strings.HasPrefix(h.platformDomain, "127.") {
+		return "http"
+	}
+	return "https"
+}
+
+func (h *Handler) platformHostForTenant(t *Tenant) string {
+	if t == nil || strings.TrimSpace(h.platformDomain) == "" {
+		return ""
+	}
+	subdomain := strings.TrimSpace(strings.ToLower(t.PlatformSubdomain))
+	if subdomain == "" {
+		subdomain = strings.TrimSpace(strings.ToLower(t.Slug))
+	}
+	if subdomain == "" {
+		return ""
+	}
+	return subdomain + "." + h.platformDomain
+}
+
+func (h *Handler) decorateTenantQuickAccess(t *Tenant) {
+	if t == nil {
+		return
+	}
+	if strings.TrimSpace(t.PlatformSubdomain) == "" {
+		t.PlatformSubdomain = strings.TrimSpace(strings.ToLower(t.Slug))
+	}
+	if host := h.platformHostForTenant(t); host != "" {
+		t.DefaultDomain = host
+		t.DefaultSiteURL = h.siteScheme() + "://" + host
+	}
+	if strings.TrimSpace(h.platformDomain) != "" {
+		t.CreatorProfileURL = h.siteScheme() + "://" + h.platformDomain + "/u/" + t.Slug
+	} else {
+		t.CreatorProfileURL = "/u/" + t.Slug
+	}
+}
+
+func (h *Handler) ensurePlatformSubdomainBinding(c *gin.Context, t *Tenant) {
+	if h.caddy == nil || t == nil || t.Status != "active" {
+		return
+	}
+	host := h.platformHostForTenant(t)
+	if host == "" {
+		return
+	}
+	if err := h.caddy.AddDomainBinding(host, t.Slug); err != nil {
+		c.Set("caddy_warning", err.Error())
+	}
+}
+
+func (h *Handler) removeTenantBindings(t *Tenant) {
+	if h.caddy == nil || t == nil {
+		return
+	}
+	if host := h.platformHostForTenant(t); host != "" {
+		_ = h.caddy.RemoveDomain(host)
+	}
+	var domains []string
+	_ = h.db.WithContext(context.Background()).
+		Table("tenant_domains").
+		Where("tenant_id = ?", t.ID).
+		Pluck("domain", &domains).Error
+	for _, domain := range domains {
+		_ = h.caddy.RemoveDomain(domain)
+	}
+}
+
+func (h *Handler) addActiveTenantBindings(t *Tenant) {
+	if h.caddy == nil || t == nil || t.Status != "active" {
+		return
+	}
+	if host := h.platformHostForTenant(t); host != "" {
+		_ = h.caddy.AddDomainBinding(host, t.Slug)
+	}
+	var domains []string
+	_ = h.db.WithContext(context.Background()).
+		Table("tenant_domains").
+		Where("tenant_id = ? AND ssl_status IN ('active','verifying','provisioning')", t.ID).
+		Pluck("domain", &domains).Error
+	for _, domain := range domains {
+		_ = h.caddy.AddDomainBinding(domain, t.Slug)
+	}
 }
 
 // ─────────────────────────── Site Management ───────────────────────────
@@ -183,6 +312,7 @@ func (h *Handler) UpdateSite(c *gin.Context) {
 	if !ok {
 		return
 	}
+	original := *tenant
 
 	var req UpdateSiteRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -192,9 +322,27 @@ func (h *Handler) UpdateSite(c *gin.Context) {
 
 	updated, err := h.service.UpdateSite(c.Request.Context(), tenant.ID, &req)
 	if err != nil {
-		response.InternalError(c, "更新站点信息失败")
+		response.BadRequest(c, "更新站点信息失败: "+err.Error())
 		return
 	}
+
+	if h.caddy != nil {
+		oldHost := h.platformHostForTenant(&original)
+		newHost := h.platformHostForTenant(updated)
+		if oldHost != "" && oldHost != newHost {
+			_ = h.caddy.RemoveDomain(oldHost)
+		}
+		if newHost != "" {
+			_ = h.caddy.AddDomainBinding(newHost, updated.Slug)
+		}
+	}
+	h.decorateTenantQuickAccess(updated)
+
+	// Site meta changes affect global templates; trigger a full tenant rebuild.
+	if h.buildPublisher != nil {
+		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "site_update", build.WithFullRebuild())
+	}
+
 	response.Success(c, updated)
 }
 
@@ -224,6 +372,13 @@ func (h *Handler) UpdateDesign(c *gin.Context) {
 		response.InternalError(c, "更新设计配置失败")
 		return
 	}
+
+	// Design changes (theme params/CSS) should be reflected on all pages.
+	if h.buildPublisher != nil {
+		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "design_update", build.WithFullRebuild())
+	}
+
+	h.decorateTenantQuickAccess(updated)
 	response.Success(c, updated)
 }
 
@@ -245,6 +400,13 @@ func (h *Handler) UpdateNavigation(c *gin.Context) {
 		response.InternalError(c, "更新导航菜单失败")
 		return
 	}
+
+	// Navigation is rendered in shared header partials; rebuild all pages.
+	if h.buildPublisher != nil {
+		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "navigation_update", build.WithFullRebuild())
+	}
+
+	h.decorateTenantQuickAccess(updated)
 	response.Success(c, updated)
 }
 
@@ -266,7 +428,72 @@ func (h *Handler) UpdateSEO(c *gin.Context) {
 		response.InternalError(c, "更新 SEO 配置失败")
 		return
 	}
+
+	// SEO fields are injected into page templates and metadata.
+	if h.buildPublisher != nil {
+		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "seo_update", build.WithFullRebuild())
+	}
+
+	h.decorateTenantQuickAccess(updated)
 	response.Success(c, updated)
+}
+
+// GetLocalization handles GET /creator/site/localization
+func (h *Handler) GetLocalization(c *gin.Context) {
+	tenant, ok := h.getTenant(c)
+	if !ok {
+		return
+	}
+
+	loc, err := h.service.GetLocalization(c.Request.Context(), tenant.ID)
+	if err != nil {
+		response.InternalError(c, "获取多语言配置失败")
+		return
+	}
+	response.Success(c, loc)
+}
+
+// UpdateLocalization handles PUT /creator/site/localization
+func (h *Handler) UpdateLocalization(c *gin.Context) {
+	tenant, ok := h.getTenant(c)
+	if !ok {
+		return
+	}
+
+	var req UpdateLocalizationRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	multiLanguageAllowed := false
+	result, err := h.gate.CanUseFeature(c.Request.Context(), tenant.ID, "multi_language")
+	if err != nil {
+		response.InternalError(c, "校验套餐能力失败")
+		return
+	}
+	multiLanguageAllowed = result.Allowed
+	if len(req.SupportedLanguages) > 1 && !result.Allowed {
+		gateError(c, result)
+		return
+	}
+
+	updated, err := h.service.UpdateLocalization(c.Request.Context(), tenant.ID, &req, multiLanguageAllowed)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+
+	if h.buildPublisher != nil {
+		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "localization_update", build.WithFullRebuild())
+	}
+
+	loc, err := h.service.GetLocalization(c.Request.Context(), updated.ID)
+	if err != nil {
+		response.Success(c, updated)
+		return
+	}
+	response.Success(c, loc)
 }
 
 // ─────────────────────────── Domain Management ───────────────────────────
@@ -358,13 +585,17 @@ func (h *Handler) VerifyDomain(c *gin.Context) {
 
 	domain, err := h.service.VerifyDomain(c.Request.Context(), tenant.ID, domainID)
 	if err != nil {
+		if errors.Is(err, ErrDomainTXTRecordNotFound) {
+			response.BadRequest(c, err.Error())
+			return
+		}
 		response.InternalError(c, "验证域名失败")
 		return
 	}
 
 	// If domain is now verified/active, add to Caddy for auto-SSL
 	if domain.SSLStatus == "active" && h.caddy != nil {
-		if caddyErr := h.caddy.AddDomain(domain.Domain); caddyErr != nil {
+		if caddyErr := h.caddy.AddDomainBinding(domain.Domain, tenant.Slug); caddyErr != nil {
 			// Non-fatal: log but don't fail the request
 			c.Set("caddy_warning", caddyErr.Error())
 		}
@@ -391,6 +622,7 @@ func (h *Handler) ListInstalledThemes(c *gin.Context) {
 }
 
 // InstallTheme handles POST /creator/themes/install/:id
+// In addition to the DB record, copies theme files into tenant's isolated directory.
 func (h *Handler) InstallTheme(c *gin.Context) {
 	tenant, ok := h.getTenant(c)
 	if !ok {
@@ -403,11 +635,32 @@ func (h *Handler) InstallTheme(c *gin.Context) {
 		return
 	}
 
+	// Only paid/freemium themes require paid_themes capability.
+	var theme ThemeMarketplace
+	if err := h.db.Select("id", "pricing", "slug").First(&theme, themeID).Error; err != nil {
+		response.NotFound(c, "主题不存在")
+		return
+	}
+	if theme.Pricing != "free" {
+		if !h.authorizeCapability(c, tenant.ID, "action.theme.install_paid") {
+			return
+		}
+	}
+
 	install, err := h.service.InstallTheme(c.Request.Context(), tenant.ID, themeID)
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return
 	}
+
+	// Copy theme files into tenant's isolated directory
+	if h.tenantFS != nil && theme.Slug != "" {
+		if fsErr := h.tenantFS.InstallTheme(tenant.Slug, theme.Slug, false); fsErr != nil {
+			// Log but don't fail — DB record is already created
+			log.Printf("WARNING: failed to copy theme files for tenant %s theme %s: %v", tenant.Slug, theme.Slug, fsErr)
+		}
+	}
+
 	response.Success(c, install)
 }
 
@@ -586,6 +839,7 @@ func (h *Handler) AdminReviewTheme(c *gin.Context) {
 // ─────────────────────────── Creator: Template Editing ───────────────────────────
 
 // getCreatorThemeDir resolves the theme directory for the current creator's tenant.
+// Uses tenantFS to resolve per-tenant theme directory with fallback to platform base.
 func (h *Handler) getCreatorThemeDir(c *gin.Context) (layoutsDir string, ok bool) {
 	tenant, valid := h.getTenant(c)
 	if !valid {
@@ -597,7 +851,12 @@ func (h *Handler) getCreatorThemeDir(c *gin.Context) (layoutsDir string, ok bool
 		themeName = "default"
 	}
 
-	layoutsDir = filepath.Join(h.themesDir, themeName, "layouts")
+	// Use tenantFS: resolves to tenant's own copy if installed, else platform base
+	if h.tenantFS != nil {
+		layoutsDir = h.tenantFS.LayoutsPath(tenant.Slug, themeName)
+	} else {
+		layoutsDir = filepath.Join(h.themesDir, themeName, "layouts")
+	}
 	if _, err := os.Stat(layoutsDir); os.IsNotExist(err) {
 		response.NotFound(c, "主题目录不存在: "+themeName)
 		return "", false
@@ -663,10 +922,34 @@ func (h *Handler) ReadCreatorTemplate(c *gin.Context) {
 }
 
 // WriteCreatorTemplate handles PUT /creator/templates/*path
+// Writes always go to the tenant's own theme directory (copy-on-write via tenantFS).
 func (h *Handler) WriteCreatorTemplate(c *gin.Context) {
-	layoutsDir, ok := h.getCreatorThemeDir(c)
-	if !ok {
+	tenant, valid := h.getTenant(c)
+	if !valid {
 		return
+	}
+
+	themeName := tenant.ThemeName
+	if themeName == "" {
+		themeName = "default"
+	}
+
+	// Ensure tenant has their own copy of the theme before writing
+	if h.tenantFS != nil {
+		if !h.tenantFS.HasTenantTheme(tenant.Slug, themeName) {
+			if err := h.tenantFS.InstallTheme(tenant.Slug, themeName, false); err != nil {
+				response.InternalError(c, "初始化租户主题目录失败: "+err.Error())
+				return
+			}
+		}
+		// Write target is always tenant's own dir
+	}
+
+	var layoutsDir string
+	if h.tenantFS != nil {
+		layoutsDir = filepath.Join(h.tenantFS.TenantThemeDir(tenant.Slug, themeName), "layouts")
+	} else {
+		layoutsDir = filepath.Join(h.themesDir, themeName, "layouts")
 	}
 
 	relPath := strings.TrimPrefix(c.Param("path"), "/")
@@ -700,8 +983,7 @@ func (h *Handler) WriteCreatorTemplate(c *gin.Context) {
 	}
 
 	// Trigger build after template edit
-	tenant, ok := h.getTenant(c)
-	if ok && h.buildPublisher != nil {
+	if h.buildPublisher != nil {
 		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "template_edit")
 	}
 
@@ -845,6 +1127,212 @@ func (h *Handler) PublicListSiteContents(c *gin.Context) {
 	})
 }
 
+// PublicGetSiteContent returns a single published content under the given site slug.
+// GET /site/:slug/contents/:content_slug
+func (h *Handler) PublicGetSiteContent(c *gin.Context) {
+	t := h.resolveTenant(c)
+	if t == nil {
+		response.NotFound(c, "站点不存在")
+		return
+	}
+
+	// Block access if site is suspended or closed
+	if t.Status == "suspended" || t.Status == "closed" {
+		msg := "该站点已暂停服务"
+		if t.SuspendMessage != nil && *t.SuspendMessage != "" {
+			msg = *t.SuspendMessage
+		}
+		c.JSON(http.StatusForbidden, response.Response{
+			Code:    40301,
+			Message: msg,
+		})
+		return
+	}
+
+	contentSlug := c.Param("content_slug")
+	if contentSlug == "" {
+		response.BadRequest(c, "无效的文章 slug")
+		return
+	}
+
+	var row struct {
+		ID            uint64  `gorm:"column:id"`
+		UUID          string  `gorm:"column:uuid"`
+		Title         string  `gorm:"column:title"`
+		Slug          string  `gorm:"column:slug"`
+		Excerpt       *string `gorm:"column:excerpt"`
+		CoverImageURL *string `gorm:"column:cover_image_url"`
+		Type          string  `gorm:"column:type"`
+		Status        string  `gorm:"column:status"`
+		RenderMode    string  `gorm:"column:render_mode"`
+		Visibility    string  `gorm:"column:visibility"`
+		Language      string  `gorm:"column:language"`
+		PublishedAt   *string `gorm:"column:published_at"`
+		CreatedAt     string  `gorm:"column:created_at"`
+		UpdatedAt     string  `gorm:"column:updated_at"`
+		AuthorID      uint64  `gorm:"column:author_id"`
+		AuthorUUID    *string `gorm:"column:author_uuid"`
+		AuthorName    *string `gorm:"column:author_name"`
+		AuthorDisplay *string `gorm:"column:author_display"`
+		AuthorAvatar  *string `gorm:"column:author_avatar"`
+	}
+
+	err := h.db.Table("contents c").
+		Select(`
+			c.id, c.uuid, c.title, c.slug, c.excerpt, c.cover_image_url, c.type, c.status,
+			c.render_mode, c.visibility, c.language, c.published_at, c.created_at, c.updated_at, c.author_id,
+			u.uuid AS author_uuid, u.username AS author_name, u.display_name AS author_display, u.avatar_url AS author_avatar
+		`).
+		Joins("LEFT JOIN users u ON u.id = c.author_id").
+		Where("c.tenant_id = ? AND c.slug = ? AND c.status = 'published' AND c.deleted_at IS NULL", t.ID, contentSlug).
+		Limit(1).
+		Scan(&row).Error
+	if err != nil {
+		response.InternalError(c, "获取文章失败")
+		return
+	}
+	if row.ID == 0 {
+		response.NotFound(c, "文章不存在")
+		return
+	}
+
+	var tags []gin.H
+	h.db.Table("tags t").
+		Select("t.id, t.name, t.slug").
+		Joins("JOIN content_tags ct ON ct.tag_id = t.id").
+		Where("ct.content_id = ?", row.ID).
+		Order("t.name ASC").
+		Scan(&tags)
+
+	var likeCount, dislikeCount int64
+	h.db.Table("reactions").
+		Where("content_id = ? AND type = ?", row.ID, "like").
+		Count(&likeCount)
+	h.db.Table("reactions").
+		Where("content_id = ? AND type = ?", row.ID, "dislike").
+		Count(&dislikeCount)
+
+	var commentCount int64
+	h.db.Table("comments").
+		Where("content_id = ? AND status = 'approved' AND deleted_at IS NULL", row.ID).
+		Count(&commentCount)
+
+	var author gin.H
+	if row.AuthorUUID != nil {
+		author = gin.H{
+			"id":           *row.AuthorUUID,
+			"username":     valueOrEmpty(row.AuthorName),
+			"display_name": valueOrEmpty(row.AuthorDisplay),
+			"avatar_url":   valueOrEmpty(row.AuthorAvatar),
+		}
+	}
+
+	response.Success(c, gin.H{
+		"id":              row.UUID,
+		"title":           row.Title,
+		"slug":            row.Slug,
+		"excerpt":         row.Excerpt,
+		"cover_image_url": row.CoverImageURL,
+		"type":            row.Type,
+		"status":          row.Status,
+		"render_mode":     row.RenderMode,
+		"visibility":      row.Visibility,
+		"language":        row.Language,
+		"published_at":    row.PublishedAt,
+		"created_at":      row.CreatedAt,
+		"updated_at":      row.UpdatedAt,
+		"author":          author,
+		"tags":            tags,
+		"reaction_counts": gin.H{
+			"like":    likeCount,
+			"dislike": dislikeCount,
+		},
+		"comment_count": commentCount,
+	})
+}
+
+// PublicGetSiteContentMarkdown returns markdown for a published content under a site slug.
+// GET /site/:slug/contents/:content_slug/markdown
+func (h *Handler) PublicGetSiteContentMarkdown(c *gin.Context) {
+	t := h.resolveTenant(c)
+	if t == nil {
+		response.NotFound(c, "站点不存在")
+		return
+	}
+
+	// Block access if site is suspended or closed
+	if t.Status == "suspended" || t.Status == "closed" {
+		msg := "该站点已暂停服务"
+		if t.SuspendMessage != nil && *t.SuspendMessage != "" {
+			msg = *t.SuspendMessage
+		}
+		c.JSON(http.StatusForbidden, response.Response{
+			Code:    40301,
+			Message: msg,
+		})
+		return
+	}
+
+	contentSlug := c.Param("content_slug")
+	if contentSlug == "" {
+		response.BadRequest(c, "无效的文章 slug")
+		return
+	}
+	if h.markdownSvc == nil {
+		response.InternalError(c, "Markdown 服务未初始化")
+		return
+	}
+
+	var row struct {
+		ID uint64 `gorm:"column:id"`
+	}
+	err := h.db.Table("contents").
+		Select("id").
+		Where("tenant_id = ? AND slug = ? AND status = 'published' AND deleted_at IS NULL", t.ID, contentSlug).
+		Limit(1).
+		Scan(&row).Error
+	if err != nil {
+		response.InternalError(c, "获取文章失败")
+		return
+	}
+	if row.ID == 0 {
+		response.NotFound(c, "文章不存在")
+		return
+	}
+
+	userAccess := &block.UserAccessInfo{}
+	if _, ok := middleware.GetUserID(c); ok {
+		userAccess.IsLoggedIn = true
+		if v, exists := c.Get("has_recurring"); exists {
+			userAccess.HasRecurring, _ = v.(bool)
+		}
+		if v, exists := c.Get("has_one_time"); exists {
+			userAccess.HasOneTime, _ = v.(bool)
+		}
+		if v, exists := c.Get("subscription_tier"); exists {
+			userAccess.Tier, _ = v.(string)
+		}
+		if v, exists := c.Get("remaining_days"); exists {
+			userAccess.RemainingDays, _ = v.(int)
+		}
+	}
+
+	md, err := h.markdownSvc.GetFilteredContent(c.Request.Context(), row.ID, userAccess)
+	if err != nil {
+		response.InternalError(c, "获取正文失败")
+		return
+	}
+
+	response.Success(c, gin.H{"content": md})
+}
+
+func valueOrEmpty(v *string) string {
+	if v == nil {
+		return ""
+	}
+	return *v
+}
+
 // ─────────────────────────── Admin: Site Moderation & Control ───────────────────────────
 
 // AdminListTenants handles GET /admin/tenants?page=1&per_page=20&status=active
@@ -861,6 +1349,9 @@ func (h *Handler) AdminListTenants(c *gin.Context) {
 	}
 	q.Count(&total)
 	q.Order("id DESC").Offset((page - 1) * perPage).Limit(perPage).Find(&tenants)
+	for i := range tenants {
+		h.decorateTenantQuickAccess(&tenants[i])
+	}
 
 	response.SuccessWithMeta(c, tenants, &response.Meta{Page: page, PerPage: perPage, Total: total})
 }
@@ -899,6 +1390,49 @@ func (h *Handler) AdminUpdateModeration(c *gin.Context) {
 	response.Success(c, t)
 }
 
+// AdminUpdateTenantTheme handles PUT /admin/tenants/:id/theme
+func (h *Handler) AdminUpdateTenantTheme(c *gin.Context) {
+	tenantID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		response.BadRequest(c, "无效的站点 ID")
+		return
+	}
+
+	var req UpdateTenantThemeRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	var t Tenant
+	if err := h.db.Select("id").First(&t, tenantID).Error; err != nil {
+		response.NotFound(c, "站点不存在")
+		return
+	}
+
+	// For platform/custom modes, validate that the theme exists in local themes dir.
+	if req.ThemeMode == "platform" || req.ThemeMode == "custom" {
+		cfgPath := filepath.Join(h.themesDir, req.ThemeName, "theme.yaml")
+		if _, err := os.Stat(cfgPath); err != nil {
+			response.BadRequest(c, "主题不存在: "+req.ThemeName)
+			return
+		}
+	}
+
+	updated, err := h.service.AdminUpdateTenantTheme(c.Request.Context(), tenantID, &req)
+	if err != nil {
+		response.InternalError(c, "更新站点主题失败")
+		return
+	}
+
+	// Theme changes should rebuild the full static site.
+	if h.buildPublisher != nil {
+		h.buildPublisher.PublishBuild(c.Request.Context(), tenantID, "theme_change", build.WithFullRebuild())
+	}
+
+	response.Success(c, updated)
+}
+
 // AdminSuspendTenant handles POST /admin/tenants/:id/suspend
 func (h *Handler) AdminSuspendTenant(c *gin.Context) {
 	tenantID, err := strconv.ParseUint(c.Param("id"), 10, 64)
@@ -927,6 +1461,8 @@ func (h *Handler) AdminSuspendTenant(c *gin.Context) {
 		response.InternalError(c, "暂停站点失败")
 		return
 	}
+	h.removeTenantBindings(&t)
+	h.decorateTenantQuickAccess(&t)
 	response.Success(c, t)
 }
 
@@ -957,6 +1493,8 @@ func (h *Handler) AdminUnsuspendTenant(c *gin.Context) {
 		response.InternalError(c, "恢复站点失败")
 		return
 	}
+	h.addActiveTenantBindings(&t)
+	h.decorateTenantQuickAccess(&t)
 	response.Success(c, t)
 }
 

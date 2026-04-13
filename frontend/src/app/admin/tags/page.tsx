@@ -138,7 +138,7 @@ export default function TagsPage() {
   const fetchTags = useCallback(async () => {
     setLoading(true);
     try {
-      const res = (await api.getTags()) as ApiResponse<Tag[]>;
+      const res = (await api.adminGetTags()) as ApiResponse<Tag[]>;
       setTags(res.data || []);
     } catch (err) {
       console.error('Failed to load tags:', err);
@@ -270,6 +270,9 @@ export default function TagsPage() {
                   }}
                 >
                   {tag.name}
+                </span>
+                <span className="text-xs text-text-muted">
+                  {tag.tenant_slug || (tag.tenant_id ? `T${tag.tenant_id}` : '平台')}
                 </span>
                 <button
                   onClick={() => {

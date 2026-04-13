@@ -1,9 +1,12 @@
 package payment
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"time"
 
 	"github.com/plutov/paypal/v4"
@@ -19,14 +22,16 @@ type PayPalGateway struct {
 	ClientID     string
 	ClientSecret string
 	Sandbox      bool
+	WebhookID    string
 }
 
 // NewPayPalGateway creates a new PayPalGateway instance.
-func NewPayPalGateway(clientID, clientSecret string, sandbox bool) *PayPalGateway {
+func NewPayPalGateway(clientID, clientSecret string, sandbox bool, webhookID string) *PayPalGateway {
 	return &PayPalGateway{
 		ClientID:     clientID,
 		ClientSecret: clientSecret,
 		Sandbox:      sandbox,
+		WebhookID:    webhookID,
 	}
 }
 
@@ -121,6 +126,40 @@ func (g *PayPalGateway) CreateCheckoutSession(params *CheckoutParams) (*Checkout
 func (g *PayPalGateway) VerifyWebhook(payload []byte, signature string) (*WebhookEvent, error) {
 	if g.ClientID == "" || g.ClientSecret == "" {
 		return nil, fmt.Errorf("paypal: client credentials not configured")
+	}
+	if g.WebhookID == "" {
+		return nil, fmt.Errorf("paypal: webhook ID not configured")
+	}
+
+	// Legacy signature-only verification is not supported; use VerifyWebhookRequest.
+	return nil, fmt.Errorf("paypal: webhook verification requires full HTTP request")
+}
+
+// VerifyWebhookRequest verifies a PayPal webhook signature using the incoming HTTP request.
+func (g *PayPalGateway) VerifyWebhookRequest(req *http.Request, payload []byte) (*WebhookEvent, error) {
+	if g.ClientID == "" || g.ClientSecret == "" {
+		return nil, fmt.Errorf("paypal: client credentials not configured")
+	}
+	if g.WebhookID == "" {
+		return nil, fmt.Errorf("paypal: webhook ID not configured")
+	}
+
+	client, err := g.newClient()
+	if err != nil {
+		return nil, err
+	}
+
+	// Clone request and restore body for verification.
+	verifyReq := req.Clone(req.Context())
+	verifyReq.Body = io.NopCloser(bytes.NewReader(payload))
+	verifyReq.ContentLength = int64(len(payload))
+
+	verifyResp, err := client.VerifyWebhookSignature(context.Background(), verifyReq, g.WebhookID)
+	if err != nil {
+		return nil, fmt.Errorf("paypal: signature verification failed: %w", err)
+	}
+	if verifyResp.VerificationStatus != "SUCCESS" {
+		return nil, fmt.Errorf("paypal: signature verification failed: %s", verifyResp.VerificationStatus)
 	}
 
 	// Parse the event payload.

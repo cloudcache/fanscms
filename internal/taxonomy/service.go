@@ -20,9 +20,9 @@ func NewTaxonomyService(catRepo *CategoryRepository, tagRepo *TagRepository) *Ta
 
 // --- Category operations ---
 
-// ListCategoryTree returns all categories as a tree structure.
-func (s *TaxonomyService) ListCategoryTree() ([]Category, error) {
-	all, err := s.catRepo.FindAll()
+// ListCategoryTree returns categories for a tenant (tenantID=0 means all).
+func (s *TaxonomyService) ListCategoryTree(tenantID uint64) ([]Category, error) {
+	all, err := s.catRepo.FindAll(tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list categories: %w", err)
 	}
@@ -30,14 +30,14 @@ func (s *TaxonomyService) ListCategoryTree() ([]Category, error) {
 }
 
 // CreateCategory creates a new category.
-func (s *TaxonomyService) CreateCategory(req *CreateCategoryRequest) (*Category, error) {
+func (s *TaxonomyService) CreateCategory(tenantID uint64, req *CreateCategoryRequest) (*Category, error) {
 	slug := req.Slug
 	if slug == "" {
 		slug = utils.Slugify(req.Name)
 	}
 
 	// Ensure slug uniqueness
-	slug, err := s.ensureUniqueCategorySlug(slug, 0)
+	slug, err := s.ensureUniqueCategorySlug(tenantID, slug, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -55,6 +55,7 @@ func (s *TaxonomyService) CreateCategory(req *CreateCategoryRequest) (*Category,
 	}
 
 	cat := &Category{
+		TenantID:    tenantID,
 		Name:        req.Name,
 		Slug:        slug,
 		ParentID:    req.ParentID,
@@ -69,9 +70,12 @@ func (s *TaxonomyService) CreateCategory(req *CreateCategoryRequest) (*Category,
 }
 
 // UpdateCategory updates an existing category.
-func (s *TaxonomyService) UpdateCategory(id uint, req *UpdateCategoryRequest) (*Category, error) {
+func (s *TaxonomyService) UpdateCategory(tenantID uint64, id uint, req *UpdateCategoryRequest) (*Category, error) {
 	cat, err := s.catRepo.FindByID(id)
 	if err != nil {
+		return nil, errors.New("category not found")
+	}
+	if tenantID > 0 && cat.TenantID != tenantID {
 		return nil, errors.New("category not found")
 	}
 
@@ -81,7 +85,7 @@ func (s *TaxonomyService) UpdateCategory(id uint, req *UpdateCategoryRequest) (*
 	}
 
 	// Ensure slug uniqueness excluding this category
-	slug, err = s.ensureUniqueCategorySlug(slug, id)
+	slug, err = s.ensureUniqueCategorySlug(cat.TenantID, slug, id)
 	if err != nil {
 		return nil, err
 	}
@@ -114,8 +118,12 @@ func (s *TaxonomyService) UpdateCategory(id uint, req *UpdateCategoryRequest) (*
 }
 
 // DeleteCategory deletes a category if it has no children or content.
-func (s *TaxonomyService) DeleteCategory(id uint) error {
-	if _, err := s.catRepo.FindByID(id); err != nil {
+func (s *TaxonomyService) DeleteCategory(tenantID uint64, id uint) error {
+	cat, err := s.catRepo.FindByID(id)
+	if err != nil {
+		return errors.New("category not found")
+	}
+	if tenantID > 0 && cat.TenantID != tenantID {
 		return errors.New("category not found")
 	}
 
@@ -140,19 +148,19 @@ func (s *TaxonomyService) DeleteCategory(id uint) error {
 
 // --- Tag operations ---
 
-// ListTags returns all tags.
-func (s *TaxonomyService) ListTags() ([]Tag, error) {
-	return s.tagRepo.FindAll()
+// ListTags returns tags for a tenant (tenantID=0 means all).
+func (s *TaxonomyService) ListTags(tenantID uint64) ([]Tag, error) {
+	return s.tagRepo.FindAll(tenantID)
 }
 
 // CreateTag creates a new tag.
-func (s *TaxonomyService) CreateTag(req *CreateTagRequest) (*Tag, error) {
+func (s *TaxonomyService) CreateTag(tenantID uint64, req *CreateTagRequest) (*Tag, error) {
 	slug := req.Slug
 	if slug == "" {
 		slug = utils.Slugify(req.Name)
 	}
 
-	exists, err := s.tagRepo.SlugExists(slug)
+	exists, err := s.tagRepo.SlugExists(tenantID, slug)
 	if err != nil {
 		return nil, fmt.Errorf("failed to check slug: %w", err)
 	}
@@ -161,8 +169,9 @@ func (s *TaxonomyService) CreateTag(req *CreateTagRequest) (*Tag, error) {
 	}
 
 	tag := &Tag{
-		Name: req.Name,
-		Slug: slug,
+		TenantID: tenantID,
+		Name:     req.Name,
+		Slug:     slug,
 	}
 
 	if err := s.tagRepo.Create(tag); err != nil {
@@ -172,9 +181,12 @@ func (s *TaxonomyService) CreateTag(req *CreateTagRequest) (*Tag, error) {
 }
 
 // UpdateTag updates an existing tag.
-func (s *TaxonomyService) UpdateTag(id uint, req *CreateTagRequest) (*Tag, error) {
+func (s *TaxonomyService) UpdateTag(tenantID uint64, id uint, req *CreateTagRequest) (*Tag, error) {
 	tag, err := s.tagRepo.FindByID(id)
 	if err != nil {
+		return nil, errors.New("tag not found")
+	}
+	if tenantID > 0 && tag.TenantID != tenantID {
 		return nil, errors.New("tag not found")
 	}
 
@@ -185,7 +197,7 @@ func (s *TaxonomyService) UpdateTag(id uint, req *CreateTagRequest) (*Tag, error
 
 	// Check slug uniqueness (excluding current tag)
 	if slug != tag.Slug {
-		exists, err := s.tagRepo.SlugExists(slug)
+		exists, err := s.tagRepo.SlugExists(tag.TenantID, slug)
 		if err != nil {
 			return nil, fmt.Errorf("failed to check slug: %w", err)
 		}
@@ -204,8 +216,12 @@ func (s *TaxonomyService) UpdateTag(id uint, req *CreateTagRequest) (*Tag, error
 }
 
 // DeleteTag deletes a tag by ID.
-func (s *TaxonomyService) DeleteTag(id uint) error {
-	if _, err := s.tagRepo.FindByID(id); err != nil {
+func (s *TaxonomyService) DeleteTag(tenantID uint64, id uint) error {
+	tag, err := s.tagRepo.FindByID(id)
+	if err != nil {
+		return errors.New("tag not found")
+	}
+	if tenantID > 0 && tag.TenantID != tenantID {
 		return errors.New("tag not found")
 	}
 	return s.tagRepo.Delete(id)
@@ -246,10 +262,10 @@ func buildTree(categories []Category) []Category {
 }
 
 // ensureUniqueCategorySlug returns a unique slug, appending a suffix if necessary.
-func (s *TaxonomyService) ensureUniqueCategorySlug(base string, excludeID uint) (string, error) {
+func (s *TaxonomyService) ensureUniqueCategorySlug(tenantID uint64, base string, excludeID uint) (string, error) {
 	slug := base
 	for i := 0; i < 100; i++ {
-		exists, err := s.catRepo.SlugExists(slug, excludeID)
+		exists, err := s.catRepo.SlugExists(tenantID, slug, excludeID)
 		if err != nil {
 			return "", fmt.Errorf("failed to check slug: %w", err)
 		}

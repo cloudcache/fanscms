@@ -4,13 +4,17 @@ import (
 	"cms/internal/render"
 	"cms/pkg/gitrepo"
 	"cms/pkg/mq"
+	"cms/pkg/tenantfs"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
+	gittransport "github.com/go-git/go-git/v5/plumbing/transport"
 	"gorm.io/gorm"
 )
 
@@ -19,10 +23,12 @@ type Executor struct {
 	db           *gorm.DB
 	repoBasePath string
 	outputBase   string
+	contentBase  string
 	themesDir    string
 	buildTimeout time.Duration
 	workerID     string
 	notifier     *Notifier
+	tenantFS     *tenantfs.Manager
 }
 
 // ExecutorConfig holds configuration for the Executor.
@@ -30,73 +36,89 @@ type ExecutorConfig struct {
 	DB           *gorm.DB
 	RepoBasePath string
 	OutputBase   string
+	ContentBase  string
 	ThemesDir    string
 	BuildTimeout time.Duration
 	WorkerID     string
+	TenantFS     *tenantfs.Manager
 }
 
 // NewExecutor creates a new Executor.
 func NewExecutor(cfg ExecutorConfig) *Executor {
+	contentBase := cfg.ContentBase
+	if strings.TrimSpace(contentBase) == "" {
+		contentBase = "./content-files"
+	}
+
 	return &Executor{
 		db:           cfg.DB,
 		repoBasePath: cfg.RepoBasePath,
 		outputBase:   cfg.OutputBase,
+		contentBase:  contentBase,
 		themesDir:    cfg.ThemesDir,
 		buildTimeout: cfg.BuildTimeout,
 		workerID:     cfg.WorkerID,
 		notifier:     NewNotifier(cfg.DB),
+		tenantFS:     cfg.TenantFS,
 	}
 }
 
 // Execute runs a single build job.
 func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 	start := time.Now()
+	buildLogs := make([]string, 0, 24)
+	addLog := func(format string, args ...interface{}) {
+		line := fmt.Sprintf(format, args...)
+		ts := time.Now().Format("2006-01-02 15:04:05")
+		buildLogs = append(buildLogs, fmt.Sprintf("[%s] %s", ts, line))
+	}
 
 	// Update DB status to running
 	e.db.Model(&BuildJob{}).Where("id = ?", msg.BuildJobID).Updates(map[string]interface{}{
-		"status":    StatusRunning,
-		"worker_id": e.workerID,
+		"status":     StatusRunning,
+		"worker_id":  e.workerID,
 		"started_at": time.Now(),
+		"error_log":  "",
+		"error_file": nil,
+		"error_line": nil,
 	})
+	addLog("build started: tenant=%d reason=%s full_rebuild=%v content_ids=%d", msg.TenantID, msg.Reason, msg.FullRebuild, len(msg.ContentIDs))
 
 	// Load tenant config
 	tenantCfg, err := e.loadTenantConfig(msg.TenantID)
 	if err != nil {
-		return e.fail(msg, start, fmt.Errorf("加载租户配置失败: %w", err))
+		return e.fail(msg, start, fmt.Errorf("加载租户配置失败: %w", err), buildLogs)
 	}
+	addLog("tenant config loaded: slug=%s theme=%s per_page=%d", tenantCfg.Slug, tenantCfg.ThemeName, tenantCfg.PerPage)
+	addLog("build paths: output_base=%s content_base=%s", e.outputBase, e.contentBase)
 
-	// Get git provider
-	gitCfg := gitrepo.TenantConfig{
-		ID:             msg.TenantID,
-		GitSyncEnabled: msg.GitMode == "remote",
-		GitRepoURL:     msg.GitRepoURL,
-		GitBranch:      msg.GitBranch,
-	}
-	provider, err := gitrepo.NewProvider(gitCfg, e.repoBasePath)
+	workDir, cleanup, err := e.prepareWorkDir(msg, addLog)
 	if err != nil {
-		return e.fail(msg, start, fmt.Errorf("初始化 git provider 失败: %w", err))
-	}
-
-	// Checkout to work directory
-	workDir, cleanup, err := provider.Checkout(msg.CommitHash)
-	if err != nil {
-		return e.fail(msg, start, fmt.Errorf("git checkout 失败: %w", err))
+		return e.fail(msg, start, err, buildLogs)
 	}
 	defer cleanup()
 
 	// Build SSG with timeout and panic recovery
 	buildCtx, buildCancel := context.WithTimeout(ctx, e.buildTimeout)
 	defer buildCancel()
+	addLog("ssg build started")
 
 	result, err := e.runBuild(buildCtx, workDir, msg, tenantCfg)
 	if err != nil {
-		return e.fail(msg, start, err)
+		return e.fail(msg, start, err, buildLogs)
 	}
+	if result != nil && len(result.Errors) > 0 {
+		for _, w := range result.Errors {
+			addLog("build warning: %s", w)
+		}
+	}
+	addLog("ssg build finished")
 
 	// Atomic swap output directory
 	if err := e.atomicSwap(tenantCfg.Slug, workDir); err != nil {
-		return e.fail(msg, start, fmt.Errorf("输出目录替换失败: %w", err))
+		return e.fail(msg, start, fmt.Errorf("输出目录替换失败: %w", err), buildLogs)
 	}
+	addLog("output swap completed")
 
 	// Mark success
 	duration := time.Since(start)
@@ -107,12 +129,14 @@ func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 	if result != nil {
 		pagesBuilt = result.PagesBuilt
 	}
+	addLog("build success: pages=%d duration_ms=%d", pagesBuilt, durationMs)
 	e.db.Model(&BuildJob{}).Where("id = ?", msg.BuildJobID).Updates(map[string]interface{}{
 		"status":        StatusSuccess,
 		"pages_built":   pagesBuilt,
 		"output_commit": commitHash,
 		"duration_ms":   durationMs,
 		"finished_at":   now,
+		"error_log":     strings.Join(buildLogs, "\n"),
 	})
 
 	e.notifier.NotifySuccess(msg.TenantID, msg.BuildJobID, uint(pagesBuilt), durationMs)
@@ -143,16 +167,21 @@ func (e *Executor) runBuild(ctx context.Context, workDir string, msg mq.BuildMes
 		}
 
 		outputDir := filepath.Join(workDir, "_output")
-		os.MkdirAll(outputDir, 0o755)
+		if err := os.MkdirAll(outputDir, 0o755); err != nil {
+			ch <- buildOut{nil, fmt.Errorf("create output dir: %w", err)}
+			return
+		}
 
 		ssgCfg := &render.SSGConfig{
 			ThemesDir:   templatesDir,
 			ActiveTheme: tenantCfg.ThemeName,
 			OutputDir:   outputDir,
 			BaseURL:     tenantCfg.BaseURL,
+			ContentDir:  e.contentBase,
 			PerPage:     tenantCfg.PerPage,
 			TenantID:    msg.TenantID,
 			TenantSlug:  tenantCfg.Slug,
+			TenantFS:    e.tenantFS,
 		}
 
 		builder := render.NewSSGBuilder(e.db, ssgCfg)
@@ -173,17 +202,76 @@ func (e *Executor) runBuild(ctx context.Context, workDir string, msg mq.BuildMes
 	}
 }
 
+func (e *Executor) prepareWorkDir(msg mq.BuildMessage, addLog func(format string, args ...interface{})) (string, func(), error) {
+	gitCfg := gitrepo.TenantConfig{
+		ID:             msg.TenantID,
+		GitSyncEnabled: msg.GitMode == "remote",
+		GitRepoURL:     msg.GitRepoURL,
+		GitBranch:      msg.GitBranch,
+	}
+	provider, err := gitrepo.NewProvider(gitCfg, e.repoBasePath)
+	if err != nil {
+		return "", nil, fmt.Errorf("初始化 git provider 失败: %w", err)
+	}
+	addLog("git provider ready: mode=%s", msg.GitMode)
+
+	workDir, cleanup, err := provider.Checkout(msg.CommitHash)
+	if err == nil {
+		addLog("checkout finished: workdir=%s", workDir)
+		return workDir, cleanup, nil
+	}
+
+	if shouldBypassCheckout(msg, err) {
+		addLog("git checkout skipped: local repo is empty and no commit specified")
+		workDir, cleanup, tmpErr := newEphemeralWorkDir(msg.TenantID)
+		if tmpErr != nil {
+			return "", nil, fmt.Errorf("创建临时构建目录失败: %w", tmpErr)
+		}
+		addLog("temporary workdir created: workdir=%s", workDir)
+		return workDir, cleanup, nil
+	}
+
+	return "", nil, fmt.Errorf("git checkout 失败: %w", err)
+}
+
+func shouldBypassCheckout(msg mq.BuildMessage, checkoutErr error) bool {
+	if msg.GitMode != "local" {
+		return false
+	}
+	if strings.TrimSpace(msg.CommitHash) != "" {
+		return false
+	}
+	return errors.Is(checkoutErr, gittransport.ErrEmptyRemoteRepository)
+}
+
+func newEphemeralWorkDir(tenantID uint64) (string, func(), error) {
+	tmpDir, err := os.MkdirTemp("", fmt.Sprintf("build-tenant-%d-nogit-*", tenantID))
+	if err != nil {
+		return "", nil, err
+	}
+	return tmpDir, func() { os.RemoveAll(tmpDir) }, nil
+}
+
 func (e *Executor) atomicSwap(slug string, workDir string) error {
 	liveDir := filepath.Join(e.outputBase, "@"+slug)
 	stagingDir := liveDir + ".staging"
 	oldDir := liveDir + ".old"
 
+	if err := os.MkdirAll(e.outputBase, 0o755); err != nil {
+		return fmt.Errorf("mkdir output base: %w", err)
+	}
+
 	// Clean up any leftover staging/old dirs
 	os.RemoveAll(stagingDir)
 	os.RemoveAll(oldDir)
 
-	// Move build output to staging
-	buildOutput := filepath.Join(workDir, "_output")
+	// Move build output to staging.
+	// Some build paths already include tenant slug (e.g. _output/@platform),
+	// so we normalize it here to avoid public/@slug/@slug nesting.
+	buildOutput, err := e.resolveBuildOutputDir(workDir, slug)
+	if err != nil {
+		return fmt.Errorf("build output not found: %w", err)
+	}
 	if err := os.Rename(buildOutput, stagingDir); err != nil {
 		return fmt.Errorf("move to staging: %w", err)
 	}
@@ -208,11 +296,31 @@ func (e *Executor) atomicSwap(slug string, workDir string) error {
 	return nil
 }
 
-func (e *Executor) fail(msg mq.BuildMessage, start time.Time, buildErr error) error {
+func (e *Executor) resolveBuildOutputDir(workDir, slug string) (string, error) {
+	baseOutput := filepath.Join(workDir, "_output")
+	slugOutput := filepath.Join(baseOutput, "@"+slug)
+
+	// Prefer tenant-scoped output when it exists.
+	if st, err := os.Stat(slugOutput); err == nil && st.IsDir() {
+		return slugOutput, nil
+	}
+
+	st, err := os.Stat(baseOutput)
+	if err != nil {
+		return "", err
+	}
+	if !st.IsDir() {
+		return "", fmt.Errorf("%s is not a directory", baseOutput)
+	}
+	return baseOutput, nil
+}
+
+func (e *Executor) fail(msg mq.BuildMessage, start time.Time, buildErr error, logs []string) error {
 	duration := time.Since(start)
 	durationMs := uint(duration.Milliseconds())
 	now := time.Now()
-	errLog := buildErr.Error()
+	logs = append(logs, fmt.Sprintf("[%s] build failed: %s", time.Now().Format("2006-01-02 15:04:05"), buildErr.Error()))
+	errLog := strings.Join(logs, "\n")
 
 	friendly := ParseBuildError(buildErr)
 

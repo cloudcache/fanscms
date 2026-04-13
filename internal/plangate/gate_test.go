@@ -30,7 +30,7 @@ type testDomain struct {
 func (testDomain) TableName() string { return "tenant_domains" }
 
 type testContent struct {
-	ID        uint64         `gorm:"primaryKey;autoIncrement"`
+	ID        uint64 `gorm:"primaryKey;autoIncrement"`
 	TenantID  uint64
 	Type      string         `gorm:"default:'article'"`
 	DeletedAt gorm.DeletedAt `gorm:"index"`
@@ -63,11 +63,11 @@ func setupTestDB(t *testing.T) *gorm.DB {
 
 	// Seed default Free plan
 	db.Create(&CreatorPlan{
-		ID:       1,
-		Name:     "Free",
-		Slug:     "free",
-		Features: `{"storage_mb":500,"custom_domains":0,"visitor_plans":0,"custom_pages":0,"collaborators":0,"custom_payment":false,"custom_ads":false,"custom_branding":false,"paid_themes":false,"api_access":false,"priority_build":false}`,
-		Status:   "active",
+		ID:        1,
+		Name:      "Free",
+		Slug:      "free",
+		Features:  `{"storage_mb":500,"custom_domains":0,"visitor_plans":0,"custom_pages":0,"collaborators":0,"custom_payment":false,"custom_ads":false,"custom_branding":false,"paid_themes":false,"api_access":false,"priority_build":false}`,
+		Status:    "active",
 		IsDefault: true,
 	})
 
@@ -76,7 +76,7 @@ func setupTestDB(t *testing.T) *gorm.DB {
 		ID:       2,
 		Name:     "Pro",
 		Slug:     "pro",
-		Features: `{"storage_mb":5120,"custom_domains":1,"visitor_plans":3,"custom_pages":3,"collaborators":0,"custom_payment":false,"custom_ads":false,"custom_branding":true,"paid_themes":true,"api_access":false,"priority_build":false}`,
+		Features: `{"storage_mb":5120,"custom_domains":1,"visitor_plans":3,"custom_pages":3,"collaborators":0,"custom_payment":false,"custom_ads":false,"custom_branding":true,"paid_themes":true,"api_access":false,"priority_build":false,"multi_language":true}`,
 		Status:   "active",
 	})
 
@@ -270,8 +270,8 @@ func TestGetUsageSummary(t *testing.T) {
 }
 
 func TestParseFeatures(t *testing.T) {
-	json := `{"storage_mb":5120,"custom_domains":1,"visitor_plans":3,"custom_pages":3,"collaborators":0,"custom_payment":false,"custom_ads":false,"custom_branding":true,"paid_themes":true,"api_access":false,"priority_build":false}`
-	f, err := ParseFeatures(json)
+	featuresJSON := `{"storage_mb":5120,"custom_domains":1,"visitor_plans":3,"custom_pages":3,"collaborators":0,"custom_payment":false,"custom_ads":false,"custom_branding":true,"paid_themes":true,"api_access":false,"priority_build":false,"multi_language":true}`
+	f, err := ParseFeatures(featuresJSON)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -283,5 +283,8 @@ func TestParseFeatures(t *testing.T) {
 	}
 	if f.CustomPayment {
 		t.Error("expected custom_payment=false")
+	}
+	if !f.MultiLanguage {
+		t.Error("expected multi_language=true")
 	}
 }

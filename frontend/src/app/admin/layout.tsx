@@ -31,6 +31,7 @@ import {
   Globe,
   Crown,
   Wallet,
+  KeyRound,
 } from 'lucide-react';
 
 const ALLOWED_ROLES = ['admin', 'editor', 'super_admin'];
@@ -51,6 +52,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: '/admin/creator-invitations', label: '邀请码', icon: Ticket },
   { href: '/admin/tenants', label: '站点管理', icon: Globe },
   { href: '/admin/creator-plans', label: '创作者计划', icon: Crown },
+  { href: '/admin/capabilities', label: '能力权限', icon: KeyRound },
   { href: '/admin/media', label: '媒体库', icon: Image },
   { href: '/admin/products', label: '订阅产品', icon: CreditCard },
   { href: '/admin/orders', label: '订单管理', icon: ShoppingCart },

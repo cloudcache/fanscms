@@ -22,6 +22,14 @@ interface Theme {
   description: string;
   screenshot_url?: string;
   is_active: boolean;
+  // merged fields
+  active?: boolean;
+  source?: 'platform' | 'marketplace';
+  market_id?: number;
+  status?: string;
+  pricing?: string;
+  engine_type?: string;
+  installs?: number;
 }
 
 // ─── Skeleton loader ────────────────────────────────────────────────
@@ -340,14 +348,33 @@ function ThemeCard({
           <h3 className="text-base font-semibold text-text truncate">
             {theme.name}
           </h3>
-          <span className="shrink-0 text-xs text-text-muted bg-bg-secondary px-2 py-0.5 rounded-full">
-            v{theme.version}
-          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${
+              theme.source === 'marketplace'
+                ? 'bg-purple-50 text-purple-700'
+                : 'bg-blue-50 text-blue-700'
+            }`}>
+              {theme.source === 'marketplace' ? '市场' : '平台'}
+            </span>
+            <span className="text-xs text-text-muted bg-bg-secondary px-2 py-0.5 rounded-full">
+              v{theme.version || '-'}
+            </span>
+          </div>
         </div>
 
-        <p className="text-xs text-text-muted mb-2">
-          by {theme.author}
-        </p>
+        <div className="flex items-center gap-2 text-xs text-text-muted mb-2">
+          <span>by {theme.author || '未知'}</span>
+          {theme.source === 'marketplace' && (
+            <>
+              <span>·</span>
+              <span>{theme.installs ?? 0} 安装</span>
+              {theme.pricing && <><span>·</span><span>{theme.pricing === 'free' ? '免费' : theme.pricing}</span></>}
+              {theme.status && theme.status !== 'published' && (
+                <span className="px-1.5 py-0.5 bg-yellow-50 text-yellow-700 rounded">{theme.status}</span>
+              )}
+            </>
+          )}
+        </div>
 
         {theme.description && (
           <p className="text-sm text-text-secondary leading-relaxed line-clamp-2 mb-4">
@@ -416,7 +443,12 @@ export default function AdminThemesPage() {
     setLoading(true);
     try {
       const res = (await api.adminGetThemes()) as ApiResponse<Theme[]>;
-      setThemes(res.data || []);
+      // Backend returns "active" field; normalize to "is_active" for UI
+      const list = (res.data || []).map((t: any) => ({
+        ...t,
+        is_active: t.is_active ?? t.active ?? false,
+      }));
+      setThemes(list);
     } catch (err) {
       console.error('Failed to load themes:', err);
     } finally {

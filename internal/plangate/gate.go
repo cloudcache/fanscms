@@ -21,7 +21,7 @@ type GateResult struct {
 	Allowed    bool   `json:"allowed"`
 	Feature    string `json:"feature"`
 	Current    int    `json:"current"`
-	Limit      int    `json:"limit"`       // -1 = unlimited, 0 = disabled
+	Limit      int    `json:"limit"` // -1 = unlimited, 0 = disabled
 	PlanName   string `json:"plan_name"`
 	UpgradeURL string `json:"upgrade_url"`
 	Message    string `json:"message"`
@@ -84,7 +84,8 @@ func ParseFeatures(featuresJSON string) (PlanFeatures, error) {
 }
 
 // CanUseFeature checks if a boolean feature is enabled for the tenant's plan.
-// Boolean features: custom_payment, custom_ads, custom_branding, paid_themes, api_access, priority_build.
+// Boolean features: custom_payment, custom_ads, custom_branding, paid_themes,
+// api_access, priority_build, multi_language.
 func (g *Gate) CanUseFeature(ctx context.Context, tenantID uint64, feature string) (*GateResult, error) {
 	plan, err := g.GetTenantPlan(ctx, tenantID)
 	if err != nil {
@@ -194,20 +195,45 @@ func (g *Gate) getCurrentUsage(ctx context.Context, tenantID uint64, feature str
 		return 0, nil
 
 	case "storage_mb":
-		// Sum media file sizes for this tenant's creator
 		var totalBytes *int64
-		err := g.db.WithContext(ctx).
-			Raw(`SELECT SUM(m.file_size) FROM media m
-				JOIN tenants t ON t.creator_id = m.user_id
+		db := g.db.WithContext(ctx)
+
+		switch {
+		case db.Migrator().HasColumn("media", "tenant_id"):
+			err := db.Raw(`SELECT SUM(m.file_size) FROM media m
+				WHERE m.tenant_id = ? AND m.deleted_at IS NULL`, tenantID).
+				Scan(&totalBytes).Error
+			if err != nil {
+				return 0, err
+			}
+		case db.Migrator().HasColumn("media", "uploader_id"):
+			err := db.Raw(`SELECT SUM(m.file_size) FROM media m
+				JOIN tenants t ON t.creator_id = m.uploader_id
 				WHERE t.id = ? AND t.deleted_at IS NULL`, tenantID).
-			Scan(&totalBytes).Error
-		if err != nil {
-			return 0, err
+				Scan(&totalBytes).Error
+			if err != nil {
+				return 0, err
+			}
+		default:
+			if db.Migrator().HasColumn("media", "user_id") {
+				// Backward compatibility for old schema/tests using media.user_id
+				err := db.Raw(`SELECT SUM(m.file_size) FROM media m
+					JOIN tenants t ON t.creator_id = m.user_id
+					WHERE t.id = ? AND t.deleted_at IS NULL`, tenantID).
+					Scan(&totalBytes).Error
+				if err != nil {
+					return 0, err
+				}
+			} else {
+				// Unknown/partial schema: avoid noisy SQL errors and treat as zero usage.
+				return 0, nil
+			}
 		}
+
 		if totalBytes == nil {
 			return 0, nil
 		}
-		return int(*totalBytes / (1024 * 1024)), nil // bytes → MB
+		return int(*totalBytes / (1024 * 1024)), nil // bytes -> MB
 
 	default:
 		return 0, nil
@@ -230,6 +256,8 @@ func getBoolFeature(f PlanFeatures, name string) bool {
 		return f.APIAccess
 	case "priority_build":
 		return f.PriorityBuild
+	case "multi_language":
+		return f.MultiLanguage
 	default:
 		return false
 	}
@@ -265,6 +293,7 @@ func featureLabel(feature string) string {
 		"paid_themes":     "付费主题",
 		"api_access":      "API 访问",
 		"priority_build":  "优先构建",
+		"multi_language":  "多语言站点",
 	}
 	if l, ok := labels[feature]; ok {
 		return l

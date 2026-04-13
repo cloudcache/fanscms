@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
+import type { ApiResponse, BuildJob } from '@/types';
 import {
   Hammer,
   RefreshCw,
@@ -23,85 +24,52 @@ import {
 
 // ─────────────────────────── Types ───────────────────────────
 
-type BuildStatus = 'queued' | 'building' | 'success' | 'failed';
+type BuildStatus = 'queued' | 'running' | 'success' | 'failed' | 'mq_failed' | 'cancelled';
 type BuildType = 'full' | 'incremental';
 
 interface BuildRecord {
-  id: string;
+  id: number;
+  tenant_id: number;
   type: BuildType;
-  triggered_by: string;
+  reason: string;
   page_count: number;
   duration_ms: number;
   status: BuildStatus;
   created_at: string;
+  started_at?: string;
+  finished_at?: string;
+  error_log?: string;
   log_lines: string[];
 }
 
 interface BuildStats {
-  last_build_time: string;
+  last_build_time: string | null;
   last_duration_ms: number;
   total_pages: number;
   output_size_mb: number;
 }
 
-// ─────────────────────────── Mock Data ───────────────────────────
-
-const MOCK_LOG_LINES = [
-  '[2026-03-21 10:00:01] Starting build process...',
-  '[2026-03-21 10:00:01] Loading configuration from /etc/cms/build.toml',
-  '[2026-03-21 10:00:02] Resolving content dependencies...',
-  '[2026-03-21 10:00:02] Found 128 content entries',
-  '[2026-03-21 10:00:03] Generating category index pages...',
-  '[2026-03-21 10:00:04] Generating tag index pages...',
-  '[2026-03-21 10:00:05] Rendering markdown to HTML (128 pages)...',
-  '[2026-03-21 10:00:08] Optimizing images (342 assets)...',
-  '[2026-03-21 10:00:12] Generating sitemap.xml...',
-  '[2026-03-21 10:00:12] Generating RSS feed...',
-  '[2026-03-21 10:00:13] Writing output to /var/www/static/...',
-  '[2026-03-21 10:00:14] Build completed successfully. 128 pages generated in 13.2s',
-];
-
-function generateMockHistory(): BuildRecord[] {
-  const statuses: BuildStatus[] = ['success', 'success', 'failed', 'success', 'success', 'success', 'building', 'success', 'success', 'queued'];
-  const types: BuildType[] = ['full', 'incremental', 'full', 'incremental', 'incremental', 'full', 'incremental', 'incremental', 'full', 'incremental'];
-  const triggerers = ['admin', 'system', 'admin', 'webhook', 'admin', 'cron', 'admin', 'webhook', 'admin', 'admin'];
-  const records: BuildRecord[] = [];
-
-  for (let i = 0; i < 10; i++) {
-    const date = new Date();
-    date.setHours(date.getHours() - i * 3);
-    records.push({
-      id: `build-${String(1000 - i)}`,
-      type: types[i],
-      triggered_by: triggerers[i],
-      page_count: statuses[i] === 'queued' ? 0 : Math.floor(Math.random() * 50) + 80,
-      duration_ms: statuses[i] === 'queued' || statuses[i] === 'building' ? 0 : Math.floor(Math.random() * 15000) + 5000,
-      status: statuses[i],
-      created_at: date.toISOString(),
-      log_lines: MOCK_LOG_LINES,
-    });
-  }
-  return records;
+interface TenantOption {
+  id: number;
+  name: string;
+  slug: string;
 }
-
-const MOCK_STATS: BuildStats = {
-  last_build_time: new Date(Date.now() - 3600000).toISOString(),
-  last_duration_ms: 13200,
-  total_pages: 128,
-  output_size_mb: 42.5,
-};
 
 // ─────────────────────────── Helpers ───────────────────────────
 
-function formatDate(dateStr: string) {
+function formatDate(dateStr?: string | null) {
+  if (!dateStr) return '-';
   const d = new Date(dateStr);
-  return d.toLocaleDateString('zh-CN', {
+  if (Number.isNaN(d.getTime())) return dateStr;
+  return d.toLocaleString('zh-CN', {
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
+    hour12: false,
+    timeZone: 'UTC',
   });
 }
 
@@ -115,16 +83,20 @@ function formatDuration(ms: number) {
 
 const STATUS_STYLES: Record<BuildStatus, string> = {
   queued: 'bg-yellow-100 text-yellow-700',
-  building: 'bg-blue-100 text-blue-700 animate-pulse',
+  running: 'bg-blue-100 text-blue-700 animate-pulse',
   success: 'bg-green-100 text-green-700',
   failed: 'bg-red-100 text-red-600',
+  mq_failed: 'bg-red-100 text-red-600',
+  cancelled: 'bg-gray-200 text-gray-700',
 };
 
 const STATUS_LABELS: Record<BuildStatus, string> = {
   queued: '排队中',
-  building: '构建中',
+  running: '构建中',
   success: '成功',
   failed: '失败',
+  mq_failed: '投递失败',
+  cancelled: '已取消',
 };
 
 function StatusBadge({ status }: { status: BuildStatus }) {
@@ -319,11 +291,19 @@ function StatsCard({
 
 export default function BuildPage() {
   const [builds, setBuilds] = useState<BuildRecord[]>([]);
-  const [stats] = useState<BuildStats>(MOCK_STATS);
+  const [stats, setStats] = useState<BuildStats>({
+    last_build_time: null,
+    last_duration_ms: 0,
+    total_pages: 0,
+    output_size_mb: 0,
+  });
+  const [tenants, setTenants] = useState<TenantOption[]>([]);
+  const [tenantId, setTenantId] = useState<number>(0);
   const [globalStatus, setGlobalStatus] = useState<string>('idle');
-  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const [page, setPage] = useState(1);
   const [perPage] = useState(10);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
 
   // Dialog state
@@ -338,53 +318,114 @@ export default function BuildPage() {
   // Toast state
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
 
-  // Load mock data
-  useEffect(() => {
-    setLoading(true);
-    const timer = setTimeout(() => {
-      setBuilds(generateMockHistory());
-      // Derive global status from most recent build
-      const mockHistory = generateMockHistory();
-      const latest = mockHistory[0];
-      if (latest) {
-        setGlobalStatus(latest.status === 'queued' || latest.status === 'building' ? 'building' : latest.status);
+  const fetchTenants = useCallback(async () => {
+    try {
+      const res = await api.adminGetTenants({ page: '1', per_page: '100' }) as ApiResponse<Array<{ id: number; name: string; slug: string }>>;
+      const items = (res.data || []).map((t) => ({ id: t.id, name: t.name, slug: t.slug }));
+      setTenants(items);
+      if (items.length > 0 && tenantId === 0) {
+        setTenantId(items[0].id);
       }
-      setBuilds(mockHistory);
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : '加载站点列表失败';
+      setToast({ message: msg, type: 'error' });
+    }
+  }, [tenantId]);
+
+  const mapJob = (job: BuildJob): BuildRecord => ({
+    id: job.id,
+    tenant_id: job.tenant_id,
+    type: job.full_rebuild ? 'full' : 'incremental',
+    reason: job.reason,
+    page_count: job.pages_built || 0,
+    duration_ms: job.duration_ms || 0,
+    status: job.status,
+    created_at: job.created_at,
+    started_at: job.started_at,
+    finished_at: job.finished_at,
+    error_log: job.error_log,
+    log_lines: job.error_log
+      ? job.error_log
+          .split('\n')
+          .map((line) => line.trimEnd())
+          .filter((line) => line.length > 0)
+      : [],
+  });
+
+  const fetchBuilds = useCallback(async () => {
+    if (tenantId <= 0) return;
+    setLoading(true);
+    try {
+      const res = await api.adminListBuilds({
+        page: String(page),
+        per_page: String(perPage),
+        tenant_id: String(tenantId),
+      }) as ApiResponse<BuildJob[]>;
+
+      const items = (res.data || []).map(mapJob);
+      setBuilds(items);
+      setExpandedId(items.length > 0 ? items[0].id : null);
+      setTotal(res.meta?.total ?? items.length);
+
+      const latest = items[0];
+      if (!latest) {
+        setGlobalStatus('idle');
+        setStats({
+          last_build_time: null,
+          last_duration_ms: 0,
+          total_pages: 0,
+          output_size_mb: 0,
+        });
+      } else {
+        let status = 'idle';
+        if (latest.status === 'queued' || latest.status === 'running') {
+          status = 'building';
+        } else if (latest.status === 'success') {
+          status = 'success';
+        } else if (latest.status === 'failed' || latest.status === 'mq_failed') {
+          status = 'failed';
+        }
+        setGlobalStatus(status);
+        setStats({
+          last_build_time: latest.created_at,
+          last_duration_ms: latest.duration_ms,
+          total_pages: latest.page_count,
+          output_size_mb: 0,
+        });
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 40401) {
+        setToast({ message: '后端缺少 /admin/builds 接口，请重启后端服务到最新代码', type: 'error' });
+      } else {
+        const msg = err instanceof ApiError ? err.message : '加载构建记录失败';
+        setToast({ message: msg, type: 'error' });
+      }
+      setBuilds([]);
+      setTotal(0);
+      setGlobalStatus('failed');
+    } finally {
       setLoading(false);
-    }, 600);
-    return () => clearTimeout(timer);
-  }, []);
+    }
+  }, [page, perPage, tenantId]);
 
-  // Simulate build progress
-  const simulateBuild = useCallback((buildId: string, type: BuildType) => {
-    setGlobalStatus('building');
+  useEffect(() => {
+    fetchTenants();
+  }, [fetchTenants]);
 
-    // Transition from queued -> building after 1.5s
-    setTimeout(() => {
-      setBuilds((prev) =>
-        prev.map((b) =>
-          b.id === buildId ? { ...b, status: 'building' as BuildStatus } : b
-        )
-      );
-    }, 1500);
+  useEffect(() => {
+    if (tenantId <= 0) return;
+    fetchBuilds();
+  }, [fetchBuilds, tenantId]);
 
-    // Transition from building -> success after 5s
-    setTimeout(() => {
-      setBuilds((prev) =>
-        prev.map((b) =>
-          b.id === buildId
-            ? {
-                ...b,
-                status: 'success' as BuildStatus,
-                page_count: type === 'full' ? 128 : 12,
-                duration_ms: Math.floor(Math.random() * 10000) + 3000,
-              }
-            : b
-        )
-      );
-      setGlobalStatus('success');
-    }, 5000);
-  }, []);
+  // Poll while there are active jobs.
+  useEffect(() => {
+    const active = builds.some((b) => b.status === 'queued' || b.status === 'running');
+    if (!active) return;
+    const timer = setInterval(() => {
+      fetchBuilds();
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [builds, fetchBuilds]);
 
   // ─── Actions ───
 
@@ -394,39 +435,21 @@ export default function BuildPage() {
       title: '全量构建',
       message: '确定要执行全量构建吗？这将重新生成所有页面。',
       onConfirm: async () => {
+        if (tenantId <= 0) {
+          setToast({ message: '请先选择站点', type: 'error' });
+          return;
+        }
         setConfirmLoading(true);
         try {
-          const res = await api.adminTriggerBuild(true);
-          const buildId = res.data?.build_id || `build-${Date.now()}`;
-          const newRecord: BuildRecord = {
-            id: buildId,
-            type: 'full',
-            triggered_by: 'admin',
-            page_count: 0,
-            duration_ms: 0,
-            status: 'queued',
-            created_at: new Date().toISOString(),
-            log_lines: MOCK_LOG_LINES,
-          };
-          setBuilds((prev) => [newRecord, ...prev]);
-          setToast({ message: `全量构建已触发，ID: ${buildId}`, type: 'success' });
-          simulateBuild(buildId, 'full');
+          const res = await api.adminTriggerBuild(true, [], tenantId);
+          if (res.data?.status === 'no_changes') {
+            setToast({ message: res.data.message || '没有检测到变更', type: 'success' });
+          } else {
+            setToast({ message: `全量构建已触发，任务ID: ${res.data?.build_job_id}`, type: 'success' });
+          }
+          await fetchBuilds();
         } catch {
-          // API might not be live yet — still add mock record
-          const buildId = `build-${Date.now()}`;
-          const newRecord: BuildRecord = {
-            id: buildId,
-            type: 'full',
-            triggered_by: 'admin',
-            page_count: 0,
-            duration_ms: 0,
-            status: 'queued',
-            created_at: new Date().toISOString(),
-            log_lines: MOCK_LOG_LINES,
-          };
-          setBuilds((prev) => [newRecord, ...prev]);
-          setToast({ message: `全量构建已触发，ID: ${buildId}`, type: 'success' });
-          simulateBuild(buildId, 'full');
+          setToast({ message: '触发全量构建失败', type: 'error' });
         } finally {
           setConfirmLoading(false);
           setConfirmDialog((prev) => ({ ...prev, open: false }));
@@ -441,38 +464,21 @@ export default function BuildPage() {
       title: '增量构建',
       message: '确定要执行增量构建吗？将只重新生成有变更的页面。',
       onConfirm: async () => {
+        if (tenantId <= 0) {
+          setToast({ message: '请先选择站点', type: 'error' });
+          return;
+        }
         setConfirmLoading(true);
         try {
-          const res = await api.adminTriggerBuild(false);
-          const buildId = res.data?.build_id || `build-${Date.now()}`;
-          const newRecord: BuildRecord = {
-            id: buildId,
-            type: 'incremental',
-            triggered_by: 'admin',
-            page_count: 0,
-            duration_ms: 0,
-            status: 'queued',
-            created_at: new Date().toISOString(),
-            log_lines: MOCK_LOG_LINES,
-          };
-          setBuilds((prev) => [newRecord, ...prev]);
-          setToast({ message: `增量构建已触发，ID: ${buildId}`, type: 'success' });
-          simulateBuild(buildId, 'incremental');
+          const res = await api.adminTriggerBuild(false, [], tenantId);
+          if (res.data?.status === 'no_changes') {
+            setToast({ message: res.data.message || '没有检测到变更', type: 'success' });
+          } else {
+            setToast({ message: `增量构建已触发，任务ID: ${res.data?.build_job_id}`, type: 'success' });
+          }
+          await fetchBuilds();
         } catch {
-          const buildId = `build-${Date.now()}`;
-          const newRecord: BuildRecord = {
-            id: buildId,
-            type: 'incremental',
-            triggered_by: 'admin',
-            page_count: 0,
-            duration_ms: 0,
-            status: 'queued',
-            created_at: new Date().toISOString(),
-            log_lines: MOCK_LOG_LINES,
-          };
-          setBuilds((prev) => [newRecord, ...prev]);
-          setToast({ message: `增量构建已触发，ID: ${buildId}`, type: 'success' });
-          simulateBuild(buildId, 'incremental');
+          setToast({ message: '触发增量构建失败', type: 'error' });
         } finally {
           setConfirmLoading(false);
           setConfirmDialog((prev) => ({ ...prev, open: false }));
@@ -489,10 +495,11 @@ export default function BuildPage() {
       onConfirm: async () => {
         setConfirmLoading(true);
         try {
-          await api.adminPurgeCache();
-          setToast({ message: '缓存已清除', type: 'success' });
+          const res = await api.adminPurgeCache();
+          const keys = res.data?.keys || [];
+          setToast({ message: `缓存已清除: ${keys.join(', ') || 'none'}`, type: 'success' });
         } catch {
-          setToast({ message: '缓存已清除（模拟）', type: 'success' });
+          setToast({ message: '清除缓存失败', type: 'error' });
         } finally {
           setConfirmLoading(false);
           setConfirmDialog((prev) => ({ ...prev, open: false }));
@@ -503,8 +510,8 @@ export default function BuildPage() {
 
   // ─── Pagination ───
 
-  const totalPages = Math.ceil(builds.length / perPage);
-  const paginatedBuilds = builds.slice((page - 1) * perPage, page * perPage);
+  const totalPages = Math.ceil(total / perPage) || 1;
+  const paginatedBuilds = builds;
 
   // ─── Render ───
 
@@ -530,33 +537,57 @@ export default function BuildPage() {
       />
 
       {/* Top Action Area */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
-        <div className="flex items-center gap-4">
-          <h1 className="text-2xl font-bold text-text">静态构建</h1>
-          <GlobalStatusIndicator status={globalStatus} />
+      <div className="flex flex-col gap-4 mb-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <h1 className="text-2xl font-bold text-text">静态构建</h1>
+            <GlobalStatusIndicator status={globalStatus} />
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={handleFullBuild}
+              className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-primary rounded-lg hover:bg-primary/90 transition-colors"
+            >
+              <Hammer size={16} />
+              全量构建
+            </button>
+            <button
+              onClick={handleIncrementalBuild}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-primary bg-primary/10 rounded-lg hover:bg-primary/20 transition-colors"
+            >
+              <RefreshCw size={16} />
+              增量构建
+            </button>
+            <button
+              onClick={handlePurgeCache}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-text-secondary border border-border rounded-lg hover:bg-bg-secondary transition-colors"
+            >
+              <Trash2 size={16} />
+              清除缓存
+            </button>
+          </div>
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={handleFullBuild}
-            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-primary rounded-lg hover:bg-primary/90 transition-colors"
+
+        <div className="flex items-center gap-3">
+          <span className="text-sm text-text-secondary">站点</span>
+          <select
+            value={tenantId}
+            onChange={(e) => {
+              setTenantId(Number(e.target.value));
+              setPage(1);
+            }}
+            className="h-10 min-w-64 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
           >
-            <Hammer size={16} />
-            全量构建
-          </button>
-          <button
-            onClick={handleIncrementalBuild}
-            className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-primary bg-primary/10 rounded-lg hover:bg-primary/20 transition-colors"
-          >
-            <RefreshCw size={16} />
-            增量构建
-          </button>
-          <button
-            onClick={handlePurgeCache}
-            className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-text-secondary border border-border rounded-lg hover:bg-bg-secondary transition-colors"
-          >
-            <Trash2 size={16} />
-            清除缓存
-          </button>
+            {tenants.length === 0 ? (
+              <option value={0}>暂无站点</option>
+            ) : (
+              tenants.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name} ({t.slug})
+                </option>
+              ))
+            )}
+          </select>
         </div>
       </div>
 
@@ -596,11 +627,11 @@ export default function BuildPage() {
               <tr className="border-b border-border bg-bg-secondary">
                 <th className="text-left px-5 py-3 font-medium text-text-secondary">构建ID</th>
                 <th className="text-left px-3 py-3 font-medium text-text-secondary">类型</th>
-                <th className="text-left px-3 py-3 font-medium text-text-secondary">触发者</th>
+                <th className="text-left px-3 py-3 font-medium text-text-secondary">触发原因</th>
                 <th className="text-left px-3 py-3 font-medium text-text-secondary">页面数</th>
                 <th className="text-left px-3 py-3 font-medium text-text-secondary">耗时</th>
                 <th className="text-left px-3 py-3 font-medium text-text-secondary">状态</th>
-                <th className="text-left px-3 py-3 font-medium text-text-secondary">时间</th>
+                <th className="text-left px-3 py-3 font-medium text-text-secondary">时间 (UTC)</th>
                 <th className="w-10" />
               </tr>
             </thead>
@@ -646,7 +677,7 @@ export default function BuildPage() {
                           {build.type === 'full' ? '全量' : '增量'}
                         </span>
                       </td>
-                      <td className="px-3 py-3.5 text-text-secondary">{build.triggered_by}</td>
+                      <td className="px-3 py-3.5 text-text-secondary">{build.reason}</td>
                       <td className="px-3 py-3.5 text-text">
                         {build.page_count > 0 ? build.page_count : '-'}
                       </td>
@@ -668,7 +699,7 @@ export default function BuildPage() {
                     {expandedId === build.id && (
                       <tr>
                         <td colSpan={8} className="p-0">
-                          <BuildLogPanel lines={build.log_lines} />
+                          <BuildLogPanel lines={build.log_lines.length > 0 ? build.log_lines : ['暂无详细日志，建议查看 build_jobs.error_log']} />
                         </td>
                       </tr>
                     )}
@@ -683,7 +714,7 @@ export default function BuildPage() {
         {!loading && totalPages > 1 && (
           <div className="flex items-center justify-between px-5 py-3 border-t border-border-light bg-bg-secondary">
             <span className="text-xs text-text-muted">
-              共 {builds.length} 条记录，第 {page}/{totalPages} 页
+              共 {total} 条记录，第 {page}/{totalPages} 页
             </span>
             <div className="flex items-center gap-1">
               <button

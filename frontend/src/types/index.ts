@@ -51,6 +51,8 @@ export interface Category {
   id: number;
   name: string;
   slug: string;
+  tenant_id?: number;
+  tenant_slug?: string;
   parent_id?: number;
   description?: string;
   sort_order: number;
@@ -61,6 +63,8 @@ export interface Tag {
   id: number;
   name: string;
   slug: string;
+  tenant_id?: number;
+  tenant_slug?: string;
 }
 
 export interface Comment {
@@ -255,6 +259,20 @@ export interface BuildRecord {
   completed_at?: string;
 }
 
+export interface BuildJob {
+  id: number;
+  tenant_id: number;
+  status: 'queued' | 'running' | 'success' | 'failed' | 'mq_failed' | 'cancelled';
+  reason: string;
+  full_rebuild: boolean;
+  pages_built?: number;
+  duration_ms?: number;
+  created_at: string;
+  started_at?: string;
+  finished_at?: string;
+  error_log?: string;
+}
+
 export interface BuildStats {
   last_build_at?: string;
   last_duration_ms?: number;
@@ -322,6 +340,7 @@ export interface Tenant {
   uuid: string;
   creator_id: number;
   slug: string;
+  platform_subdomain?: string;
   name: string;
   tagline?: string;
   description?: string;
@@ -351,6 +370,9 @@ export interface Tenant {
   suspend_reason?: string;
   suspend_message?: string;
   settings?: string;
+  default_domain?: string;
+  default_site_url?: string;
+  creator_profile_url?: string;
   domains?: TenantDomain[];
   creator?: { id: number; username: string; display_name: string; avatar_url: string };
   created_at: string;
@@ -363,6 +385,9 @@ export interface TenantDomain {
   domain: string;
   is_primary: boolean;
   verify_token: string;
+  verify_record_type?: string;
+  verify_record_name?: string;
+  verify_record_value?: string;
   ssl_status: 'pending' | 'verifying' | 'provisioning' | 'active' | 'failed';
   verified_at?: string;
   last_check_at?: string;
@@ -470,6 +495,86 @@ export interface CreatorPlanInfo {
     expires_at?: string;
     canceled_at?: string;
   };
+}
+
+export interface CreatorPermissions {
+  plan: {
+    id: number;
+    name: string;
+    slug: string;
+  };
+  menus: string[];
+  actions: string[];
+  data_scopes: Record<string, string>;
+  quota?: Record<
+    string,
+    {
+      current: number;
+      limit: number;
+      allowed: boolean;
+    }
+  >;
+  denied?: string[];
+}
+
+export interface CapabilityCatalog {
+  id: number;
+  code: string;
+  name: string;
+  layer: 'menu' | 'data' | 'action';
+  resource: string;
+  operation: string;
+  scope?: 'self' | 'tenant' | 'global' | 'all';
+  quota_key?: string;
+  description?: string;
+  status: 'active' | 'inactive';
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CapabilitiesEffectSet {
+  allows: string[];
+  denies: string[];
+}
+
+// ─────────────────────────── Creator Imports ───────────────────────────
+
+export interface ImportArtifact {
+  id: number;
+  job_id?: number;
+  storage_path: string;
+  original_name: string;
+  mime_type?: string;
+  size_bytes: number;
+  sha256: string;
+  detected_type: 'hugo' | 'ghost' | 'wordpress' | 'unknown';
+  created_at: string;
+}
+
+export interface ImportJob {
+  id: number;
+  tenant_id: number;
+  source_type: 'hugo' | 'ghost' | 'wordpress';
+  source_mode: 'upload_file' | 'remote_url' | 'api_pull';
+  status:
+    | 'draft'
+    | 'preflight_running'
+    | 'preflight_failed'
+    | 'ready'
+    | 'running'
+    | 'completed'
+    | 'failed'
+    | 'canceled'
+    | 'rolled_back';
+  artifact_id?: number;
+  options_json?: string;
+  summary_json?: string;
+  error_message?: string;
+  created_by: number;
+  started_at?: string;
+  finished_at?: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface VisitorPlan {

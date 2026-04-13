@@ -4,7 +4,9 @@ import { useEffect, useState, useRef } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
+import { api } from '@/lib/api';
 import Avatar from '@/components/Avatar';
+import type { ApiResponse, CreatorPermissions } from '@/types';
 import {
   BarChart3,
   FileText,
@@ -28,38 +30,46 @@ import {
   Users,
   FolderTree,
   Wallet,
+  FileUp,
 } from 'lucide-react';
 
 const CREATOR_ROLES = ['creator', 'editor', 'admin', 'super_admin'];
 const ADMIN_ROLES = ['admin', 'super_admin'];
 
 type NavItem =
-  | { type?: undefined; href: string; label: string; icon: React.ComponentType<{ size?: number; strokeWidth?: number }> }
+  | {
+      type?: undefined;
+      href: string;
+      label: string;
+      icon: React.ComponentType<{ size?: number; strokeWidth?: number }>;
+      permissionCode?: string;
+    }
   | { type: 'divider'; label: string };
 
 const NAV_ITEMS: NavItem[] = [
   { href: '/creator', label: '数据概览', icon: BarChart3 },
   { type: 'divider', label: '内容' },
-  { href: '/creator/contents', label: '全部内容', icon: FileText },
+  { href: '/creator/contents', label: '全部内容', icon: FileText, permissionCode: 'menu.creator.contents.list' },
   { href: '/creator/contents/new', label: '写文章', icon: PenLine },
-  { href: '/creator/taxonomy', label: '分类与标签', icon: FolderTree },
+  { href: '/creator/taxonomy', label: '分类与标签', icon: FolderTree, permissionCode: 'menu.creator.taxonomy' },
   { href: '/creator/stats', label: '数据分析', icon: TrendingUp },
   { type: 'divider', label: '外观' },
   { href: '/creator/themes', label: '主题管理', icon: Palette },
-  { href: '/creator/themes/marketplace', label: '主题市场', icon: Store },
-  { href: '/creator/templates', label: '模板编辑', icon: FileCode },
+  { href: '/creator/themes/marketplace', label: '主题市场', icon: Store, permissionCode: 'menu.creator.themes.marketplace' },
+  { href: '/creator/templates', label: '模板编辑', icon: FileCode, permissionCode: 'menu.creator.templates' },
+  { href: '/creator/imports', label: '内容导入', icon: FileUp, permissionCode: 'menu.creator.imports' },
   { type: 'divider', label: '设置' },
   { href: '/creator/settings', label: '基本设置', icon: Settings },
-  { href: '/creator/settings/design', label: '外观设计', icon: Palette },
+  { href: '/creator/settings/design', label: '外观设计', icon: Palette, permissionCode: 'menu.creator.settings.design' },
   { href: '/creator/settings/navigation', label: '导航菜单', icon: Navigation },
-  { href: '/creator/settings/domain', label: '域名管理', icon: Globe },
+  { href: '/creator/settings/domain', label: '域名管理', icon: Globe, permissionCode: 'menu.creator.settings.domain' },
   { href: '/creator/settings/seo', label: 'SEO', icon: TrendingUp },
   { href: '/creator/settings/social', label: '社交链接', icon: Share2 },
   { href: '/creator/settings/integrations', label: '集成', icon: Plug },
-  { href: '/creator/settings/billing', label: '套餐管理', icon: CreditCard },
+  { href: '/creator/settings/billing', label: '套餐管理', icon: CreditCard, permissionCode: 'menu.creator.settings.billing' },
   { type: 'divider', label: '变现' },
-  { href: '/creator/visitor-plans', label: '访客订阅', icon: Users },
-  { href: '/creator/settings/payment', label: '支付设置', icon: Wallet },
+  { href: '/creator/visitor-plans', label: '访客订阅', icon: Users, permissionCode: 'menu.creator.visitor_plans' },
+  { href: '/creator/settings/payment', label: '支付设置', icon: Wallet, permissionCode: 'menu.creator.settings.payment' },
 ];
 
 export default function CreatorLayout({ children }: { children: React.ReactNode }) {
@@ -67,6 +77,7 @@ export default function CreatorLayout({ children }: { children: React.ReactNode 
   const router = useRouter();
   const pathname = usePathname();
   const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [menuPermissions, setMenuPermissions] = useState<Set<string> | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -91,6 +102,24 @@ export default function CreatorLayout({ children }: { children: React.ReactNode 
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  useEffect(() => {
+    if (isLoading || !user?.roles?.some((r) => CREATOR_ROLES.includes(r))) return;
+    let active = true;
+    api
+      .creatorGetPermissions()
+      .then((res: ApiResponse<CreatorPermissions>) => {
+        if (!active) return;
+        setMenuPermissions(new Set(res.data.menus || []));
+      })
+      .catch(() => {
+        if (!active) return;
+        setMenuPermissions(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isLoading, user?.roles]);
+
   if (isLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center">
@@ -104,6 +133,28 @@ export default function CreatorLayout({ children }: { children: React.ReactNode 
   }
 
   const isAdmin = user.roles?.some((r) => ADMIN_ROLES.includes(r));
+
+  const navForRender: NavItem[] = [];
+  for (let i = 0; i < NAV_ITEMS.length; i++) {
+    const item = NAV_ITEMS[i];
+    if (item.type === 'divider') {
+      let hasVisibleAfter = false;
+      for (let j = i + 1; j < NAV_ITEMS.length; j++) {
+        const next = NAV_ITEMS[j];
+        if (next.type === 'divider') break;
+        if (!next.permissionCode || menuPermissions === null || menuPermissions.has(next.permissionCode)) {
+          hasVisibleAfter = true;
+          break;
+        }
+      }
+      if (hasVisibleAfter) navForRender.push(item);
+      continue;
+    }
+    if (item.permissionCode && menuPermissions !== null && !menuPermissions.has(item.permissionCode)) {
+      continue;
+    }
+    navForRender.push(item);
+  }
 
   function isActive(href: string) {
     if (href === '/creator') return pathname === '/creator';
@@ -126,7 +177,7 @@ export default function CreatorLayout({ children }: { children: React.ReactNode 
         </div>
 
         <nav className="flex-1 overflow-y-auto py-3 px-3">
-          {NAV_ITEMS.map((item) => {
+          {navForRender.map((item) => {
             if (item.type === 'divider') {
               return (
                 <div key={`divider-${item.label}`} className="mt-3 mb-2">

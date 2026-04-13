@@ -10,7 +10,7 @@ import (
 type Media struct {
 	ID          uint64         `gorm:"primaryKey;autoIncrement" json:"-"`
 	UUID        string         `gorm:"type:varchar(36);uniqueIndex" json:"id"`
-	TenantID    uint64         `gorm:"index;default:0" json:"-"`
+	TenantID    uint64         `gorm:"index;default:0" json:"tenant_id,omitempty"`
 	UploaderID  uint64         `json:"-"`
 	Filename    string         `gorm:"type:varchar(255)" json:"filename"`
 	StoragePath string         `gorm:"type:varchar(512)" json:"-"`
@@ -30,6 +30,7 @@ func (Media) TableName() string { return "media" }
 
 // ListParams holds query parameters for listing media.
 type ListParams struct {
+	TenantID uint64
 	MimeType string
 	Keyword  string
 	Page     int

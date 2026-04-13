@@ -30,6 +30,17 @@ type UpdateStatusRequest struct {
 	Status string `json:"status" binding:"required,oneof=approved rejected spam"`
 }
 
+// BatchUpdateStatusRequest is the request body for batch comment status updates.
+type BatchUpdateStatusRequest struct {
+	IDs    []uint64 `json:"ids" binding:"required,min=1,dive,required"`
+	Status string   `json:"status" binding:"required,oneof=approved rejected spam"`
+}
+
+// BatchDeleteRequest is the request body for batch comment deletion.
+type BatchDeleteRequest struct {
+	IDs []uint64 `json:"ids" binding:"required,min=1,dive,required"`
+}
+
 // CommentListParams holds query parameters for listing admin comments.
 type CommentListParams struct {
 	Page      int    `form:"page,default=1"`

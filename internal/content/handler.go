@@ -53,6 +53,19 @@ type UpdateStatusRequest struct {
 	ExpiredAt   *string `json:"expired_at"`
 }
 
+// BatchUpdateStatusRequest is the payload for bulk status updates.
+type BatchUpdateStatusRequest struct {
+	IDs         []string `json:"ids" binding:"required,min=1,dive,required"`
+	Status      string   `json:"status" binding:"required"`
+	ScheduledAt *string  `json:"scheduled_at"`
+	ExpiredAt   *string  `json:"expired_at"`
+}
+
+// BatchDeleteRequest is the payload for bulk deletes.
+type BatchDeleteRequest struct {
+	IDs []string `json:"ids" binding:"required,min=1,dive,required"`
+}
+
 // RollbackRequest is the payload for rolling back to a previous version.
 type RollbackRequest struct {
 	Version uint `json:"version" binding:"required,min=1"`
@@ -239,6 +252,70 @@ func (h *ContentHandler) UpdateContentStatus(c *gin.Context) {
 	response.Success(c, content)
 }
 
+// BatchUpdateContentStatus handles PUT /admin/contents/batch/status.
+// Required role: editor+.
+func (h *ContentHandler) BatchUpdateContentStatus(c *gin.Context) {
+	var req BatchUpdateStatusRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+	if len(req.IDs) > 200 {
+		response.BadRequest(c, "单次最多处理 200 条内容")
+		return
+	}
+
+	type failedItem struct {
+		ID    string `json:"id"`
+		Error string `json:"error"`
+	}
+	var failed []failedItem
+	success := 0
+	publishedByTenant := map[uint64][]uint64{}
+
+	for _, id := range req.IDs {
+		content, err := h.svc.GetByUUID(id)
+		if err != nil {
+			if err == gorm.ErrRecordNotFound {
+				failed = append(failed, failedItem{ID: id, Error: "内容不存在"})
+			} else {
+				failed = append(failed, failedItem{ID: id, Error: "获取内容失败"})
+			}
+			continue
+		}
+
+		if err := h.svc.UpdateStatus(content, UpdateStatusRequest{
+			Status:      req.Status,
+			ScheduledAt: req.ScheduledAt,
+			ExpiredAt:   req.ExpiredAt,
+		}, true); err != nil {
+			failed = append(failed, failedItem{ID: id, Error: err.Error()})
+			continue
+		}
+
+		success++
+		if content.Status == "published" {
+			publishedByTenant[content.TenantID] = append(publishedByTenant[content.TenantID], content.ID)
+		}
+	}
+
+	if h.buildPublisher != nil {
+		for tenantID, contentIDs := range publishedByTenant {
+			if len(contentIDs) == 0 {
+				continue
+			}
+			h.buildPublisher.PublishBuild(c.Request.Context(), tenantID, "batch_publish",
+				build.WithContentIDs(contentIDs))
+		}
+	}
+
+	response.Success(c, gin.H{
+		"total":   len(req.IDs),
+		"success": success,
+		"failed":  failed,
+	})
+}
+
 // DeleteContent handles DELETE /admin/contents/:id.
 // Required role: admin+.
 func (h *ContentHandler) DeleteContent(c *gin.Context) {
@@ -259,6 +336,50 @@ func (h *ContentHandler) DeleteContent(c *gin.Context) {
 	}
 
 	response.Success(c, nil)
+}
+
+// BatchDeleteContent handles POST /admin/contents/batch/delete.
+// Required role: admin+.
+func (h *ContentHandler) BatchDeleteContent(c *gin.Context) {
+	var req BatchDeleteRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+	if len(req.IDs) > 200 {
+		response.BadRequest(c, "单次最多处理 200 条内容")
+		return
+	}
+
+	type failedItem struct {
+		ID    string `json:"id"`
+		Error string `json:"error"`
+	}
+	var failed []failedItem
+	success := 0
+
+	for _, id := range req.IDs {
+		content, err := h.svc.GetByUUID(id)
+		if err != nil {
+			if err == gorm.ErrRecordNotFound {
+				failed = append(failed, failedItem{ID: id, Error: "内容不存在"})
+			} else {
+				failed = append(failed, failedItem{ID: id, Error: "获取内容失败"})
+			}
+			continue
+		}
+		if err := h.svc.Delete(content.ID); err != nil {
+			failed = append(failed, failedItem{ID: id, Error: "删除失败"})
+			continue
+		}
+		success++
+	}
+
+	response.Success(c, gin.H{
+		"total":   len(req.IDs),
+		"success": success,
+		"failed":  failed,
+	})
 }
 
 // ListVersions handles GET /admin/contents/:id/versions.
@@ -373,7 +494,9 @@ func (h *ContentHandler) PublicListContents(c *gin.Context) {
 // Returns a single published content with access control.
 func (h *ContentHandler) PublicGetContent(c *gin.Context) {
 	slug := c.Param("slug")
-	content, err := h.svc.GetBySlug(slug)
+	tenantID, _ := c.Get("tenant_id")
+	tid, _ := tenantID.(uint64)
+	content, err := h.svc.GetBySlugForTenant(slug, tid)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			response.NotFound(c, "内容不存在")
@@ -432,7 +555,9 @@ func (h *ContentHandler) GetDynamicBlock(c *gin.Context) {
 	slug := c.Param("slug")
 	blockID := c.Param("block_id")
 
-	content, err := h.svc.GetBySlug(slug)
+	tenantID, _ := c.Get("tenant_id")
+	tid, _ := tenantID.(uint64)
+	content, err := h.svc.GetBySlugForTenant(slug, tid)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			response.NotFound(c, "内容不存在")
@@ -464,6 +589,8 @@ func (h *ContentHandler) RegisterRoutes(admin *gin.RouterGroup, public *gin.Rout
 	{
 		adminContents.GET("", middleware.RequireRole("editor"), h.ListContents)
 		adminContents.POST("", middleware.RequireRole("author"), h.CreateContent)
+		adminContents.PUT("/batch/status", middleware.RequireRole("editor"), h.BatchUpdateContentStatus)
+		adminContents.POST("/batch/delete", middleware.RequireRole("admin"), h.BatchDeleteContent)
 		adminContents.GET("/:id", middleware.RequireRole("author"), h.GetContent)
 		adminContents.PUT("/:id", middleware.RequireRole("author"), h.UpdateContent)
 		adminContents.PUT("/:id/status", middleware.RequireRole("editor"), h.UpdateContentStatus)

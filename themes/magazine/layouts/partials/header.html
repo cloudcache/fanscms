@@ -11,7 +11,8 @@
     </div>
     <nav class="header-nav">
       {{ if .Site }}
-      {{ if .Site.Menus }}{{ range .Site.Menus.main }}
+      {{ $main := index .Site.Menus "main" }}
+      {{ if $main }}{{ range $main }}
       <a href="{{ .URL }}" class="nav-item">{{ .Name }}</a>
       {{ end }}{{ else }}
       {{ range .Site.Categories }}

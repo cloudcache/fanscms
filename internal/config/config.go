@@ -19,6 +19,7 @@ type Config struct {
 	Comment     CommentConfig     `yaml:"comment"`
 	Cache       CacheConfig       `yaml:"cache"`
 	Template    TemplateConfig    `yaml:"template"`
+	TenantData  TenantDataConfig  `yaml:"tenant_data"`
 	RabbitMQ    RabbitMQConfig    `yaml:"rabbitmq"`
 	Git         GitConfig         `yaml:"git"`
 	Caddy       CaddyConfig       `yaml:"caddy"`
@@ -52,13 +53,27 @@ type PayPalConfig struct {
 	ClientID     string `yaml:"client_id"`
 	ClientSecret string `yaml:"client_secret"`
 	Sandbox      bool   `yaml:"sandbox"`
+	WebhookID    string `yaml:"webhook_id"`
 }
 
 type CaddyConfig struct {
-	AdminAPI     string `yaml:"admin_api"`     // Caddy admin API URL
-	BackendAddr  string `yaml:"backend_addr"`  // Backend upstream address
-	FrontendAddr string `yaml:"frontend_addr"` // Frontend upstream address
-	Enabled      bool   `yaml:"enabled"`       // If false, Caddy integration is disabled
+	AdminAPI            string               `yaml:"admin_api"`              // Caddy admin API URL
+	BackendAddr         string               `yaml:"backend_addr"`           // Backend upstream address
+	FrontendAddr        string               `yaml:"frontend_addr"`          // Legacy frontend upstream fallback
+	PublicRoot          string               `yaml:"public_root"`            // Static output base path
+	StaticBindings      []CaddyStaticBinding `yaml:"static_bindings"`        // Static host bindings managed by cms-server
+	Enabled             bool                 `yaml:"enabled"`                // If false, Caddy integration is disabled
+	OnDemandEnabled     bool                 `yaml:"on_demand_enabled"`      // Enable on-demand TLS policy
+	OnDemandAskURL      string               `yaml:"on_demand_ask_url"`      // Ask endpoint URL
+	OnDemandAskToken    string               `yaml:"on_demand_ask_token"`    // Shared token for ask endpoint
+	OnDemandRateLimit   int                  `yaml:"on_demand_rate_limit"`   // Ask requests per minute per source
+	OnDemandAllowedIPs  []string             `yaml:"on_demand_allowed_ips"`  // Allowed source IP/CIDR list for ask endpoint
+	OnDemandAllowSuffix []string             `yaml:"on_demand_allow_suffix"` // Optional allowed domain suffix list
+}
+
+type CaddyStaticBinding struct {
+	Domain     string `yaml:"domain"`
+	TenantSlug string `yaml:"tenant_slug"` // empty = proxy to frontend_addr; non-empty = static tenant site
 }
 
 type RabbitMQConfig struct {
@@ -73,22 +88,31 @@ type GitConfig struct {
 type TemplateConfig struct {
 	Engine    string `yaml:"engine"`     // "go" or "handlebars"
 	Theme     string `yaml:"theme"`      // active theme name
-	ThemesDir string `yaml:"themes_dir"` // default "./themes"
+	ThemesDir string `yaml:"themes_dir"` // default "./themes" (platform base themes)
 	OutputDir string `yaml:"output_dir"` // default "./public"
 	BaseURL   string `yaml:"base_url"`   // e.g. "https://example.com"
 	PerPage   int    `yaml:"per_page"`   // default 20
+}
+
+// TenantDataConfig controls per-tenant isolated data directories.
+// Layout: {TenantDataRoot}/{slug}/themes/{theme_name}/layouts/
+//         {TenantDataRoot}/{slug}/public/   (build output)
+//         {TenantDataRoot}/{slug}/uploads/  (media)
+type TenantDataConfig struct {
+	TenantDataRoot string `yaml:"tenant_data_root"` // default "./data/tenants"
 }
 
 type ServerConfig struct {
 	Port           int    `yaml:"port"`
 	Mode           string `yaml:"mode"`
 	PlatformDomain string `yaml:"platform_domain"` // e.g. "example.com" for subdomain tenant resolution
+	InternalKey    string `yaml:"internal_key"`     // shared secret for internal API calls (e.g. router→server)
 }
 
 type DatabaseConfig struct {
-	DSN            string        `yaml:"dsn"`
-	MaxOpenConns   int           `yaml:"max_open_conns"`
-	MaxIdleConns   int           `yaml:"max_idle_conns"`
+	DSN             string        `yaml:"dsn"`
+	MaxOpenConns    int           `yaml:"max_open_conns"`
+	MaxIdleConns    int           `yaml:"max_idle_conns"`
 	ConnMaxLifetime time.Duration `yaml:"conn_max_lifetime"`
 }
 
@@ -216,6 +240,9 @@ func setDefaults(cfg *Config) {
 	if cfg.Template.PerPage == 0 {
 		cfg.Template.PerPage = 20
 	}
+	if cfg.TenantData.TenantDataRoot == "" {
+		cfg.TenantData.TenantDataRoot = "./data/tenants"
+	}
 	if cfg.Caddy.AdminAPI == "" {
 		cfg.Caddy.AdminAPI = "http://localhost:2019"
 	}
@@ -224,6 +251,23 @@ func setDefaults(cfg *Config) {
 	}
 	if cfg.Caddy.FrontendAddr == "" {
 		cfg.Caddy.FrontendAddr = "localhost:3000"
+	}
+	if cfg.Caddy.PublicRoot == "" {
+		cfg.Caddy.PublicRoot = "./public"
+	}
+	if len(cfg.Caddy.StaticBindings) == 0 {
+		platformDomain := strings.TrimSpace(strings.ToLower(cfg.Server.PlatformDomain))
+		if platformDomain != "" {
+			cfg.Caddy.StaticBindings = append(cfg.Caddy.StaticBindings,
+				CaddyStaticBinding{Domain: "app." + platformDomain, TenantSlug: ""},
+				CaddyStaticBinding{Domain: platformDomain, TenantSlug: "platform"},
+			)
+			if platformDomain != "localhost" {
+				cfg.Caddy.StaticBindings = append(cfg.Caddy.StaticBindings,
+					CaddyStaticBinding{Domain: "www." + platformDomain, TenantSlug: "platform"},
+				)
+			}
+		}
 	}
 	_ = strings.ToLower // prevent unused import
 }

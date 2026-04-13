@@ -51,6 +51,26 @@ func (r *ContentRepository) FindBySlug(slug string) (*Content, error) {
 	return &content, nil
 }
 
+// FindBySlugAndTenant retrieves a content by slug within a tenant.
+func (r *ContentRepository) FindBySlugAndTenant(slug string, tenantID uint64) (*Content, error) {
+	var content Content
+	err := r.db.Where("tenant_id = ? AND slug = ?", tenantID, slug).First(&content).Error
+	if err != nil {
+		return nil, err
+	}
+	return &content, nil
+}
+
+// FindByUUIDAndTenant retrieves a content by UUID within a tenant.
+func (r *ContentRepository) FindByUUIDAndTenant(uuid string, tenantID uint64) (*Content, error) {
+	var content Content
+	err := r.db.Where("tenant_id = ? AND uuid = ?", tenantID, uuid).First(&content).Error
+	if err != nil {
+		return nil, err
+	}
+	return &content, nil
+}
+
 // Update saves changes to an existing content record.
 func (r *ContentRepository) Update(content *Content) error {
 	return r.db.Save(content).Error
@@ -61,10 +81,10 @@ func (r *ContentRepository) SoftDelete(id uint64) error {
 	return r.db.Delete(&Content{}, id).Error
 }
 
-// SlugExists checks whether a slug is already taken, optionally excluding a specific content ID.
-func (r *ContentRepository) SlugExists(slug string, excludeID uint64) (bool, error) {
+// SlugExists checks whether a slug is already taken within a tenant, optionally excluding a specific content ID.
+func (r *ContentRepository) SlugExists(tenantID uint64, slug string, excludeID uint64) (bool, error) {
 	var count int64
-	q := r.db.Model(&Content{}).Where("slug = ?", slug)
+	q := r.db.Model(&Content{}).Where("tenant_id = ? AND slug = ?", tenantID, slug)
 	if excludeID > 0 {
 		q = q.Where("id != ?", excludeID)
 	}

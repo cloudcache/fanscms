@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strconv"
 
+	"cms/internal/tenant"
+	"cms/pkg/middleware"
 	"cms/pkg/response"
 
 	"github.com/gin-gonic/gin"
@@ -11,12 +13,13 @@ import (
 
 // TaxonomyHandler holds HTTP handlers for taxonomy endpoints.
 type TaxonomyHandler struct {
-	svc *TaxonomyService
+	svc       *TaxonomyService
+	tenantSvc *tenant.Service
 }
 
 // NewTaxonomyHandler creates a new TaxonomyHandler.
-func NewTaxonomyHandler(svc *TaxonomyService) *TaxonomyHandler {
-	return &TaxonomyHandler{svc: svc}
+func NewTaxonomyHandler(svc *TaxonomyService, tenantSvc *tenant.Service) *TaxonomyHandler {
+	return &TaxonomyHandler{svc: svc, tenantSvc: tenantSvc}
 }
 
 // RegisterPublicRoutes registers public taxonomy routes.
@@ -28,9 +31,11 @@ func (h *TaxonomyHandler) RegisterPublicRoutes(rg *gin.RouterGroup) {
 // RegisterAdminRoutes registers admin taxonomy routes.
 // Assumes auth and role middleware are already applied to the group.
 func (h *TaxonomyHandler) RegisterAdminRoutes(rg *gin.RouterGroup) {
+	rg.GET("/categories", h.ListCategoriesAdmin)
 	rg.POST("/categories", h.CreateCategory)
 	rg.PUT("/categories/:id", h.UpdateCategory)
 	rg.DELETE("/categories/:id", h.DeleteCategory)
+	rg.GET("/tags", h.ListTagsAdmin)
 	rg.POST("/tags", h.CreateTag)
 	rg.PUT("/tags/:id", h.UpdateTag)
 	rg.DELETE("/tags/:id", h.DeleteTag)
@@ -51,7 +56,29 @@ func (h *TaxonomyHandler) RegisterCreatorRoutes(rg *gin.RouterGroup) {
 
 // ListCategories handles GET /categories.
 func (h *TaxonomyHandler) ListCategories(c *gin.Context) {
-	tree, err := h.svc.ListCategoryTree()
+	tenantID, ok := h.resolveTenantID(c)
+	if !ok {
+		response.BadRequest(c, "无法解析租户信息")
+		return
+	}
+
+	tree, err := h.svc.ListCategoryTree(tenantID)
+	if err != nil {
+		response.InternalError(c, "获取分类列表失败")
+		return
+	}
+	response.Success(c, tree)
+}
+
+// ListCategoriesAdmin handles GET /admin/categories.
+func (h *TaxonomyHandler) ListCategoriesAdmin(c *gin.Context) {
+	tenantID, err := parseTenantIDQuery(c)
+	if err != nil {
+		response.BadRequest(c, "无效的租户ID")
+		return
+	}
+
+	tree, err := h.svc.ListCategoryTree(tenantID)
 	if err != nil {
 		response.InternalError(c, "获取分类列表失败")
 		return
@@ -67,7 +94,20 @@ func (h *TaxonomyHandler) CreateCategory(c *gin.Context) {
 		return
 	}
 
-	cat, err := h.svc.CreateCategory(&req)
+	tenantID, ok := h.resolveTenantIDForWrite(c)
+	if !ok {
+		response.BadRequest(c, "无法解析租户信息")
+		return
+	}
+	if middleware.HasMinRole(middleware.GetRole(c), "admin") {
+		if qid, err := parseTenantIDQuery(c); err == nil && qid > 0 {
+			tenantID = qid
+		} else if tenantID == 0 {
+			tenantID = 1
+		}
+	}
+
+	cat, err := h.svc.CreateCategory(tenantID, &req)
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return
@@ -95,7 +135,12 @@ func (h *TaxonomyHandler) UpdateCategory(c *gin.Context) {
 		return
 	}
 
-	cat, err := h.svc.UpdateCategory(uint(id), &req)
+	tenantID, ok := h.resolveTenantIDForWrite(c)
+	if !ok {
+		response.BadRequest(c, "无法解析租户信息")
+		return
+	}
+	cat, err := h.svc.UpdateCategory(tenantID, uint(id), &req)
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return
@@ -113,7 +158,12 @@ func (h *TaxonomyHandler) DeleteCategory(c *gin.Context) {
 		return
 	}
 
-	if err := h.svc.DeleteCategory(uint(id)); err != nil {
+	tenantID, ok := h.resolveTenantIDForWrite(c)
+	if !ok {
+		response.BadRequest(c, "无法解析租户信息")
+		return
+	}
+	if err := h.svc.DeleteCategory(tenantID, uint(id)); err != nil {
 		response.BadRequest(c, err.Error())
 		return
 	}
@@ -123,7 +173,27 @@ func (h *TaxonomyHandler) DeleteCategory(c *gin.Context) {
 
 // ListTags handles GET /tags.
 func (h *TaxonomyHandler) ListTags(c *gin.Context) {
-	tags, err := h.svc.ListTags()
+	tenantID, ok := h.resolveTenantID(c)
+	if !ok {
+		response.BadRequest(c, "无法解析租户信息")
+		return
+	}
+	tags, err := h.svc.ListTags(tenantID)
+	if err != nil {
+		response.InternalError(c, "获取标签列表失败")
+		return
+	}
+	response.Success(c, tags)
+}
+
+// ListTagsAdmin handles GET /admin/tags.
+func (h *TaxonomyHandler) ListTagsAdmin(c *gin.Context) {
+	tenantID, err := parseTenantIDQuery(c)
+	if err != nil {
+		response.BadRequest(c, "无效的租户ID")
+		return
+	}
+	tags, err := h.svc.ListTags(tenantID)
 	if err != nil {
 		response.InternalError(c, "获取标签列表失败")
 		return
@@ -146,7 +216,12 @@ func (h *TaxonomyHandler) UpdateTag(c *gin.Context) {
 		return
 	}
 
-	tag, err := h.svc.UpdateTag(uint(id), &req)
+	tenantID, ok := h.resolveTenantIDForWrite(c)
+	if !ok {
+		response.BadRequest(c, "无法解析租户信息")
+		return
+	}
+	tag, err := h.svc.UpdateTag(tenantID, uint(id), &req)
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return
@@ -163,7 +238,20 @@ func (h *TaxonomyHandler) CreateTag(c *gin.Context) {
 		return
 	}
 
-	tag, err := h.svc.CreateTag(&req)
+	tenantID, ok := h.resolveTenantIDForWrite(c)
+	if !ok {
+		response.BadRequest(c, "无法解析租户信息")
+		return
+	}
+	if middleware.HasMinRole(middleware.GetRole(c), "admin") {
+		if qid, err := parseTenantIDQuery(c); err == nil && qid > 0 {
+			tenantID = qid
+		} else if tenantID == 0 {
+			tenantID = 1
+		}
+	}
+
+	tag, err := h.svc.CreateTag(tenantID, &req)
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return
@@ -185,10 +273,50 @@ func (h *TaxonomyHandler) DeleteTag(c *gin.Context) {
 		return
 	}
 
-	if err := h.svc.DeleteTag(uint(id)); err != nil {
+	tenantID, ok := h.resolveTenantIDForWrite(c)
+	if !ok {
+		response.BadRequest(c, "无法解析租户信息")
+		return
+	}
+	if err := h.svc.DeleteTag(tenantID, uint(id)); err != nil {
 		response.BadRequest(c, err.Error())
 		return
 	}
 
 	response.Success(c, nil)
+}
+
+func (h *TaxonomyHandler) resolveTenantID(c *gin.Context) (uint64, bool) {
+	if tid, ok := tenant.GetTenantID(c); ok && tid > 0 {
+		return tid, true
+	}
+
+	userID, ok := middleware.GetUserID(c)
+	if !ok || h.tenantSvc == nil {
+		return 0, false
+	}
+
+	t, err := h.tenantSvc.GetByCreatorID(c.Request.Context(), userID)
+	if err != nil {
+		return 0, false
+	}
+	return t.ID, true
+}
+
+func (h *TaxonomyHandler) resolveTenantIDForWrite(c *gin.Context) (uint64, bool) {
+	if middleware.HasMinRole(middleware.GetRole(c), "admin") {
+		return 0, true
+	}
+	return h.resolveTenantID(c)
+}
+
+func parseTenantIDQuery(c *gin.Context) (uint64, error) {
+	if v := c.Query("tenant_id"); v != "" {
+		id, err := strconv.ParseUint(v, 10, 64)
+		if err != nil {
+			return 0, err
+		}
+		return id, nil
+	}
+	return 0, nil
 }

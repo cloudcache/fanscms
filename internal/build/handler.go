@@ -1,8 +1,13 @@
 package build
 
 import (
+	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
+	"time"
 
 	"cms/pkg/middleware"
 	"cms/pkg/response"
@@ -15,21 +20,29 @@ import (
 type Handler struct {
 	db        *gorm.DB
 	publisher *BuildPublisher
+	outputDir string
 }
 
 // NewHandler creates a new build Handler.
-func NewHandler(db *gorm.DB, publisher *BuildPublisher) *Handler {
-	return &Handler{db: db, publisher: publisher}
+func NewHandler(db *gorm.DB, publisher *BuildPublisher, outputDir string) *Handler {
+	return &Handler{db: db, publisher: publisher, outputDir: outputDir}
 }
 
 // RegisterRoutes registers build-related routes.
-func (h *Handler) RegisterRoutes(creatorGroup *gin.RouterGroup) {
+func (h *Handler) RegisterRoutes(creatorGroup *gin.RouterGroup, adminGroup ...*gin.RouterGroup) {
 	creatorGroup.GET("/builds", h.ListBuilds)
 	creatorGroup.GET("/builds/:id", h.GetBuild)
 	creatorGroup.POST("/builds/:id/rollback", h.RollbackBuild)
 	creatorGroup.GET("/notifications", h.ListNotifications)
 	creatorGroup.GET("/notifications/unread-count", h.UnreadCount)
 	creatorGroup.PUT("/notifications/:id/read", h.MarkRead)
+
+	if len(adminGroup) > 0 && adminGroup[0] != nil {
+		ag := adminGroup[0]
+		ag.GET("/builds", h.AdminListBuilds)
+		ag.POST("/builds/trigger", h.AdminTriggerBuild)
+		ag.POST("/builds/cache-purge", h.AdminPurgeCache)
+	}
 }
 
 // ListBuilds handles GET /creator/builds
@@ -115,9 +128,9 @@ func (h *Handler) RollbackBuild(c *gin.Context) {
 	}
 
 	response.Success(c, gin.H{
-		"build_job_id":     jobID,
+		"build_job_id":      jobID,
 		"rollback_to_build": id,
-		"commit_hash":      *targetJob.OutputCommit,
+		"commit_hash":       *targetJob.OutputCommit,
 	})
 }
 
@@ -189,6 +202,233 @@ func (h *Handler) MarkRead(c *gin.Context) {
 		return
 	}
 	response.Success(c, gin.H{"status": "ok"})
+}
+
+// AdminListBuilds handles GET /admin/builds?page=1&per_page=20&tenant_id=1&status=queued
+func (h *Handler) AdminListBuilds(c *gin.Context) {
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	perPage, _ := strconv.Atoi(c.DefaultQuery("per_page", "20"))
+	if page < 1 {
+		page = 1
+	}
+	if perPage < 1 || perPage > 100 {
+		perPage = 20
+	}
+
+	status := c.Query("status")
+	tenantID, _ := strconv.ParseUint(c.Query("tenant_id"), 10, 64)
+
+	query := h.db.Model(&BuildJob{})
+	if status != "" {
+		query = query.Where("status = ?", status)
+	}
+	if tenantID > 0 {
+		query = query.Where("tenant_id = ?", tenantID)
+	}
+
+	var total int64
+	query.Count(&total)
+
+	var jobs []BuildJob
+	if err := query.
+		Order("id DESC").
+		Offset((page - 1) * perPage).
+		Limit(perPage).
+		Find(&jobs).Error; err != nil {
+		response.InternalError(c, "获取构建记录失败")
+		return
+	}
+
+	response.SuccessWithMeta(c, jobs, &response.Meta{
+		Page:    page,
+		PerPage: perPage,
+		Total:   total,
+	})
+}
+
+// AdminTriggerBuild handles POST /admin/builds/trigger
+func (h *Handler) AdminTriggerBuild(c *gin.Context) {
+	if h.publisher == nil {
+		response.InternalError(c, "构建发布器未初始化")
+		return
+	}
+
+	var req struct {
+		TenantID    uint64   `json:"tenant_id" binding:"required,min=1"`
+		FullRebuild bool     `json:"full_rebuild"`
+		ContentIDs  []uint64 `json:"content_ids"`
+		Reason      string   `json:"reason"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	// Ensure tenant exists.
+	var exists int64
+	if err := h.db.Table("tenants").Where("id = ? AND deleted_at IS NULL", req.TenantID).Count(&exists).Error; err != nil {
+		response.InternalError(c, "校验站点失败")
+		return
+	}
+	if exists == 0 {
+		response.NotFound(c, "站点不存在")
+		return
+	}
+
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		if req.FullRebuild {
+			reason = "full_rebuild"
+		} else {
+			reason = "manual_sync"
+		}
+	}
+
+	opts := make([]BuildOption, 0, 2)
+	if req.FullRebuild {
+		opts = append(opts, WithFullRebuild())
+	} else {
+		contentIDs := req.ContentIDs
+		if len(contentIDs) == 0 {
+			autoIDs, err := h.detectChangedContentIDs(req.TenantID)
+			if err != nil {
+				response.InternalError(c, "探测增量内容失败: "+err.Error())
+				return
+			}
+			contentIDs = autoIDs
+		}
+		if len(contentIDs) == 0 {
+			response.Success(c, gin.H{
+				"status":  "no_changes",
+				"message": "没有检测到可增量构建的内容变更",
+			})
+			return
+		}
+		opts = append(opts, WithContentIDs(contentIDs))
+	}
+
+	jobID, err := h.publisher.PublishBuild(c.Request.Context(), req.TenantID, reason, opts...)
+	if err != nil {
+		response.InternalError(c, "触发构建失败: "+err.Error())
+		return
+	}
+
+	response.Success(c, gin.H{
+		"status":       "build_queued",
+		"build_job_id": jobID,
+	})
+}
+
+// AdminPurgeCache handles POST /admin/builds/cache-purge.
+// This performs real cache cleanup: git remote cache and stale output artifacts.
+func (h *Handler) AdminPurgeCache(c *gin.Context) {
+	var req struct {
+		Keys     []string `json:"keys"`
+		PurgeAll bool     `json:"purge_all"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	wants := func(key string) bool {
+		if req.PurgeAll {
+			return true
+		}
+		for _, k := range req.Keys {
+			if k == key {
+				return true
+			}
+		}
+		return false
+	}
+
+	purged := make([]string, 0, 3)
+
+	// 1) Purge git remote cache used by pkg/gitrepo/remote.go
+	if wants("git") {
+		gitCacheDir := filepath.Join(os.TempDir(), "cms-git-cache")
+		if err := os.RemoveAll(gitCacheDir); err != nil {
+			response.InternalError(c, "清理 git 缓存失败: "+err.Error())
+			return
+		}
+		purged = append(purged, "git")
+	}
+
+	// 2) Purge stale staging/old output directories.
+	if wants("build_staging") {
+		if err := h.purgeStagingOutputDirs(); err != nil {
+			response.InternalError(c, "清理构建暂存目录失败: "+err.Error())
+			return
+		}
+		purged = append(purged, "build_staging")
+	}
+
+	response.Success(c, gin.H{
+		"status": "purged",
+		"keys":   purged,
+	})
+}
+
+func (h *Handler) detectChangedContentIDs(tenantID uint64) ([]uint64, error) {
+	var last BuildJob
+	err := h.db.
+		Where("tenant_id = ? AND status = ? AND finished_at IS NOT NULL", tenantID, StatusSuccess).
+		Order("finished_at DESC").
+		First(&last).Error
+
+	var since time.Time
+	if err == nil && last.FinishedAt != nil {
+		since = *last.FinishedAt
+	}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+
+	query := h.db.Table("contents").
+		Where("tenant_id = ? AND deleted_at IS NULL", tenantID)
+
+	// If we have a successful build baseline, use it for incremental scan.
+	if !since.IsZero() {
+		query = query.Where("updated_at > ?", since)
+	}
+
+	var ids []uint64
+	if err := query.Order("updated_at DESC").Pluck("id", &ids).Error; err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+func (h *Handler) purgeStagingOutputDirs() error {
+	base := strings.TrimSpace(h.outputDir)
+	if base == "" {
+		return nil
+	}
+	base = filepath.Clean(base)
+
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		// Output dir might not exist yet; treat as no-op.
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if strings.HasSuffix(name, ".staging") || strings.HasSuffix(name, ".old") {
+			if err := os.RemoveAll(filepath.Join(base, name)); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
 }
 
 // getTenantID extracts the creator's tenant ID from the JWT context.
