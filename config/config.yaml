@@ -1,6 +1,7 @@
 server:
   port: 8080
   mode: release  # 生产环境使用 release
+  internal_key: "${INTERNAL_KEY}"
 
 database:
   # 注意：这里使用了 Docker 服务名 'db'
@@ -39,6 +40,10 @@ security:
 comment:
   allow_guest: false
   moderation_required: true
+
+caddy:
+  enabled: false
+  on_demand_ask_token: "${CADDY_ASK_TOKEN}"
 
 cache:
   driver: redis  # 生产环境开启 Redis

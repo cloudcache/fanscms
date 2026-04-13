@@ -1,40 +1,17 @@
-# LookingGlass CMS — Production Caddyfile (TLS-only proxy)
-#
-# Caddy 的唯一职责：
-#   1. TLS termination（自动 HTTPS 证书签发/续期）
-#   2. 全量反向代理到 cms-router (:9000)
-#
-# 所有域名路由、付费内容门控、静态文件服务由 cms-router 处理。
-# Caddy 不再管理 per-domain 路由配置。
-#
-# Usage:
-#   caddy run --config /etc/caddy/Caddyfile
-#
-# Environment variables:
-#   CADDY_ASK_TOKEN — shared token for on-demand TLS check
-#   CMS_SERVER_ADDR — cms-server address for ask validation (default: cms-server:8080)
-#   CMS_ROUTER_ADDR — cms-router address (default: cms-router:9000)
-
 {
-	# Disable Caddy's default HTTPS→HTTP redirect (Router handles this)
-	auto_https disable_redirects
-
-	# On-demand TLS: Caddy asks cms-server before issuing a certificate for any domain.
-	# This prevents abuse (arbitrary domains requesting certs from Let's Encrypt).
-	on_demand_tls {
-		ask http://{$CMS_SERVER_ADDR:cms-server:8080}/api/v1/internal/caddy/on-demand-check?token={$CADDY_ASK_TOKEN}
-	}
+    auto_https disable_redirects
+    on_demand_tls {
+        ask http://{$CMS_SERVER_ADDR:server:8080}/api/v1/internal/caddy/on-demand-check?token={$CADDY_ASK_TOKEN}
+    }
 }
 
-# All HTTPS traffic → cms-router
 https:// {
-	tls {
-		on_demand
-	}
-	reverse_proxy {$CMS_ROUTER_ADDR:cms-router:9000}
+    tls {
+        on_demand
+    }
+    reverse_proxy {$CMS_ROUTER_ADDR:router:9000}
 }
 
-# All HTTP traffic → cms-router (Router can decide to redirect to HTTPS)
 http:// {
-	reverse_proxy {$CMS_ROUTER_ADDR:cms-router:9000}
+    reverse_proxy {$CMS_ROUTER_ADDR:router:9000}
 }
