@@ -10,9 +10,10 @@ RUN go mod download
 # 复制源码
 COPY . .
 
-# 构建两个核心组件
+# 构建三个核心组件
 RUN CGO_ENABLED=0 GOOS=linux go build -o cms-server ./cmd/server
 RUN CGO_ENABLED=0 GOOS=linux go build -o cms-builder ./cmd/builder
+RUN CGO_ENABLED=0 GOOS=linux go build -o cms-router ./cmd/router
 
 # Stage 2: Runner
 FROM debian:trixie-slim
@@ -28,6 +29,7 @@ RUN apt-get update && apt-get install -y \
 # 复制构建产物
 COPY --from=builder /app/cms-server .
 COPY --from=builder /app/cms-builder .
+COPY --from=builder /app/cms-router .
 
 # 复制基础资源
 COPY --from=builder /app/migrations ./migrations

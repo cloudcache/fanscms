@@ -58,11 +58,16 @@ services:
       - DB_NAME=cms
       - REDIS_ADDR=redis:6379
       - RABBITMQ_URL=amqp://cms:${MQ_PASS:-cms_password}@rabbitmq:5672/
+      - INTERNAL_KEY=${INTERNAL_KEY}
+      - JWT_SECRET=${JWT_SECRET}
+      - CADDY_ASK_TOKEN=${CADDY_ASK_TOKEN}
+      - PLATFORM_DOMAIN=${PLATFORM_DOMAIN:-localhost}
     volumes:
       - ./config:/app/config
       - ./storage:/app/storage
       - ./content-files:/app/content-files
       - ./themes:/app/themes
+      - ./data/tenants:/app/data/tenants
     ports:
       - "8080:8080"
 
@@ -80,8 +85,37 @@ services:
       - DB_USER=cms
       - DB_PASS=${DB_PASS:-cms_password}
       - DB_NAME=cms
+      - RABBITMQ_URL=amqp://cms:${MQ_PASS:-cms_password}@rabbitmq:5672/
     volumes:
       - ./config:/app/config
+      - public_data:/app/public
+      - ./themes:/app/themes
+      - ./data/tenants:/app/data/tenants
+
+  router:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cms-router
+    command: ["./cms-router"]
+    restart: unless-stopped
+    depends_on:
+      - server
+    environment:
+      - DB_HOST=db
+      - DB_USER=cms
+      - DB_PASS=${DB_PASS:-cms_password}
+      - DB_NAME=cms
+      - ROUTER_BACKEND_ADDR=server:8080
+      - ROUTER_FRONTEND_ADDR=frontend:3000
+      - ROUTER_PLATFORM_DOMAIN=${PLATFORM_DOMAIN:-localhost}
+      - ROUTER_FRONTEND_DOMAINS=${FRONTEND_DOMAINS:-app.localhost}
+      - ROUTER_INTERNAL_KEY=${INTERNAL_KEY}
+      - ROUTER_PUBLIC_ROOT=/app/public
+    volumes:
+      - public_data:/app/public:ro
+    ports:
+      - "9000:9000"
 
   frontend:
     build:
@@ -90,7 +124,7 @@ services:
     container_name: cms-frontend
     restart: unless-stopped
     environment:
-      - NEXT_PUBLIC_API_URL=http://server:8080/api/v1
+      - NEXT_PUBLIC_API_URL=/api/v1  # Router will handle the proxying
     ports:
       - "3000:3000"
 
@@ -101,21 +135,16 @@ services:
     ports:
       - "80:80"
       - "443:443"
-      - "2019:2019"
+    environment:
+      - CMS_SERVER_ADDR=server:8080
+      - CMS_ROUTER_ADDR=router:9000
+      - CADDY_ASK_TOKEN=${CADDY_ASK_TOKEN}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile
       - caddy_data:/data
       - caddy_config:/config
-
-  tunnel:
-    image: cloudflare/cloudflared:latest
-    container_name: cms-tunnel
-    restart: unless-stopped
-    command: tunnel --no-autoupdate run
-    environment:
-      - TUNNEL_TOKEN=${TUNNEL_TOKEN}
     depends_on:
-      - gateway
+      - router
 
 volumes:
   mysql_data:
@@ -123,3 +152,4 @@ volumes:
   rabbitmq_data:
   caddy_data:
   caddy_config:
+  public_data:
