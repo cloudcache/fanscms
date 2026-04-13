@@ -50,7 +50,7 @@ export default function Header() {
       <div className="max-w-7xl mx-auto px-4 h-14 flex items-center justify-between gap-4">
         {/* Left: Logo */}
         <Link href="/" className="text-xl font-bold text-text shrink-0 tracking-tight">
-          LookingGlass
+          263X
         </Link>
 
         {/* Center: Search (hidden on mobile) */}

@@ -9,18 +9,21 @@ import (
 	"strconv"
 	"time"
 
+	"cms/pkg/tenantfs"
+
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
 // CreatorService provides business logic for the creator system.
 type CreatorService struct {
-	db *gorm.DB
+	db       *gorm.DB
+	tenantFS *tenantfs.Manager
 }
 
 // NewCreatorService creates a new CreatorService.
-func NewCreatorService(db *gorm.DB) *CreatorService {
-	return &CreatorService{db: db}
+func NewCreatorService(db *gorm.DB, tfs *tenantfs.Manager) *CreatorService {
+	return &CreatorService{db: db, tenantFS: tfs}
 }
 
 // ---------------------------------------------------------------------------
@@ -513,9 +516,27 @@ func (s *CreatorService) createTenantForCreatorTx(tx *gorm.DB, userID uint64) er
 	}
 
 	tenantUUID := uuid.New().String()
-	return tx.Exec(`INSERT INTO tenants (uuid, creator_id, slug, name, plan, status, language, timezone, locale)
-		VALUES (?, ?, ?, ?, 'free', 'active', 'zh', 'Asia/Shanghai', 'zh-CN')`,
-		tenantUUID, userID, slug, name).Error
+	var dbErr error
+	if tx.Migrator().HasColumn("tenants", "platform_subdomain") {
+		dbErr = tx.Exec(`INSERT INTO tenants (uuid, creator_id, slug, platform_subdomain, name, plan, status, language, timezone, locale)
+			VALUES (?, ?, ?, ?, ?, 'free', 'active', 'zh', 'Asia/Shanghai', 'zh-CN')`,
+			tenantUUID, userID, slug, slug, name).Error
+	} else {
+		dbErr = tx.Exec(`INSERT INTO tenants (uuid, creator_id, slug, name, plan, status, language, timezone, locale)
+			VALUES (?, ?, ?, ?, 'free', 'active', 'zh', 'Asia/Shanghai', 'zh-CN')`,
+			tenantUUID, userID, slug, name).Error
+	}
+	if dbErr != nil {
+		return dbErr
+	}
+
+	// Create per-tenant data directories (themes, public, uploads)
+	if s.tenantFS != nil {
+		if _, err := s.tenantFS.EnsureDirs(slug); err != nil {
+			return fmt.Errorf("创建租户数据目录失败: %w", err)
+		}
+	}
+	return nil
 }
 
 // ensureUserStats creates a user_stats row if it doesn't exist.

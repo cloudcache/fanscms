@@ -31,6 +31,8 @@ func (h *CommentHandler) RegisterPublicRoutes(rg *gin.RouterGroup) {
 // Assumes auth and role middleware are already applied to the group.
 func (h *CommentHandler) RegisterAdminRoutes(rg *gin.RouterGroup) {
 	rg.GET("/comments", h.ListAdminComments)
+	rg.PUT("/comments/batch/status", h.BatchUpdateCommentStatus)
+	rg.POST("/comments/batch/delete", h.BatchDeleteComment)
 	rg.PUT("/comments/:id/status", h.UpdateCommentStatus)
 	rg.DELETE("/comments/:id", h.DeleteComment)
 }
@@ -136,6 +138,45 @@ func (h *CommentHandler) UpdateCommentStatus(c *gin.Context) {
 	response.Success(c, nil)
 }
 
+// BatchUpdateCommentStatus handles PUT /admin/comments/batch/status.
+func (h *CommentHandler) BatchUpdateCommentStatus(c *gin.Context) {
+	var req BatchUpdateStatusRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "参数校验失败: "+err.Error())
+		return
+	}
+	if len(req.IDs) > 500 {
+		response.BadRequest(c, "单次最多处理 500 条评论")
+		return
+	}
+
+	type failedItem struct {
+		ID    uint64 `json:"id"`
+		Error string `json:"error"`
+	}
+	failed := make([]failedItem, 0)
+	seen := make(map[uint64]struct{}, len(req.IDs))
+	success := 0
+
+	for _, id := range req.IDs {
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		if err := h.svc.UpdateCommentStatus(id, req.Status); err != nil {
+			failed = append(failed, failedItem{ID: id, Error: err.Error()})
+			continue
+		}
+		success++
+	}
+
+	response.Success(c, gin.H{
+		"total":   len(seen),
+		"success": success,
+		"failed":  failed,
+	})
+}
+
 // DeleteComment handles DELETE /admin/comments/:id.
 func (h *CommentHandler) DeleteComment(c *gin.Context) {
 	idParam := c.Param("id")
@@ -151,4 +192,43 @@ func (h *CommentHandler) DeleteComment(c *gin.Context) {
 	}
 
 	response.Success(c, nil)
+}
+
+// BatchDeleteComment handles POST /admin/comments/batch/delete.
+func (h *CommentHandler) BatchDeleteComment(c *gin.Context) {
+	var req BatchDeleteRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "参数校验失败: "+err.Error())
+		return
+	}
+	if len(req.IDs) > 500 {
+		response.BadRequest(c, "单次最多处理 500 条评论")
+		return
+	}
+
+	type failedItem struct {
+		ID    uint64 `json:"id"`
+		Error string `json:"error"`
+	}
+	failed := make([]failedItem, 0)
+	seen := make(map[uint64]struct{}, len(req.IDs))
+	success := 0
+
+	for _, id := range req.IDs {
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		if err := h.svc.DeleteComment(id); err != nil {
+			failed = append(failed, failedItem{ID: id, Error: err.Error()})
+			continue
+		}
+		success++
+	}
+
+	response.Success(c, gin.H{
+		"total":   len(seen),
+		"success": success,
+		"failed":  failed,
+	})
 }

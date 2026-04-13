@@ -699,7 +699,7 @@ func getPlanQuotaLimit(f plangate.PlanFeatures, key string) int {
 
 func isBooleanFeatureKey(key string) bool {
 	switch key {
-	case "custom_payment", "custom_ads", "custom_branding", "paid_themes", "api_access", "priority_build":
+	case "custom_payment", "custom_ads", "custom_branding", "paid_themes", "api_access", "priority_build", "multi_language":
 		return true
 	default:
 		return false
@@ -720,6 +720,8 @@ func getPlanBoolFeature(f plangate.PlanFeatures, key string) bool {
 		return f.APIAccess
 	case "priority_build":
 		return f.PriorityBuild
+	case "multi_language":
+		return f.MultiLanguage
 	default:
 		return false
 	}

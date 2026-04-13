@@ -4,6 +4,7 @@ import (
 	"cms/internal/render"
 	"cms/pkg/gitrepo"
 	"cms/pkg/mq"
+	"cms/pkg/tenantfs"
 	"context"
 	"errors"
 	"fmt"
@@ -22,10 +23,12 @@ type Executor struct {
 	db           *gorm.DB
 	repoBasePath string
 	outputBase   string
+	contentBase  string
 	themesDir    string
 	buildTimeout time.Duration
 	workerID     string
 	notifier     *Notifier
+	tenantFS     *tenantfs.Manager
 }
 
 // ExecutorConfig holds configuration for the Executor.
@@ -33,21 +36,30 @@ type ExecutorConfig struct {
 	DB           *gorm.DB
 	RepoBasePath string
 	OutputBase   string
+	ContentBase  string
 	ThemesDir    string
 	BuildTimeout time.Duration
 	WorkerID     string
+	TenantFS     *tenantfs.Manager
 }
 
 // NewExecutor creates a new Executor.
 func NewExecutor(cfg ExecutorConfig) *Executor {
+	contentBase := cfg.ContentBase
+	if strings.TrimSpace(contentBase) == "" {
+		contentBase = "./content-files"
+	}
+
 	return &Executor{
 		db:           cfg.DB,
 		repoBasePath: cfg.RepoBasePath,
 		outputBase:   cfg.OutputBase,
+		contentBase:  contentBase,
 		themesDir:    cfg.ThemesDir,
 		buildTimeout: cfg.BuildTimeout,
 		workerID:     cfg.WorkerID,
 		notifier:     NewNotifier(cfg.DB),
+		tenantFS:     cfg.TenantFS,
 	}
 }
 
@@ -78,6 +90,7 @@ func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 		return e.fail(msg, start, fmt.Errorf("加载租户配置失败: %w", err), buildLogs)
 	}
 	addLog("tenant config loaded: slug=%s theme=%s per_page=%d", tenantCfg.Slug, tenantCfg.ThemeName, tenantCfg.PerPage)
+	addLog("build paths: output_base=%s content_base=%s", e.outputBase, e.contentBase)
 
 	workDir, cleanup, err := e.prepareWorkDir(msg, addLog)
 	if err != nil {
@@ -154,16 +167,21 @@ func (e *Executor) runBuild(ctx context.Context, workDir string, msg mq.BuildMes
 		}
 
 		outputDir := filepath.Join(workDir, "_output")
-		os.MkdirAll(outputDir, 0o755)
+		if err := os.MkdirAll(outputDir, 0o755); err != nil {
+			ch <- buildOut{nil, fmt.Errorf("create output dir: %w", err)}
+			return
+		}
 
 		ssgCfg := &render.SSGConfig{
 			ThemesDir:   templatesDir,
 			ActiveTheme: tenantCfg.ThemeName,
 			OutputDir:   outputDir,
 			BaseURL:     tenantCfg.BaseURL,
+			ContentDir:  e.contentBase,
 			PerPage:     tenantCfg.PerPage,
 			TenantID:    msg.TenantID,
 			TenantSlug:  tenantCfg.Slug,
+			TenantFS:    e.tenantFS,
 		}
 
 		builder := render.NewSSGBuilder(e.db, ssgCfg)
@@ -239,12 +257,21 @@ func (e *Executor) atomicSwap(slug string, workDir string) error {
 	stagingDir := liveDir + ".staging"
 	oldDir := liveDir + ".old"
 
+	if err := os.MkdirAll(e.outputBase, 0o755); err != nil {
+		return fmt.Errorf("mkdir output base: %w", err)
+	}
+
 	// Clean up any leftover staging/old dirs
 	os.RemoveAll(stagingDir)
 	os.RemoveAll(oldDir)
 
-	// Move build output to staging
-	buildOutput := filepath.Join(workDir, "_output")
+	// Move build output to staging.
+	// Some build paths already include tenant slug (e.g. _output/@platform),
+	// so we normalize it here to avoid public/@slug/@slug nesting.
+	buildOutput, err := e.resolveBuildOutputDir(workDir, slug)
+	if err != nil {
+		return fmt.Errorf("build output not found: %w", err)
+	}
 	if err := os.Rename(buildOutput, stagingDir); err != nil {
 		return fmt.Errorf("move to staging: %w", err)
 	}
@@ -267,6 +294,25 @@ func (e *Executor) atomicSwap(slug string, workDir string) error {
 	// Clean up old
 	os.RemoveAll(oldDir)
 	return nil
+}
+
+func (e *Executor) resolveBuildOutputDir(workDir, slug string) (string, error) {
+	baseOutput := filepath.Join(workDir, "_output")
+	slugOutput := filepath.Join(baseOutput, "@"+slug)
+
+	// Prefer tenant-scoped output when it exists.
+	if st, err := os.Stat(slugOutput); err == nil && st.IsDir() {
+		return slugOutput, nil
+	}
+
+	st, err := os.Stat(baseOutput)
+	if err != nil {
+		return "", err
+	}
+	if !st.IsDir() {
+		return "", fmt.Errorf("%s is not a directory", baseOutput)
+	}
+	return baseOutput, nil
 }
 
 func (e *Executor) fail(msg mq.BuildMessage, start time.Time, buildErr error, logs []string) error {

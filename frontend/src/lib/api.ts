@@ -520,8 +520,35 @@ class ApiClient {
     });
   }
 
+  async adminBatchUpdateContentStatus(ids: string[], status: string, scheduledAt?: string, expiredAt?: string) {
+    return this.request<ApiResponse<{
+      total: number;
+      success: number;
+      failed: Array<{ id: string; error: string }>;
+    }>>('/admin/contents/batch/status', {
+      method: 'PUT',
+      body: JSON.stringify({
+        ids,
+        status,
+        scheduled_at: scheduledAt,
+        expired_at: expiredAt,
+      }),
+    });
+  }
+
   async adminDeleteContent(id: string) {
     return this.request<ApiResponse<null>>(`/admin/contents/${id}`, { method: 'DELETE' });
+  }
+
+  async adminBatchDeleteContents(ids: string[]) {
+    return this.request<ApiResponse<{
+      total: number;
+      success: number;
+      failed: Array<{ id: string; error: string }>;
+    }>>('/admin/contents/batch/delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    });
   }
 
   // ─────────────────────────── Admin Markdown ───────────────────────────
@@ -640,8 +667,30 @@ class ApiClient {
     });
   }
 
+  async adminBatchUpdateCommentStatus(ids: number[], status: string) {
+    return this.request<ApiResponse<{
+      total: number;
+      success: number;
+      failed: Array<{ id: number; error: string }>;
+    }>>('/admin/comments/batch/status', {
+      method: 'PUT',
+      body: JSON.stringify({ ids, status }),
+    });
+  }
+
   async adminDeleteComment(id: number) {
     return this.request<ApiResponse<null>>(`/admin/comments/${id}`, { method: 'DELETE' });
+  }
+
+  async adminBatchDeleteComments(ids: number[]) {
+    return this.request<ApiResponse<{
+      total: number;
+      success: number;
+      failed: Array<{ id: number; error: string }>;
+    }>>('/admin/comments/batch/delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    });
   }
 
   // ─────────────────────────── Admin Media ───────────────────────────
@@ -804,6 +853,23 @@ class ApiClient {
 
   async adminSaveTemplate(path: string, content: string) {
     return this.request<ApiResponse<null>>(`/admin/templates/${path}`, {
+      method: 'PUT',
+      body: JSON.stringify({ content }),
+    });
+  }
+
+  // ─── Admin: Tenant Template Editing ───
+
+  async adminGetTenantTemplateTree(tenantId: number) {
+    return this.request<ApiResponse<string[]>>(`/admin/tenants/${tenantId}/template-tree`);
+  }
+
+  async adminGetTenantTemplate(tenantId: number, path: string) {
+    return this.request<ApiResponse<{ path: string; content: string }>>(`/admin/tenants/${tenantId}/templates/${path}`);
+  }
+
+  async adminSaveTenantTemplate(tenantId: number, path: string, content: string) {
+    return this.request<ApiResponse<null>>(`/admin/tenants/${tenantId}/templates/${path}`, {
       method: 'PUT',
       body: JSON.stringify({ content }),
     });
@@ -1024,6 +1090,35 @@ class ApiClient {
 
   async creatorUpdateSEO(data: Record<string, unknown>) {
     return this.request<ApiResponse<Tenant>>('/creator/site/seo', {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async creatorGetLocalization() {
+    return this.request<ApiResponse<{
+      enabled: boolean;
+      supported_languages: string[];
+      default_language: string;
+      auto_detect: boolean;
+      home_slugs: Record<string, string>;
+    }>>('/creator/site/localization');
+  }
+
+  async creatorUpdateLocalization(data: {
+    enabled: boolean;
+    supported_languages: string[];
+    default_language: string;
+    auto_detect: boolean;
+    home_slugs: Record<string, string>;
+  }) {
+    return this.request<ApiResponse<{
+      enabled: boolean;
+      supported_languages: string[];
+      default_language: string;
+      auto_detect: boolean;
+      home_slugs: Record<string, string>;
+    }>>('/creator/site/localization', {
       method: 'PUT',
       body: JSON.stringify(data),
     });

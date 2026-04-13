@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -51,7 +52,7 @@ type AuthService struct {
 
 	mu            sync.RWMutex
 	refreshTokens map[string]RefreshTokenData // token string -> data
-	blacklist     map[string]struct{}          // blacklisted token strings
+	blacklist     map[string]struct{}         // blacklisted token strings
 }
 
 // NewAuthService creates a new AuthService.
@@ -90,42 +91,31 @@ func (s *AuthService) Register(ctx context.Context, req *RegisterRequest) (*User
 	}
 
 	user := &User{
-		UUID:     uuid.NewString(),
-		Username: req.Username,
-		Email:    req.Email,
-		Password: hashedPassword,
-		Status:   "active",
+		UUID:        uuid.NewString(),
+		Username:    req.Username,
+		Email:       req.Email,
+		Password:    hashedPassword,
+		DisplayName: req.Username,
+		Status:      "active",
 	}
 
-	// Create user and assign default role in a transaction
+	// Create user and bootstrap creator access in a transaction
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(user).Error; err != nil {
 			return err
 		}
 
-		// Find or create the default "member" role
-		var role Role
-		if err := tx.Where("name = ?", "member").First(&role).Error; err != nil {
-			if err == gorm.ErrRecordNotFound {
-				role = Role{
-					Name:        "member",
-					DisplayName: "Member",
-					Description: "Default member role",
-				}
-				if err := tx.Create(&role).Error; err != nil {
-					return err
-				}
-			} else {
-				return err
-			}
+		// Keep member role for backward compatibility.
+		memberRoleID, err := s.ensureRoleTx(tx, "member", "Member", "Default member role")
+		if err != nil {
+			return err
+		}
+		if err := s.ensureUserRoleTx(tx, user.ID, memberRoleID); err != nil {
+			return err
 		}
 
-		// Assign role to user
-		userRole := UserRole{
-			UserID: user.ID,
-			RoleID: role.ID,
-		}
-		return tx.Create(&userRole).Error
+		// New rule: every registered user is a creator on free plan.
+		return s.ensureCreatorBootstrapTx(tx, user)
 	})
 
 	if err != nil {
@@ -175,6 +165,14 @@ func (s *AuthService) Login(ctx context.Context, req *LoginRequest) (*TokenRespo
 		"locked_until":     nil,
 		"last_login_at":    now,
 	})
+
+	// Backward compatibility:
+	// old members are auto-bootstrapped as creators on first login.
+	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return s.ensureCreatorBootstrapTx(tx, &user)
+	}); err != nil {
+		return nil, newServiceError(ErrCodeInternal, "初始化创作者身份失败")
+	}
 
 	// Get user's highest priority role
 	role := s.getUserRole(ctx, user.ID)
@@ -306,4 +304,168 @@ func (s *AuthService) getUserRole(ctx context.Context, userID uint64) string {
 	}
 
 	return best
+}
+
+func (s *AuthService) ensureCreatorBootstrapTx(tx *gorm.DB, user *User) error {
+	if user == nil {
+		return fmt.Errorf("user is nil")
+	}
+
+	creatorRoleID, err := s.ensureRoleTx(tx, "creator", "Creator", "创作者：可创建和管理自己的内容")
+	if err != nil {
+		return err
+	}
+	if err := s.ensureUserRoleTx(tx, user.ID, creatorRoleID); err != nil {
+		return err
+	}
+
+	if tx.Migrator().HasColumn("users", "is_creator") {
+		updates := map[string]interface{}{
+			"is_creator": true,
+		}
+		if tx.Migrator().HasColumn("users", "creator_verified_at") {
+			updates["creator_verified_at"] = time.Now()
+		}
+		if err := tx.Table("users").Where("id = ?", user.ID).Updates(updates).Error; err != nil {
+			return err
+		}
+	}
+
+	if !tx.Migrator().HasTable("tenants") {
+		return nil
+	}
+	var existing int64
+	if err := tx.Table("tenants").Where("creator_id = ? AND deleted_at IS NULL", user.ID).Count(&existing).Error; err != nil {
+		return err
+	}
+	if existing > 0 {
+		return nil
+	}
+
+	slug, err := s.nextAvailableTenantSlugTx(tx, user.Username, user.ID)
+	if err != nil {
+		return err
+	}
+
+	name := strings.TrimSpace(user.DisplayName)
+	if name == "" {
+		name = user.Username + " 的博客"
+	}
+
+	if tx.Migrator().HasColumn("tenants", "platform_subdomain") {
+		return tx.Exec(`INSERT INTO tenants (uuid, creator_id, slug, platform_subdomain, name, plan, status, language, timezone, locale)
+			VALUES (?, ?, ?, ?, ?, 'free', 'active', 'zh', 'Asia/Shanghai', 'zh-CN')`,
+			uuid.NewString(), user.ID, slug, slug, name).Error
+	}
+	return tx.Exec(`INSERT INTO tenants (uuid, creator_id, slug, name, plan, status, language, timezone, locale)
+		VALUES (?, ?, ?, ?, 'free', 'active', 'zh', 'Asia/Shanghai', 'zh-CN')`,
+		uuid.NewString(), user.ID, slug, name).Error
+}
+
+func (s *AuthService) ensureRoleTx(tx *gorm.DB, name, displayName, description string) (uint, error) {
+	var role Role
+	err := tx.Where("name = ?", name).First(&role).Error
+	switch {
+	case err == nil:
+		return role.ID, nil
+	case err == gorm.ErrRecordNotFound:
+		role = Role{
+			Name:        name,
+			DisplayName: displayName,
+			Description: description,
+		}
+		if createErr := tx.Create(&role).Error; createErr != nil {
+			return 0, createErr
+		}
+		return role.ID, nil
+	default:
+		return 0, err
+	}
+}
+
+func (s *AuthService) ensureUserRoleTx(tx *gorm.DB, userID uint64, roleID uint) error {
+	var count int64
+	if err := tx.Model(&UserRole{}).Where("user_id = ? AND role_id = ?", userID, roleID).Count(&count).Error; err != nil {
+		return err
+	}
+	if count > 0 {
+		return nil
+	}
+	return tx.Create(&UserRole{
+		UserID: userID,
+		RoleID: roleID,
+	}).Error
+}
+
+func (s *AuthService) nextAvailableTenantSlugTx(tx *gorm.DB, username string, userID uint64) (string, error) {
+	base := sanitizeTenantSlug(username)
+	if base == "" {
+		base = fmt.Sprintf("u%d", userID)
+	}
+	candidates := []string{
+		base,
+		fmt.Sprintf("%s-%d", base, userID),
+		fmt.Sprintf("u%d", userID),
+	}
+	for _, c := range candidates {
+		ok, err := isTenantSlugAvailableTx(tx, c)
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			return c, nil
+		}
+	}
+
+	for i := 1; i <= 99; i++ {
+		candidate := fmt.Sprintf("%s-%d", base, i)
+		ok, err := isTenantSlugAvailableTx(tx, candidate)
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			return candidate, nil
+		}
+	}
+	return "", fmt.Errorf("无法为用户 %d 生成可用 slug", userID)
+}
+
+func sanitizeTenantSlug(input string) string {
+	s := strings.ToLower(strings.TrimSpace(input))
+	if s == "" {
+		return ""
+	}
+
+	var b strings.Builder
+	lastDash := false
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			lastDash = false
+			continue
+		}
+		if !lastDash {
+			b.WriteByte('-')
+			lastDash = true
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if len(out) > 64 {
+		out = strings.Trim(out[:64], "-")
+	}
+	if out == "" {
+		return ""
+	}
+	return out
+}
+
+func isTenantSlugAvailableTx(tx *gorm.DB, slug string) (bool, error) {
+	if strings.TrimSpace(slug) == "" {
+		return false, nil
+	}
+	var count int64
+	if err := tx.Table("tenants").Where("slug = ?", slug).Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count == 0, nil
 }

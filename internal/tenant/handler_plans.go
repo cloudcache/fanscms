@@ -582,7 +582,7 @@ func (h *Handler) VisitorSubscribe(c *gin.Context) {
 	if vp.Price == 0 || vp.BillingCycle == "free" {
 		sub := plangate.VisitorSubscription{
 			TenantID:  t.ID,
-			UserID:    int64(userID),
+			UserID:    userID,
 			PlanID:    vp.ID,
 			Status:    "active",
 			StartedAt: now,

@@ -13,11 +13,17 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
+	"cms/internal/block"
 	"cms/internal/template"
+	"cms/pkg/blur"
+	"cms/pkg/manifest"
+	"cms/pkg/tenantfs"
 
 	"github.com/google/uuid"
 	"github.com/yuin/goldmark"
@@ -40,8 +46,9 @@ type SSGConfig struct {
 	BaseURL     string
 	ContentDir  string
 	PerPage     int
-	TenantID    uint64 // 0 = global build, >0 = per-tenant build
-	TenantSlug  string // e.g. "alice" → output to public/@alice/
+	TenantID    uint64             // 0 = global build, >0 = per-tenant build
+	TenantSlug  string             // e.g. "alice" → output to public/@alice/
+	TenantFS    *tenantfs.Manager  // per-tenant filesystem manager (nil = legacy mode)
 }
 
 // TenantBuildConfig holds tenant-specific overrides loaded from the tenants table.
@@ -106,17 +113,19 @@ type BuildResult struct {
 
 // SSGBuilder drives the full static-site generation pipeline.
 type SSGBuilder struct {
-	db           *gorm.DB
-	engine       template.Engine
-	themeManager *template.ThemeManager
-	outputDir    string
-	baseURL      string
-	contentDir   string
-	perPage      int
-	tenantID     uint64
-	tenantSlug   string
-	tenantCfg    *TenantBuildConfig // nil for main site
-	md           goldmark.Markdown
+	db              *gorm.DB
+	engine          template.Engine
+	themeManager    *template.ThemeManager
+	outputDir       string
+	baseURL         string
+	contentDir      string
+	perPage         int
+	tenantID        uint64
+	tenantSlug      string
+	tenantCfg       *TenantBuildConfig // nil for main site
+	md              goldmark.Markdown
+	tenantFS        *tenantfs.Manager
+	manifestBuilder *manifest.Builder
 }
 
 // NewSSGBuilder creates a ready-to-use builder. Goldmark is configured with
@@ -151,6 +160,7 @@ func NewSSGBuilder(db *gorm.DB, cfg *SSGConfig) *SSGBuilder {
 		tenantID:     cfg.TenantID,
 		tenantSlug:   cfg.TenantSlug,
 		md:           md,
+		tenantFS:     cfg.TenantFS,
 	}
 }
 
@@ -185,10 +195,18 @@ func (b *SSGBuilder) Build(req BuildRequest) (*BuildResult, error) {
 		b.baseURL = strings.TrimRight(b.baseURL, "/") + "/@" + tcfg.Slug
 
 		// Override theme if tenant has a custom one
-		if tcfg.ThemeName != "" && tcfg.ThemeName != "default" {
+		themeName := tcfg.ThemeName
+		if themeName == "" {
+			themeName = "default"
+		}
+		// Use tenantFS to resolve theme dir: tenant's own copy if exists, else platform base
+		if b.tenantFS != nil {
+			themeDir := b.tenantFS.ThemeDir(tcfg.Slug, themeName)
+			b.themeManager = template.NewThemeManager(filepath.Dir(themeDir), themeName)
+		} else if themeName != "default" {
 			b.themeManager = template.NewThemeManager(
 				b.themeManager.GetThemesDir(),
-				tcfg.ThemeName,
+				themeName,
 			)
 		}
 
@@ -234,6 +252,15 @@ func (b *SSGBuilder) Build(req BuildRequest) (*BuildResult, error) {
 		return nil, fmt.Errorf("create output dir: %w", err)
 	}
 
+	// Initialise manifest builder for tenant builds
+	if b.tenantID > 0 {
+		themeName := ""
+		if b.tenantCfg != nil {
+			themeName = b.tenantCfg.ThemeName
+		}
+		b.manifestBuilder = manifest.NewBuilder(b.tenantID, b.tenantSlug, buildID, themeName)
+	}
+
 	// 5. Build pages
 	pagesBuilt := 0
 
@@ -251,6 +278,12 @@ func (b *SSGBuilder) Build(req BuildRequest) (*BuildResult, error) {
 			totalPages = 1
 		}
 		pagesBuilt += totalPages
+	}
+
+	// If tenant content defines explicit home pages (home / home-zh / home-en),
+	// make root "/" deterministic by writing a language-aware index redirect.
+	if err := b.writeHomeEntryRedirect(site, contents); err != nil {
+		result.Errors = append(result.Errors, "home entry redirect: "+err.Error())
 	}
 
 	if err := b.buildTaxonomyPages(site, contents); err != nil {
@@ -273,6 +306,13 @@ func (b *SSGBuilder) Build(req BuildRequest) (*BuildResult, error) {
 
 	if err := b.generateRSSFeed(site, summaries); err != nil {
 		result.Errors = append(result.Errors, "rss: "+err.Error())
+	}
+
+	// Write manifest.json for tenant builds
+	if b.manifestBuilder != nil {
+		if err := b.manifestBuilder.Write(b.outputDir); err != nil {
+			result.Errors = append(result.Errors, "manifest: "+err.Error())
+		}
 	}
 
 	result.PagesBuilt = pagesBuilt
@@ -309,10 +349,17 @@ func (b *SSGBuilder) initEngine() (template.Engine, error) {
 		"upper":     strings.ToUpper,
 		"lower":     strings.ToLower,
 		"trim":      strings.TrimSpace,
+		"split":     strings.Split,
 		"contains":  strings.Contains,
 		"hasPrefix": strings.HasPrefix,
 		"hasSuffix": strings.HasSuffix,
 		"replace":   strings.ReplaceAll,
+		"default":   defaultValue,
+		"delimit":   delimitValues,
+		"slice":     func(items ...interface{}) []interface{} { return items },
+		"first":     firstValues,
+		"last":      lastValues,
+		"urlize":    urlize,
 		"add":       func(a, b int) int { return a + b },
 		"sub":       func(a, b int) int { return a - b },
 		"seq": func(start, end int) []int {
@@ -401,6 +448,110 @@ func (e *goEngine) RenderString(tmplStr string, ctx interface{}) (string, error)
 		return "", err
 	}
 	return buf.String(), nil
+}
+
+func defaultValue(def interface{}, val interface{}) interface{} {
+	if isEmptyTemplateValue(val) {
+		return def
+	}
+	return val
+}
+
+func delimitValues(val interface{}, sep string) string {
+	rv := reflect.ValueOf(val)
+	if !rv.IsValid() {
+		return ""
+	}
+	kind := rv.Kind()
+	if kind != reflect.Slice && kind != reflect.Array {
+		return fmt.Sprint(val)
+	}
+	out := make([]string, 0, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		out = append(out, fmt.Sprint(rv.Index(i).Interface()))
+	}
+	return strings.Join(out, sep)
+}
+
+func firstValues(n int, val interface{}) interface{} {
+	rv := reflect.ValueOf(val)
+	if !rv.IsValid() {
+		return val
+	}
+	kind := rv.Kind()
+	if kind != reflect.Slice && kind != reflect.Array {
+		return val
+	}
+	if n <= 0 {
+		return []interface{}{}
+	}
+	if n > rv.Len() {
+		n = rv.Len()
+	}
+	return rv.Slice(0, n).Interface()
+}
+
+func lastValues(n int, val interface{}) interface{} {
+	rv := reflect.ValueOf(val)
+	if !rv.IsValid() {
+		return val
+	}
+	kind := rv.Kind()
+	if kind != reflect.Slice && kind != reflect.Array {
+		return val
+	}
+	if n <= 0 {
+		return []interface{}{}
+	}
+	if n > rv.Len() {
+		n = rv.Len()
+	}
+	return rv.Slice(rv.Len()-n, rv.Len()).Interface()
+}
+
+func isEmptyTemplateValue(v interface{}) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Bool:
+		return !rv.Bool()
+	case reflect.String, reflect.Array, reflect.Slice, reflect.Map:
+		return rv.Len() == 0
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return rv.Int() == 0
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return rv.Uint() == 0
+	case reflect.Float32, reflect.Float64:
+		return rv.Float() == 0
+	case reflect.Interface, reflect.Pointer:
+		return rv.IsNil()
+	}
+	return false
+}
+
+func urlize(s string) string {
+	s = strings.TrimSpace(strings.ToLower(s))
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	prevDash := false
+	for _, r := range s {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			b.WriteRune(r)
+			prevDash = false
+		default:
+			if !prevDash {
+				b.WriteRune('-')
+				prevDash = true
+			}
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	return out
 }
 
 // ---------------------------------------------------------------------------
@@ -586,10 +737,16 @@ func (b *SSGBuilder) queryContents(where string, args []interface{}) ([]ContentR
 	}
 
 	query := `
-		SELECT c.id, c.title, c.slug, c.type, c.excerpt, c.cover_image,
+		SELECT c.id, c.title, c.slug, c.type, c.excerpt,
+		       c.cover_image_url AS cover_image,
 		       c.author_id, u.display_name AS author_name, u.avatar_url,
-		       c.status, c.visibility, c.required_tier, c.language,
-		       c.version, c.published_at, c.updated_at, c.block_file_path
+		       c.status, c.visibility,
+		       COALESCE(
+		         NULLIF(JSON_UNQUOTE(JSON_EXTRACT(c.access_policy, '$.required_tier')), 'null'),
+		         NULLIF(JSON_UNQUOTE(JSON_EXTRACT(c.pricing_rule, '$.required_tier')), 'null'),
+		         ''
+		       ) AS required_tier,
+		       c.language, c.version, c.published_at, c.updated_at, c.block_file_path
 		FROM contents c
 		LEFT JOIN users u ON u.id = c.author_id
 		WHERE ` + where + `
@@ -668,6 +825,10 @@ func (b *SSGBuilder) buildSinglePages(site *template.SiteContext, contents []Con
 
 // buildOneSinglePage renders a single content page. Isolated with defer/recover
 // so a template panic in one page cannot crash the build loop.
+//
+// For protected content (page-level visibility or block-level <!-- paid --> tags),
+// it outputs two versions under protected/full/ and protected/blur/.
+// Public content goes under public/.
 func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []ContentRecord, i int, c ContentRecord) (retErr error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -683,8 +844,21 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 	// Process shortcodes
 	processed, _ := b.processShortcodes(rawMD, nil)
 
-	// Convert markdown to HTML
-	rendered := b.renderMarkdown(processed)
+	// Parse access tags to detect block-level paid sections
+	parsed := block.ParseAccessTags(processed)
+	hasPaidBlocks := false
+	for _, sec := range parsed.Sections {
+		if sec.Access.Type == "paid" || sec.Access.Type == "paid_once" {
+			hasPaidBlocks = true
+			break
+		}
+	}
+
+	// Determine if this page needs dual (blur/full) versions
+	needsDual := hasPaidBlocks || isPageProtected(c.Visibility)
+
+	// Render full HTML: all sections, including paid ones
+	fullHTML := b.renderSectionsToHTML(parsed.Sections, false)
 
 	publishedAt := time.Time{}
 	if c.PublishedAt != nil {
@@ -695,7 +869,7 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 		Site:       site,
 		Title:      c.Title,
 		Slug:       c.Slug,
-		Content:    htmltemplate.HTML(rendered),
+		Content:    htmltemplate.HTML(fullHTML),
 		RawContent: rawMD,
 		Excerpt:    c.Excerpt,
 		CoverImage: c.CoverImage,
@@ -704,19 +878,20 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 			DisplayName: c.AuthorName,
 			AvatarURL:   c.AuthorAvatar,
 		},
-		Type:         c.Type,
-		PublishedAt:  publishedAt,
-		UpdatedAt:    c.UpdatedAt,
-		Categories:   c.Categories,
-		Tags:         c.Tags,
-		ReadTime:     estimateReadTime(rawMD),
-		Reactions:    c.Reactions,
-		CommentCount: c.CommentCount,
-		Visibility:   c.Visibility,
-		RequiredTier: c.RequiredTier,
-		Language:     c.Language,
-		Version:      c.Version,
-		Params:       make(map[string]interface{}),
+		Type:          c.Type,
+		PublishedAt:   publishedAt,
+		UpdatedAt:     c.UpdatedAt,
+		Categories:    c.Categories,
+		Tags:          c.Tags,
+		ReadTime:      estimateReadTime(rawMD),
+		Reactions:     c.Reactions,
+		CommentCount:  c.CommentCount,
+		Visibility:    c.Visibility,
+		RequiredTier:  c.RequiredTier,
+		HasPaidBlocks: hasPaidBlocks,
+		Language:      c.Language,
+		Version:       c.Version,
+		Params:        make(map[string]interface{}),
 	}
 
 	// Prev / next links
@@ -737,19 +912,88 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 		ctx.PrevPost = &template.PageSummary{Title: n.Title, Slug: n.Slug, PublishedAt: na}
 	}
 
-	// Choose layout: {type}/single.html or _default/single.html
+	// Choose layout
 	layoutName := c.Type + "/single.html"
 	if !b.engine.HasTemplate(layoutName) {
 		layoutName = "_default/single.html"
 	}
 
-	out, err := b.engine.Render(layoutName, ctx)
-	if err != nil {
-		return fmt.Errorf("render single %q: %w", c.Slug, err)
+	relPath := filepath.Join(c.Slug, "index.html")
+
+	if !needsDual {
+		// --- Public content: single version ---
+		out, renderErr := b.engine.Render(layoutName, ctx)
+		if renderErr != nil {
+			return fmt.Errorf("render single %q: %w", c.Slug, renderErr)
+		}
+		outPath := filepath.Join(b.outputDir, "public", relPath)
+		if b.manifestBuilder != nil {
+			b.manifestBuilder.AddPublic(relPath, c.ID)
+		} else {
+			// Legacy mode (no manifest): write to flat outputDir
+			outPath = filepath.Join(b.outputDir, relPath)
+		}
+		return writeFile(outPath, out)
 	}
 
-	outPath := filepath.Join(b.outputDir, c.Slug, "index.html")
-	return writeFile(outPath, out)
+	// --- Protected content: dual versions ---
+
+	// 1. Full version
+	fullOut, err := b.engine.Render(layoutName, ctx)
+	if err != nil {
+		return fmt.Errorf("render full %q: %w", c.Slug, err)
+	}
+	fullPath := filepath.Join(b.outputDir, "protected", "full", relPath)
+	if err := writeFile(fullPath, fullOut); err != nil {
+		return err
+	}
+
+	// 2. Blur version — render sections with paid blocks obfuscated
+	blurHTML := b.renderSectionsToHTML(parsed.Sections, true)
+	blurCtx := *ctx // shallow copy
+	blurCtx.Content = htmltemplate.HTML(blurHTML)
+	blurCtx.HasBlurredContent = true
+
+	blurOut, err := b.engine.Render(layoutName, &blurCtx)
+	if err != nil {
+		return fmt.Errorf("render blur %q: %w", c.Slug, err)
+	}
+	blurPath := filepath.Join(b.outputDir, "protected", "blur", relPath)
+	if err := writeFile(blurPath, blurOut); err != nil {
+		return err
+	}
+
+	// 3. Manifest entry
+	if b.manifestBuilder != nil {
+		b.manifestBuilder.AddProtected(relPath, c.ID, c.Visibility, c.RequiredTier, hasPaidBlocks)
+	}
+
+	return nil
+}
+
+// isPageProtected returns true if the page-level visibility requires a subscription.
+func isPageProtected(visibility string) bool {
+	switch visibility {
+	case "subscribed", "subscribers_only", "subscription_required", "tier_required":
+		return true
+	}
+	return false
+}
+
+// renderSectionsToHTML renders parsed markdown sections to HTML.
+// If blurPaid is true, paid sections are obfuscated via the blur package.
+func (b *SSGBuilder) renderSectionsToHTML(sections []block.ContentSection, blurPaid bool) string {
+	blurCfg := blur.DefaultConfig()
+	var buf strings.Builder
+	for _, sec := range sections {
+		html := b.renderMarkdown(sec.Content)
+		isPaid := sec.Access.Type == "paid" || sec.Access.Type == "paid_once"
+		if blurPaid && isPaid {
+			html = `<div class="cms-paid-section cms-blurred">` + blur.HTML(html, blurCfg) + `</div>`
+		}
+		buf.WriteString(html)
+	}
+	return buf.String()
 }
 
 // ---------------------------------------------------------------------------
@@ -781,6 +1025,7 @@ func (b *SSGBuilder) buildListPages(site *template.SiteContext, contents []Conte
 		ctx := &template.ListContext{
 			Site:      site,
 			Title:     site.Title,
+			Excerpt:   site.Description,
 			Pages:     summaries[start:end],
 			Paginator: paginator,
 		}
@@ -836,6 +1081,7 @@ func (b *SSGBuilder) buildTaxonomyPages(site *template.SiteContext, contents []C
 			ctx := &template.ListContext{
 				Site:      site,
 				Title:     meta.Name,
+				Excerpt:   site.Description,
 				Pages:     summaries[start:end],
 				Paginator: b.buildPaginator(page, totalPages, "category/"+slug),
 				Term:      meta.Name,
@@ -892,6 +1138,7 @@ func (b *SSGBuilder) buildTaxonomyPages(site *template.SiteContext, contents []C
 			ctx := &template.ListContext{
 				Site:      site,
 				Title:     meta.Name,
+				Excerpt:   site.Description,
 				Pages:     summaries[start:end],
 				Paginator: b.buildPaginator(page, totalPages, "tag/"+slug),
 				Term:      meta.Name,
@@ -931,6 +1178,218 @@ func (b *SSGBuilder) buildStaticPages(site *template.SiteContext) error {
 	// Static pages can be handled as content type == "page" in the single
 	// pages pipeline. This hook exists for any future special-cased pages.
 	return nil
+}
+
+func (b *SSGBuilder) writeHomeEntryRedirect(site *template.SiteContext, contents []ContentRecord) error {
+	homeMap, defaultLang, autoDetect, err := b.resolveHomeEntry(site, contents)
+	if err != nil {
+		return err
+	}
+	if len(homeMap) == 0 {
+		return nil
+	}
+
+	supported := make([]string, 0, len(homeMap))
+	for lang := range homeMap {
+		supported = append(supported, lang)
+	}
+	sort.Strings(supported)
+
+	fallbackPath := homeMap[defaultLang]
+	if fallbackPath == "" && len(supported) > 0 {
+		fallbackPath = homeMap[supported[0]]
+	}
+	if fallbackPath == "" {
+		return nil
+	}
+
+	homeMapJSON, _ := json.Marshal(homeMap)
+	supportedJSON, _ := json.Marshal(supported)
+
+	redirectHTML := fmt.Sprintf(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="x-ua-compatible" content="ie=edge" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>%s</title>
+  <meta http-equiv="refresh" content="0;url=%s" />
+  <script>
+    (function () {
+      var homeMap = %s;
+      var supported = %s;
+      var defaultLang = %q;
+      var autoDetect = %t;
+      var fallback = %q;
+
+      function normalizeLang(raw) {
+        if (!raw) return "";
+        raw = String(raw).toLowerCase().replace("_", "-").trim();
+        if (!raw) return "";
+        if (homeMap[raw]) return raw;
+        var shortCode = raw.split("-")[0];
+        if (homeMap[shortCode]) return shortCode;
+        return "";
+      }
+
+      function getQueryLang() {
+        try {
+          var qs = new URLSearchParams(window.location.search || "");
+          return normalizeLang(qs.get("lang"));
+        } catch (e) {
+          return "";
+        }
+      }
+
+      function getCookieLang() {
+        var match = document.cookie.match(/(?:^|;\s*)site_lang=([^;]+)/);
+        return normalizeLang(match ? decodeURIComponent(match[1]) : "");
+      }
+
+      function getStorageLang() {
+        try {
+          return normalizeLang(window.localStorage.getItem("site_lang"));
+        } catch (e) {
+          return "";
+        }
+      }
+
+      function getAcceptLang() {
+        if (!autoDetect) return "";
+        var langs = navigator.languages && navigator.languages.length
+          ? navigator.languages
+          : [navigator.language || ""];
+        for (var i = 0; i < langs.length; i++) {
+          var normalized = normalizeLang(langs[i]);
+          if (normalized) return normalized;
+        }
+        return "";
+      }
+
+      var lang = getQueryLang();
+      var fromQuery = !!lang;
+      if (!lang) lang = getStorageLang() || getCookieLang();
+      if (!lang) lang = getAcceptLang();
+      if (!lang) lang = normalizeLang(defaultLang);
+      if (!lang && supported.length) lang = supported[0];
+
+      var target = homeMap[lang] || fallback;
+      if (fromQuery && lang) {
+        try { window.localStorage.setItem("site_lang", lang); } catch (e) {}
+        document.cookie = "site_lang=" + encodeURIComponent(lang) + ";path=/;max-age=31536000";
+      }
+
+      if (target && target !== "/" && window.location.pathname !== target) {
+        window.location.replace(target);
+      }
+    })();
+  </script>
+</head>
+<body>
+  <p>Redirecting to <a href="%s">%s</a> ...</p>
+</body>
+</html>
+`, stdhtml.EscapeString(site.Title), fallbackPath, string(homeMapJSON), string(supportedJSON), defaultLang, autoDetect, fallbackPath, fallbackPath, fallbackPath)
+
+	return writeFile(filepath.Join(b.outputDir, "index.html"), redirectHTML)
+}
+
+func (b *SSGBuilder) resolveHomeEntry(site *template.SiteContext, contents []ContentRecord) (map[string]string, string, bool, error) {
+	slugSet := make(map[string]struct{}, len(contents))
+	for _, c := range contents {
+		slug := strings.TrimSpace(strings.ToLower(c.Slug))
+		if slug != "" {
+			slugSet[slug] = struct{}{}
+		}
+	}
+
+	defaultLang := normalizeLangCode(site.Language)
+	if defaultLang == "" {
+		defaultLang = "zh"
+	}
+
+	if b.tenantCfg != nil && strings.TrimSpace(b.tenantCfg.Settings) != "" {
+		type localization struct {
+			Enabled            bool              `json:"enabled"`
+			SupportedLanguages []string          `json:"supported_languages"`
+			DefaultLanguage    string            `json:"default_language"`
+			AutoDetect         bool              `json:"auto_detect"`
+			HomeSlugs          map[string]string `json:"home_slugs"`
+		}
+		var settings struct {
+			Localization localization `json:"localization"`
+		}
+		if err := json.Unmarshal([]byte(b.tenantCfg.Settings), &settings); err == nil {
+			loc := settings.Localization
+			if len(loc.SupportedLanguages) > 0 && len(loc.HomeSlugs) > 0 {
+				homeMap := make(map[string]string)
+				supported := make([]string, 0, len(loc.SupportedLanguages))
+				seen := make(map[string]struct{}, len(loc.SupportedLanguages))
+				for _, raw := range loc.SupportedLanguages {
+					lang := normalizeLangCode(raw)
+					if lang == "" {
+						continue
+					}
+					if _, ok := seen[lang]; ok {
+						continue
+					}
+					seen[lang] = struct{}{}
+					supported = append(supported, lang)
+				}
+				if len(supported) > 0 {
+					for _, lang := range supported {
+						slug := strings.TrimSpace(strings.ToLower(loc.HomeSlugs[lang]))
+						if slug == "" {
+							return nil, "", false, fmt.Errorf("localization.home_slugs.%s is empty", lang)
+						}
+						if _, ok := slugSet[slug]; !ok {
+							return nil, "", false, fmt.Errorf("localization.home_slugs.%s points to missing page: %s", lang, slug)
+						}
+						homeMap[lang] = "/" + slug + "/"
+					}
+
+					defaultLang = normalizeLangCode(loc.DefaultLanguage)
+					if defaultLang == "" {
+						defaultLang = supported[0]
+					}
+					if _, ok := homeMap[defaultLang]; !ok {
+						return nil, "", false, fmt.Errorf("localization.default_language %q has no home slug mapping", defaultLang)
+					}
+					return homeMap, defaultLang, loc.AutoDetect, nil
+				}
+			}
+		}
+	}
+
+	// Backward-compatible fallback: infer from classic slugs (home/home-zh/home-en).
+	homeMap := make(map[string]string)
+	if _, ok := slugSet["home-zh"]; ok {
+		homeMap["zh"] = "/home-zh/"
+	}
+	if _, ok := slugSet["home-en"]; ok {
+		homeMap["en"] = "/home-en/"
+	}
+	if _, ok := slugSet["home"]; ok {
+		if _, hasDefault := homeMap[defaultLang]; !hasDefault {
+			homeMap[defaultLang] = "/home/"
+		}
+	}
+	if len(homeMap) == 0 {
+		return nil, "", false, nil
+	}
+	if _, ok := homeMap[defaultLang]; !ok {
+		for lang := range homeMap {
+			defaultLang = lang
+			break
+		}
+	}
+	return homeMap, defaultLang, len(homeMap) > 1, nil
+}
+
+func normalizeLangCode(raw string) string {
+	lang := strings.TrimSpace(strings.ToLower(raw))
+	lang = strings.ReplaceAll(lang, "_", "-")
+	return lang
 }
 
 // ---------------------------------------------------------------------------
@@ -1144,18 +1603,34 @@ func (b *SSGBuilder) readContentFile(c ContentRecord) (string, error) {
 		return "", fmt.Errorf("no block_file_path for content %d", c.ID)
 	}
 
-	var filePath string
+	candidates := make([]string, 0, 4)
 	if filepath.IsAbs(c.BlockFilePath) {
-		filePath = c.BlockFilePath
+		candidates = append(candidates, c.BlockFilePath)
 	} else {
-		filePath = filepath.Join(b.contentDir, c.BlockFilePath)
+		if strings.TrimSpace(b.contentDir) != "" {
+			candidates = append(candidates, filepath.Join(b.contentDir, c.BlockFilePath))
+		}
+		if envContentDir := strings.TrimSpace(os.Getenv("CMS_CONTENT_DIR")); envContentDir != "" {
+			candidates = append(candidates, filepath.Join(envContentDir, c.BlockFilePath))
+		}
+		candidates = append(candidates,
+			filepath.Join("./content-files", c.BlockFilePath),
+			filepath.Join("/app/content-files", c.BlockFilePath),
+		)
 	}
 
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		return "", err
+	var lastErr error
+	for _, p := range candidates {
+		data, err := os.ReadFile(p)
+		if err == nil {
+			return string(data), nil
+		}
+		lastErr = err
 	}
-	return string(data), nil
+	if lastErr == nil {
+		lastErr = os.ErrNotExist
+	}
+	return "", fmt.Errorf("%w (tried: %s)", lastErr, strings.Join(candidates, ", "))
 }
 
 func (b *SSGBuilder) toPageSummaries(contents []ContentRecord) []template.PageSummary {

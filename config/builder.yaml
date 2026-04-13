@@ -11,6 +11,7 @@ git:
 
 build:
   output_path: "./public"
+  content_path: "./content-files"
   tmp_path: "./tmp"
   worker_count: 4
   timeout: 5m

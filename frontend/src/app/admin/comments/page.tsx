@@ -54,6 +54,7 @@ export default function AdminCommentsPage() {
   const [activeTab, setActiveTab] = useState('');
   const [tabCounts, setTabCounts] = useState<Record<string, number>>({});
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [feedback, setFeedback] = useState<string>('');
 
   const fetchComments = useCallback(async () => {
     setLoading(true);
@@ -135,14 +136,37 @@ export default function AdminCommentsPage() {
     const label = action === 'approved' ? '通过' : '拒绝';
     if (!confirm(`确定要批量${label} ${selectedIds.size} 条评论吗？`)) return;
     try {
-      await Promise.all(
-        Array.from(selectedIds).map((id) => api.adminUpdateCommentStatus(id, action))
-      );
+      const res = await api.adminBatchUpdateCommentStatus(Array.from(selectedIds), action) as ApiResponse<{
+        total: number;
+        success: number;
+        failed: Array<{ id: number; error: string }>;
+      }>;
+      const failedCount = res.data.failed?.length ?? 0;
+      setFeedback(`批量${label}完成：成功 ${res.data.success}，失败 ${failedCount}`);
       setSelectedIds(new Set());
       fetchComments();
     } catch (err) {
       console.error('Batch action failed:', err);
-      alert('部分操作失败，请刷新重试');
+      setFeedback(`批量${label}失败，请重试`);
+    }
+  };
+
+  const batchDelete = async () => {
+    if (selectedIds.size === 0) return;
+    if (!confirm(`确定要批量删除 ${selectedIds.size} 条评论吗？此操作不可撤销。`)) return;
+    try {
+      const res = await api.adminBatchDeleteComments(Array.from(selectedIds)) as ApiResponse<{
+        total: number;
+        success: number;
+        failed: Array<{ id: number; error: string }>;
+      }>;
+      const failedCount = res.data.failed?.length ?? 0;
+      setFeedback(`批量删除完成：成功 ${res.data.success}，失败 ${failedCount}`);
+      setSelectedIds(new Set());
+      fetchComments();
+    } catch (err) {
+      console.error('Batch delete failed:', err);
+      setFeedback('批量删除失败，请重试');
     }
   };
 
@@ -198,12 +222,24 @@ export default function AdminCommentsPage() {
               批量拒绝
             </button>
             <button
+              onClick={batchDelete}
+              className="px-3 py-1.5 text-xs font-medium text-white bg-gray-700 rounded-lg hover:bg-gray-800 transition-colors"
+            >
+              批量删除
+            </button>
+            <button
               onClick={() => setSelectedIds(new Set())}
               className="px-3 py-1.5 text-xs font-medium text-text-secondary bg-white border border-border rounded-lg hover:bg-bg-secondary transition-colors"
             >
               取消选择
             </button>
           </div>
+        </div>
+      )}
+
+      {feedback && (
+        <div className="mb-4 px-4 py-2 rounded-lg text-sm bg-white border border-border text-text-secondary">
+          {feedback}
         </div>
       )}
 

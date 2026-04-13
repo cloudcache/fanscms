@@ -179,6 +179,46 @@ params:
 
 // ─────────────────────────── Helpers ───────────────────────────
 
+/** Build tree structure from flat path list (e.g. ["_default/single.html","partials/header.html"]) */
+function buildTreeFromPaths(paths: string[]): TemplateTreeNode[] {
+  const root: TemplateTreeNode[] = [];
+  const dirMap = new Map<string, TemplateTreeNode>();
+
+  const getOrCreateDir = (dirPath: string): TemplateTreeNode => {
+    if (dirMap.has(dirPath)) return dirMap.get(dirPath)!;
+    const parts = dirPath.split('/');
+    const node: TemplateTreeNode = {
+      name: parts[parts.length - 1],
+      path: dirPath,
+      isDir: true,
+      children: [],
+    };
+    dirMap.set(dirPath, node);
+    if (parts.length === 1) {
+      root.push(node);
+    } else {
+      const parent = getOrCreateDir(parts.slice(0, -1).join('/'));
+      parent.children = parent.children || [];
+      parent.children.push(node);
+    }
+    return node;
+  };
+
+  for (const p of paths.sort()) {
+    const parts = p.split('/');
+    const fileName = parts[parts.length - 1];
+    const fileNode: TemplateTreeNode = { name: fileName, path: p, isDir: false };
+    if (parts.length === 1) {
+      root.push(fileNode);
+    } else {
+      const parentDir = getOrCreateDir(parts.slice(0, -1).join('/'));
+      parentDir.children = parentDir.children || [];
+      parentDir.children.push(fileNode);
+    }
+  }
+  return root;
+}
+
 function getFileIcon(name: string): string {
   if (name.endsWith('.html')) return '\u{1F4C4}';
   if (name.endsWith('.css')) return '\u{1F3A8}';
@@ -272,6 +312,13 @@ function LineNumbers({ count }: { count: number }) {
 
 // ─────────────────────────── Main Page ───────────────────────────
 
+interface TenantOption {
+  id: number;
+  slug: string;
+  name: string;
+  theme_name: string;
+}
+
 export default function TemplateEditorPage() {
   const [tree, setTree] = useState<TemplateTreeNode[]>([]);
   const [loading, setLoading] = useState(true);
@@ -285,26 +332,59 @@ export default function TemplateEditorPage() {
   const [redoStacks, setRedoStacks] = useState<Record<string, string[]>>({});
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
+  // ─── Tenant selector ───
+  const [tenants, setTenants] = useState<TenantOption[]>([]);
+  const [selectedTenantId, setSelectedTenantId] = useState<number | null>(null);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await api.adminGetTenants();
+        const list = ((res as any).data || []).map((t: any) => ({
+          id: t.id,
+          slug: t.slug,
+          name: t.name || t.slug,
+          theme_name: t.theme_name || 'default',
+        }));
+        setTenants(list);
+      } catch { /* ignore */ }
+    })();
+  }, []);
+
+  // editing a tenant vs platform (null = platform active theme)
+  const editingTenant = tenants.find((t) => t.id === selectedTenantId) ?? null;
+
   const activeFile = openFiles.find((f) => f.path === activeFilePath) ?? null;
 
   // ─── Fetch tree ───
 
   const fetchTree = useCallback(async () => {
     setLoading(true);
+    setOpenFiles([]);
+    setActiveFilePath(null);
     try {
-      const resp = await (api as any).adminGetTemplateTree();
-      if (resp?.data) {
+      let resp: any;
+      if (selectedTenantId) {
+        resp = await api.adminGetTenantTemplateTree(selectedTenantId);
+      } else {
+        resp = await (api as any).adminGetTemplateTree();
+      }
+      if (resp?.data && Array.isArray(resp.data)) {
+        // Backend returns flat file list — build tree
+        const files: string[] = resp.data;
+        const root = buildTreeFromPaths(files);
+        setTree(root);
+      } else if (resp?.data) {
         setTree(resp.data);
       } else {
         setTree(MOCK_TREE);
       }
     } catch {
-      // API not available — use mock data
       setTree(MOCK_TREE);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [selectedTenantId]);
 
   useEffect(() => {
     fetchTree();
@@ -323,13 +403,17 @@ export default function TemplateEditorPage() {
         return;
       }
 
-      // Fetch content
+      // Fetch content — use tenant API if editing a tenant's theme
       let content = '';
       try {
-        const resp = await (api as any).adminGetTemplate(node.path);
+        let resp: any;
+        if (selectedTenantId) {
+          resp = await api.adminGetTenantTemplate(selectedTenantId, node.path);
+        } else {
+          resp = await (api as any).adminGetTemplate(node.path);
+        }
         content = resp?.data?.content ?? '';
       } catch {
-        // Use mock content if API not available
         content = MOCK_FILE_CONTENTS[node.path] ?? `<!-- Template: ${node.path} -->\n`;
       }
 
@@ -463,7 +547,11 @@ export default function TemplateEditorPage() {
     setSaving(true);
     setSaveMessage(null);
     try {
-      await (api as any).adminSaveTemplate(activeFile.path, activeFile.content);
+      if (selectedTenantId) {
+        await api.adminSaveTenantTemplate(selectedTenantId, activeFile.path, activeFile.content);
+      } else {
+        await (api as any).adminSaveTemplate(activeFile.path, activeFile.content);
+      }
       setOpenFiles((prev) =>
         prev.map((f) =>
           f.path === activeFile.path
@@ -538,7 +626,33 @@ export default function TemplateEditorPage() {
   // ─────────────────────────── Render ───────────────────────────
 
   return (
-    <div className="flex h-[calc(100vh-4rem)] overflow-hidden">
+    <div className="flex flex-col h-[calc(100vh-4rem)] overflow-hidden">
+      {/* ── Top: Tenant Selector ── */}
+      <div className="flex items-center gap-3 px-4 py-2 border-b border-border bg-white shrink-0">
+        <label className="text-sm font-medium text-text-secondary whitespace-nowrap">编辑目标:</label>
+        <select
+          value={selectedTenantId ?? ''}
+          onChange={(e) => {
+            const v = e.target.value;
+            setSelectedTenantId(v ? Number(v) : null);
+          }}
+          className="text-sm border border-border rounded-lg px-3 py-1.5 bg-white min-w-[200px]"
+        >
+          <option value="">平台全局主题</option>
+          {tenants.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.name} (@{t.slug}) — 主题: {t.theme_name}
+            </option>
+          ))}
+        </select>
+        {editingTenant && (
+          <span className="text-xs text-amber-600 bg-amber-50 px-2 py-1 rounded">
+            正在编辑租户 "{editingTenant.name}" 的模板，修改仅影响该站点
+          </span>
+        )}
+      </div>
+
+      <div className="flex flex-1 overflow-hidden">
       {/* ── Left Panel: File Tree ── */}
       <div className="w-60 shrink-0 border-r border-border bg-bg-secondary flex flex-col">
         <div className="flex items-center justify-between px-3 py-2 border-b border-border">
@@ -811,6 +925,7 @@ export default function TemplateEditorPage() {
           预览
         </button>
       )}
+    </div>
     </div>
   );
 }

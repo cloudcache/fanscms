@@ -62,6 +62,8 @@ type testContent struct {
 	ID        uint64         `gorm:"primaryKey;autoIncrement"`
 	TenantID  uint64         `gorm:"index"`
 	Type      string         `gorm:"type:varchar(20)"`
+	Slug      string         `gorm:"type:varchar(255)"`
+	Status    string         `gorm:"type:varchar(20)"`
 	DeletedAt gorm.DeletedAt `gorm:"index"`
 }
 
@@ -136,9 +138,9 @@ func setupCapabilityTestEnv(t *testing.T, opt capabilityTestOptions) *capability
 		t.Fatalf("auto migrate failed: %v", err)
 	}
 
-	freeFeatures := `{"storage_mb":500,"custom_domains":0,"visitor_plans":0,"custom_pages":0,"collaborators":0,"custom_payment":false,"custom_ads":false,"custom_branding":false,"paid_themes":false,"api_access":false,"priority_build":false}`
-	proFeatures := `{"storage_mb":5120,"custom_domains":1,"visitor_plans":3,"custom_pages":3,"collaborators":0,"custom_payment":false,"custom_ads":false,"custom_branding":true,"paid_themes":true,"api_access":false,"priority_build":false}`
-	bizFeatures := `{"storage_mb":51200,"custom_domains":3,"visitor_plans":10,"custom_pages":-1,"collaborators":3,"custom_payment":true,"custom_ads":true,"custom_branding":true,"paid_themes":true,"api_access":true,"priority_build":true}`
+	freeFeatures := `{"storage_mb":500,"custom_domains":0,"visitor_plans":0,"custom_pages":0,"collaborators":0,"custom_payment":false,"custom_ads":false,"custom_branding":false,"paid_themes":false,"api_access":false,"priority_build":false,"multi_language":false}`
+	proFeatures := `{"storage_mb":5120,"custom_domains":1,"visitor_plans":3,"custom_pages":3,"collaborators":0,"custom_payment":false,"custom_ads":false,"custom_branding":true,"paid_themes":true,"api_access":false,"priority_build":false,"multi_language":true}`
+	bizFeatures := `{"storage_mb":51200,"custom_domains":3,"visitor_plans":10,"custom_pages":-1,"collaborators":3,"custom_payment":true,"custom_ads":true,"custom_branding":true,"paid_themes":true,"api_access":true,"priority_build":true,"multi_language":true}`
 
 	db.Create(&plangate.CreatorPlan{ID: 1, Name: "Free", Slug: "free", Features: freeFeatures, Status: "active", IsDefault: true})
 	db.Create(&plangate.CreatorPlan{ID: 2, Name: "Pro", Slug: "pro", Features: proFeatures, Status: "active"})
@@ -168,6 +170,7 @@ func setupCapabilityTestEnv(t *testing.T, opt capabilityTestOptions) *capability
 		{Code: "action.payment.custom_config", Name: "payment config", Layer: "action", Resource: "payment", Operation: "update", QuotaKey: &qPayment, Status: "active"},
 		{Code: "action.theme.install_paid", Name: "theme paid install", Layer: "action", Resource: "theme", Operation: "install_paid", QuotaKey: ptr("paid_themes"), Status: "active"},
 		{Code: "action.template.write", Name: "template write", Layer: "action", Resource: "template", Operation: "write", Status: "active"},
+		{Code: "action.site.localization.update", Name: "site localization update", Layer: "action", Resource: "site", Operation: "update_localization", QuotaKey: ptr("multi_language"), Status: "active"},
 	}
 	for _, c := range caps {
 		row := c
@@ -183,6 +186,7 @@ func setupCapabilityTestEnv(t *testing.T, opt capabilityTestOptions) *capability
 		"action.payment.custom_config",
 		"action.theme.install_paid",
 		"action.template.write",
+		"action.site.localization.update",
 	}
 	for _, code := range codes {
 		effect := "allow"
@@ -209,7 +213,7 @@ func setupCapabilityTestEnv(t *testing.T, opt capabilityTestOptions) *capability
 	}
 
 	service := NewService(db)
-	handler := NewHandler(service, db, "", nil, nil, plangate.NewGate(db), nil)
+	handler := NewHandler(service, db, "", "example.com", nil, nil, plangate.NewGate(db), nil, nil)
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -223,7 +227,12 @@ func setupCapabilityTestEnv(t *testing.T, opt capabilityTestOptions) *capability
 	creator.POST("/domains", handler.RequireCapability("action.domain.create"), handler.AddDomain)
 	creator.PUT("/site/design", handler.RequireCapability("action.design.update"), handler.UpdateDesign)
 	creator.PUT("/payment-settings", handler.RequireCapability("action.payment.custom_config"), handler.CreatorUpdatePaymentSettings)
+	creator.PUT("/site/localization", handler.RequireCapability("action.site.localization.update"), handler.UpdateLocalization)
 	creator.GET("/permissions", handler.CreatorGetPermissions)
+
+	// Seed published pages used by localization.home_slugs validation.
+	db.Create(&testContent{TenantID: 1, Type: "page", Slug: "home-zh", Status: "published"})
+	db.Create(&testContent{TenantID: 1, Type: "page", Slug: "home-en", Status: "published"})
 
 	return &capabilityTestEnv{router: r, handler: handler}
 }
@@ -448,6 +457,66 @@ func TestCreatorGetPermissions_BusinessShowsPaymentMenu(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("business plan should include payment menu")
+	}
+}
+
+func TestRequireCapability_LocalizationDeniedForFree(t *testing.T) {
+	env := setupCapabilityTestEnv(t, capabilityTestOptions{
+		role:         "creator",
+		tenantPlan:   "free",
+		tenantPlanID: 1,
+		roleEffects:  map[string]string{},
+	})
+
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/creator/site/localization", bytes.NewBufferString(`{
+		"enabled": true,
+		"supported_languages": ["zh","en"],
+		"default_language": "zh",
+		"auto_detect": true,
+		"home_slugs": {"zh":"home-zh","en":"home-en"}
+	}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	env.router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	resp := parseResp(t, rec)
+	if int(resp["code"].(float64)) != 40310 {
+		t.Fatalf("expected biz code 40310, got %v", resp["code"])
+	}
+	data := resp["data"].(map[string]any)
+	if data["feature"] != "multi_language" {
+		t.Fatalf("expected feature multi_language, got %v", data["feature"])
+	}
+}
+
+func TestRequireCapability_LocalizationAllowedForBusiness(t *testing.T) {
+	env := setupCapabilityTestEnv(t, capabilityTestOptions{
+		role:         "creator",
+		tenantPlan:   "enterprise",
+		tenantPlanID: 3,
+		roleEffects:  map[string]string{},
+	})
+
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/creator/site/localization", bytes.NewBufferString(`{
+		"enabled": true,
+		"supported_languages": ["zh","en"],
+		"default_language": "zh",
+		"auto_detect": true,
+		"home_slugs": {"zh":"home-zh","en":"home-en"}
+	}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	env.router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	resp := parseResp(t, rec)
+	if int(resp["code"].(float64)) != 0 {
+		t.Fatalf("expected biz code 0, got %v", resp["code"])
 	}
 }
 

@@ -14,6 +14,8 @@ type Tenant struct {
 	UUID      string `json:"uuid" gorm:"type:varchar(36);uniqueIndex"`
 	CreatorID uint64 `json:"creator_id" gorm:"uniqueIndex"`
 	Slug      string `json:"slug" gorm:"type:varchar(64);uniqueIndex"`
+	// PlatformSubdomain is the tenant's default subdomain prefix under platform_domain.
+	PlatformSubdomain string `json:"platform_subdomain" gorm:"type:varchar(64);uniqueIndex"`
 
 	// Brand
 	Name        string  `json:"name" gorm:"type:varchar(255)"`
@@ -65,6 +67,11 @@ type Tenant struct {
 	// Associations
 	Creator *User          `json:"creator,omitempty" gorm:"foreignKey:CreatorID"`
 	Domains []TenantDomain `json:"domains,omitempty" gorm:"foreignKey:TenantID"`
+
+	// Runtime-only quick access fields (not persisted).
+	DefaultDomain     string `json:"default_domain,omitempty" gorm:"-"`
+	DefaultSiteURL    string `json:"default_site_url,omitempty" gorm:"-"`
+	CreatorProfileURL string `json:"creator_profile_url,omitempty" gorm:"-"`
 }
 
 func (Tenant) TableName() string { return "tenants" }
@@ -81,6 +88,11 @@ type TenantDomain struct {
 	LastCheckAt *time.Time `json:"last_check_at"`
 	CreatedAt   time.Time  `json:"created_at"`
 	UpdatedAt   time.Time  `json:"updated_at"`
+
+	// DNS verification hints (derived, not persisted).
+	VerifyRecordType  string `json:"verify_record_type,omitempty" gorm:"-"`
+	VerifyRecordName  string `json:"verify_record_name,omitempty" gorm:"-"`
+	VerifyRecordValue string `json:"verify_record_value,omitempty" gorm:"-"`
 }
 
 func (TenantDomain) TableName() string { return "tenant_domains" }
@@ -206,7 +218,9 @@ type UpdateSiteRequest struct {
 	Timezone    *string `json:"timezone" binding:"omitempty,max=64"`
 	Locale      *string `json:"locale" binding:"omitempty,max=10"`
 	PerPage     *uint   `json:"per_page" binding:"omitempty,min=1,max=100"`
-	Settings    *string `json:"settings"`
+	// PlatformSubdomain updates the tenant's default platform subdomain prefix.
+	PlatformSubdomain *string `json:"platform_subdomain" binding:"omitempty,max=64"`
+	Settings          *string `json:"settings"`
 }
 
 // UpdateDesignRequest is the body for PUT /creator/site/design
@@ -243,6 +257,24 @@ type UpdateSEORequest struct {
 	MetaTitle       *string `json:"meta_title" binding:"omitempty,max=128"`
 	MetaDescription *string `json:"meta_description" binding:"omitempty,max=320"`
 	OGImage         *string `json:"og_image" binding:"omitempty,url"`
+}
+
+// LocalizationSettings represents tenant-level language entry configuration.
+type LocalizationSettings struct {
+	Enabled            bool              `json:"enabled"`
+	SupportedLanguages []string          `json:"supported_languages"`
+	DefaultLanguage    string            `json:"default_language"`
+	AutoDetect         bool              `json:"auto_detect"`
+	HomeSlugs          map[string]string `json:"home_slugs"`
+}
+
+// UpdateLocalizationRequest is the body for PUT /creator/site/localization.
+type UpdateLocalizationRequest struct {
+	Enabled            *bool             `json:"enabled"`
+	SupportedLanguages []string          `json:"supported_languages"`
+	DefaultLanguage    string            `json:"default_language"`
+	AutoDetect         *bool             `json:"auto_detect"`
+	HomeSlugs          map[string]string `json:"home_slugs"`
 }
 
 // AddDomainRequest is the body for POST /creator/domains

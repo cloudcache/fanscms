@@ -80,6 +80,8 @@ export default function ContentsPage() {
   const [keyword, setKeyword] = useState('');
   const [searchInput, setSearchInput] = useState('');
   const [statusDropdownId, setStatusDropdownId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [batchMessage, setBatchMessage] = useState('');
 
   const fetchContents = useCallback(async () => {
     setLoading(true);
@@ -106,6 +108,10 @@ export default function ContentsPage() {
     fetchContents();
   }, [fetchContents]);
 
+  useEffect(() => {
+    setSelectedIds(new Set());
+  }, [page, statusFilter, typeFilter, keyword]);
+
   const totalPages = Math.ceil(total / perPage);
 
   const handleSearch = () => {
@@ -130,6 +136,58 @@ export default function ContentsPage() {
       fetchContents();
     } catch (err) {
       console.error('Failed to delete content:', err);
+    }
+  };
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAll = () => {
+    if (selectedIds.size === contents.length) {
+      setSelectedIds(new Set());
+      return;
+    }
+    setSelectedIds(new Set(contents.map((c) => c.id)));
+  };
+
+  const handleBatchStatusChange = async (status: string) => {
+    if (selectedIds.size === 0) return;
+    try {
+      const res = await api.adminBatchUpdateContentStatus(Array.from(selectedIds), status) as ApiResponse<{
+        total: number;
+        success: number;
+        failed: Array<{ id: string; error: string }>;
+      }>;
+      const failed = res.data.failed?.length ?? 0;
+      setBatchMessage(`批量更新完成：成功 ${res.data.success}，失败 ${failed}`);
+      setSelectedIds(new Set());
+      fetchContents();
+    } catch (err) {
+      setBatchMessage(`批量更新失败：${err instanceof Error ? err.message : '未知错误'}`);
+    }
+  };
+
+  const handleBatchDelete = async () => {
+    if (selectedIds.size === 0) return;
+    if (!window.confirm(`确定要批量删除 ${selectedIds.size} 条内容吗？`)) return;
+    try {
+      const res = await api.adminBatchDeleteContents(Array.from(selectedIds)) as ApiResponse<{
+        total: number;
+        success: number;
+        failed: Array<{ id: string; error: string }>;
+      }>;
+      const failed = res.data.failed?.length ?? 0;
+      setBatchMessage(`批量删除完成：成功 ${res.data.success}，失败 ${failed}`);
+      setSelectedIds(new Set());
+      fetchContents();
+    } catch (err) {
+      setBatchMessage(`批量删除失败：${err instanceof Error ? err.message : '未知错误'}`);
     }
   };
 
@@ -189,12 +247,55 @@ export default function ContentsPage() {
         </button>
       </div>
 
+      {batchMessage && (
+        <div className="mb-4 rounded-lg border border-border bg-white px-4 py-2 text-sm text-text-secondary">
+          {batchMessage}
+        </div>
+      )}
+
+      {!loading && contents.length > 0 && (
+        <div className="mb-3 flex items-center justify-between rounded-lg border border-border bg-white px-4 py-2">
+          <label className="flex items-center gap-2 text-sm text-text-secondary cursor-pointer">
+            <input
+              type="checkbox"
+              checked={selectedIds.size === contents.length && contents.length > 0}
+              onChange={toggleSelectAll}
+              className="w-4 h-4 rounded border-border-light text-primary accent-primary"
+            />
+            全选当页（{selectedIds.size}/{contents.length}）
+          </label>
+          {selectedIds.size > 0 && (
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => handleBatchStatusChange('published')}
+                className="px-3 py-1.5 rounded text-xs font-medium bg-green-600 text-white hover:bg-green-700 transition-colors"
+              >
+                批量发布
+              </button>
+              <button
+                onClick={() => handleBatchStatusChange('hidden')}
+                className="px-3 py-1.5 rounded text-xs font-medium bg-amber-600 text-white hover:bg-amber-700 transition-colors"
+              >
+                批量隐藏
+              </button>
+              <button
+                onClick={handleBatchDelete}
+                className="px-3 py-1.5 rounded text-xs font-medium bg-red-600 text-white hover:bg-red-700 transition-colors"
+              >
+                批量删除
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Table */}
       <div className="bg-white rounded-xl border border-border overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-border bg-bg-secondary">
+                <th className="text-left px-3 py-3 font-medium text-text-secondary w-10">选择</th>
                 <th className="text-left px-5 py-3 font-medium text-text-secondary">标题</th>
                 <th className="text-left px-3 py-3 font-medium text-text-secondary w-20">类型</th>
                 <th className="text-left px-3 py-3 font-medium text-text-secondary w-24">状态</th>
@@ -207,6 +308,7 @@ export default function ContentsPage() {
               {loading ? (
                 [...Array(5)].map((_, i) => (
                   <tr key={i} className="border-b border-border-light animate-pulse">
+                    <td className="px-3 py-4"><div className="h-4 w-4 bg-bg-tertiary rounded" /></td>
                     <td className="px-5 py-4"><div className="h-4 w-48 bg-bg-tertiary rounded" /></td>
                     <td className="px-3 py-4"><div className="h-4 w-12 bg-bg-tertiary rounded" /></td>
                     <td className="px-3 py-4"><div className="h-4 w-14 bg-bg-tertiary rounded" /></td>
@@ -217,13 +319,21 @@ export default function ContentsPage() {
                 ))
               ) : contents.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-5 py-12 text-center text-text-muted">
+                  <td colSpan={7} className="px-5 py-12 text-center text-text-muted">
                     暂无内容
                   </td>
                 </tr>
               ) : (
                 contents.map((content) => (
                   <tr key={content.id} className="border-b border-border-light hover:bg-bg-secondary transition-colors">
+                    <td className="px-3 py-3">
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.has(content.id)}
+                        onChange={() => toggleSelect(content.id)}
+                        className="w-4 h-4 rounded border-border-light text-primary accent-primary"
+                      />
+                    </td>
                     <td className="px-5 py-3">
                       <div>
                         <Link

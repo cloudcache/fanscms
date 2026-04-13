@@ -1,0 +1,77 @@
+package router
+
+import (
+	"log"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"cms/pkg/manifest"
+)
+
+// manifestCache loads and caches manifest.json per tenant slug.
+type manifestCache struct {
+	mu         sync.RWMutex
+	entries    map[string]*manifestCacheEntry
+	ttl        time.Duration
+	publicRoot string
+}
+
+type manifestCacheEntry struct {
+	manifest  *manifest.Manifest
+	expiresAt time.Time
+}
+
+func newManifestCache(publicRoot string, ttl time.Duration) *manifestCache {
+	return &manifestCache{
+		entries:    make(map[string]*manifestCacheEntry),
+		ttl:        ttl,
+		publicRoot: publicRoot,
+	}
+}
+
+// get returns the cached manifest for a tenant slug, reloading if expired.
+func (c *manifestCache) get(slug string) *manifest.Manifest {
+	c.mu.RLock()
+	e, ok := c.entries[slug]
+	if ok && time.Now().Before(e.expiresAt) {
+		c.mu.RUnlock()
+		return e.manifest
+	}
+	c.mu.RUnlock()
+
+	// Reload from disk
+	return c.reload(slug)
+}
+
+// reload reads manifest.json from disk and updates the cache.
+func (c *manifestCache) reload(slug string) *manifest.Manifest {
+	path := filepath.Join(c.publicRoot, "@"+slug, "manifest.json")
+	m, err := manifest.Load(path)
+	if err != nil {
+		log.Printf("[router] manifest load failed for %q: %v", slug, err)
+		// Cache the nil result briefly to avoid disk hammering
+		c.mu.Lock()
+		c.entries[slug] = &manifestCacheEntry{
+			manifest:  nil,
+			expiresAt: time.Now().Add(5 * time.Second),
+		}
+		c.mu.Unlock()
+		return nil
+	}
+
+	c.mu.Lock()
+	c.entries[slug] = &manifestCacheEntry{
+		manifest:  m,
+		expiresAt: time.Now().Add(c.ttl),
+	}
+	c.mu.Unlock()
+	return m
+}
+
+// invalidate removes a tenant's cached manifest, forcing reload on next access.
+func (c *manifestCache) invalidate(slug string) {
+	c.mu.Lock()
+	delete(c.entries, slug)
+	c.mu.Unlock()
+}
