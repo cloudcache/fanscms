@@ -58,6 +58,9 @@ services:
       - DB_NAME=cms
       - REDIS_ADDR=redis:6379
       - RABBITMQ_URL=amqp://cms:${MQ_PASS:-cms_password}@rabbitmq:5672/
+      - DB_HOST=db
+      - DB_USER=cms
+      - DB_NAME=cms
       - INTERNAL_KEY=${INTERNAL_KEY}
       - JWT_SECRET=${JWT_SECRET}
       - CADDY_ASK_TOKEN=${CADDY_ASK_TOKEN}
@@ -101,6 +104,9 @@ services:
     depends_on:
       - server
     environment:
+      - DB_HOST=db
+      - DB_USER=cms
+      - DB_NAME=cms
       - CMS_DSN=${DB_DSN}
       - DB_DSN=${DB_DSN}
       - ROUTER_PLATFORM_DOMAIN=${PLATFORM_DOMAIN}
