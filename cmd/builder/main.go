@@ -1,6 +1,7 @@
 package main
 
 import (
+	_ "time/tzdata"
 	"cms/internal/build"
 	"cms/pkg/mq"
 	"cms/pkg/tenantfs"
