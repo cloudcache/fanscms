@@ -23,6 +23,7 @@ WORKDIR /app
 # 安装 Debian 13 下的运行时工具 (MariaDB Client)
 RUN apt-get update && apt-get install -y \
     ca-certificates \
+    tzdata \
     default-mysql-client \
     && rm -rf /var/lib/apt/lists/*
 

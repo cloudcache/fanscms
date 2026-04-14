@@ -19,7 +19,7 @@ grep -q "DB_DSN=" .env || {
   DB_P=$(grep DB_PASS .env | cut -d'=' -f2); DB_P=${DB_P:-cms_password}
   DB_H=$(grep DB_HOST .env | cut -d'=' -f2); DB_H=${DB_H:-db}
   DB_N=$(grep DB_NAME .env | cut -d'=' -f2); DB_N=${DB_N:-cms}
-  echo "DB_DSN=$DB_U:$DB_P@tcp($DB_H:3306)/$DB_N?charset=utf8mb4&parseTime=True&loc=Local" >> .env
+  echo "DB_DSN=$DB_U:$DB_P@tcp($DB_H:3306)/$DB_N?charset=utf8mb4&parseTime=True&loc=UTC" >> .env
 }
 grep -q "INTERNAL_KEY=" .env || echo "INTERNAL_KEY=$(openssl rand -hex 16)" >> .env
 grep -q "CADDY_ASK_TOKEN=" .env || echo "CADDY_ASK_TOKEN=$(openssl rand -hex 16)" >> .env
