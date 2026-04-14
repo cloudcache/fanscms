@@ -52,10 +52,8 @@ CREATE TABLE IF NOT EXISTS caddy_site_state (
     KEY idx_caddy_site_state_desired (desired_present),
     KEY idx_caddy_site_state_apply_result (last_apply_result),
 
-    CONSTRAINT fk_css_tenant
-        FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE,
-    CONSTRAINT fk_css_tenant_domain
-        FOREIGN KEY (tenant_domain_id) REFERENCES tenant_domains(id) ON DELETE CASCADE,
+    KEY idx_caddy_site_state_tenant (tenant_id),
+    KEY idx_caddy_site_state_tenant_domain (tenant_domain_id),
 
     CONSTRAINT chk_css_source_ref CHECK (
         (source_type = 'platform_subdomain' AND tenant_id IS NOT NULL AND tenant_domain_id IS NULL) OR
@@ -76,9 +74,7 @@ CREATE TABLE IF NOT EXISTS caddy_apply_log (
     created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
 
     KEY idx_caddy_apply_log_site (caddy_site_state_id),
-    KEY idx_caddy_apply_log_created (created_at),
-    CONSTRAINT fk_caddy_apply_log_site
-        FOREIGN KEY (caddy_site_state_id) REFERENCES caddy_site_state(id) ON DELETE SET NULL
+    KEY idx_caddy_apply_log_css (caddy_site_state_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 初始化投影（仅写控制面状态，不改变业务状态）
