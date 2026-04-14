@@ -4,7 +4,7 @@ database:
   max_idle_conns: 5
 
 rabbitmq:
-  url: "amqp://cms:cms@cms-mq:5672/"
+  url: "${RABBITMQ_URL}"
 
 git:
   repo_base_path: "./repos"

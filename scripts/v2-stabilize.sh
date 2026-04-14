@@ -21,6 +21,11 @@ grep -q "DB_DSN=" .env || {
   DB_N=$(grep DB_NAME .env | cut -d'=' -f2); DB_N=${DB_N:-cms}
   echo "DB_DSN=$DB_U:$DB_P@tcp($DB_H:3306)/$DB_N?charset=utf8mb4&parseTime=true" >> .env
 }
+grep -q "RABBITMQ_URL=" .env || {
+  echo "🏗️ 正在合成 RABBITMQ_URL..."
+  MQ_P=$(grep MQ_PASS .env | cut -d'=' -f2); MQ_P=${MQ_P:-cms_password}
+  echo "RABBITMQ_URL=amqp://cms:$MQ_P@cms-mq:5672/" >> .env
+}
 grep -q "INTERNAL_KEY=" .env || echo "INTERNAL_KEY=$(openssl rand -hex 16)" >> .env
 grep -q "CADDY_ASK_TOKEN=" .env || echo "CADDY_ASK_TOKEN=$(openssl rand -hex 16)" >> .env
 grep -q "PLATFORM_DOMAIN=" .env || echo "PLATFORM_DOMAIN=$MY_DOMAIN" >> .env

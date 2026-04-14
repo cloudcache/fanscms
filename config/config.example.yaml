@@ -62,4 +62,4 @@ caddy:
 
 rabbitmq:
   enabled: true
-  url: amqp://cms:cms@cms-mq:5672/
+  url: "${RABBITMQ_URL}"
