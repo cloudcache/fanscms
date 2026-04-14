@@ -1,38 +1,32 @@
 server:
   port: 8080
-  mode: debug  # debug | release
+  mode: debug  # 生产环境会被 python 脚本自动换成 release
+  platform_domain: "${PLATFORM_DOMAIN}"
+  internal_key: "${INTERNAL_KEY}"
 
 database:
-  dsn: "DB_USER:YOUR_DB_PASSWORD@tcp(127.0.0.1:3306)/cms?charset=utf8mb4&parseTime=True&loc=Local"
+  dsn: "${DB_DSN}"
   max_open_conns: 50
   max_idle_conns: 10
   conn_max_lifetime: 300s
 
 jwt:
-  secret: "CHANGE_ME_TO_A_RANDOM_SECRET"
-  access_token_ttl: 15m
+  secret: "${JWT_SECRET}"
+  access_token_ttl: 1h
   refresh_token_ttl: 168h
 
 storage:
-  driver: local  # local | s3
+  driver: local
   local:
     base_path: ./storage
-  s3:
-    bucket: "${S3_BUCKET}"
-    region: "${S3_REGION}"
-    endpoint: "${S3_ENDPOINT}"
 
 content_file:
   base_path: ./content-files
 
 media:
-  max_image_size: 10485760   # 10MB
-  max_video_size: 524288000  # 500MB
-  allowed_image_types:
-    - image/jpeg
-    - image/png
-    - image/gif
-    - image/webp
+  max_image_size: 10485760
+  max_video_size: 52428800
+  allowed_image_types: [".jpg", ".jpeg", ".png", ".gif", ".webp"]
 
 security:
   bcrypt_cost: 12
@@ -40,12 +34,32 @@ security:
   account_lock_minutes: 15
 
 comment:
-  allow_guest: false
-  moderation_required: true
+  allow_guest: true
+  moderation_required: false
 
 cache:
-  driver: memory  # memory | redis
+  driver: memory  # 生产环境会被 python 脚本自动换成 redis
   redis:
-    addr: "${REDIS_ADDR}"
-    ttl_content: 300s
-    ttl_static: 86400s
+    addr: cms-cache:6379
+    ttl_content: 1h
+    ttl_static: 24h
+
+template:
+  engine: go
+  theme: default
+  themes_dir: ./themes
+  output_dir: ./public
+
+caddy:
+  enabled: true
+  admin_api: http://cms-proxy:2019
+  backend_addr: cms-router:9000
+  frontend_addr: cms-frontend:3000
+  public_root: /app/public
+  on_demand_enabled: true
+  on_demand_ask_url: http://cms-server:8080/api/v1/caddy/ask
+  on_demand_ask_token: "${CADDY_ASK_TOKEN}"
+
+rabbitmq:
+  enabled: true
+  url: amqp://cms:cms@cms-mq:5672/

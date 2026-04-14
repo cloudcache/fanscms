@@ -37,7 +37,8 @@ EOF
 ### 2. 一键渲染生产配置文件 (Python One-liner)
 无需脚本文件，直接执行此命令，它会自动将 `.env` 的值注入 `config.yaml`：
 ```bash
-python3 -c "import os,re;e={k:v.strip('\"\' ') for k,v in [l.split('=',1) for l in open('.env') if '=' in l and not l.startswith('#')]};t=open('config/config.example.yaml').read();[t:=t.replace(f'\${{{k}}}',v) for k,v in e.items()];t=t.replace('127.0.0.1:3306','db:3306').replace('driver: memory','driver: redis').replace('mode: debug','mode: release');open('config/config.yaml','w').write(t);print('✅ config.yaml 渲染完成')"
+python3 -c "import os,re;env={k:v.strip('\"\' ') for k,v in [l.split('=',1) for l in open('.env') if '=' in l and not l.startswith('#')]};templ=open('config/config.example.yaml').read();for k,v in env.items(): templ=templ.replace('\${'+k+'}', v);templ=templ.replace('mode: debug','mode: release').replace('driver: memory','driver: redis');open('config/config.yaml','w').write(templ);print('✅ config/config.yaml V2 渲染完成！')"
+
 ```
 
 ---
@@ -76,7 +77,8 @@ docker compose logs -f server gateway tunnel
 
 ### 3. 修改配置后的一键生效流
 ```bash
-python3 -c "import os,re;e={k:v.strip('\"\' ') for k,v in [l.split('=',1) for l in open('.env') if '=' in l and not l.startswith('#')]};t=open('config/config.example.yaml').read();[t:=t.replace(f'\${{{k}}}',v) for k,v in e.items()];t=t.replace('127.0.0.1:3306','db:3306').replace('driver: memory','driver: redis').replace('mode: debug','mode: release');open('config/config.yaml','w').write(t)" && docker compose restart server
+python3 -c "import os,re;env={k:v.strip('\"\' ') for k,v in [l.split('=',1) for l in open('.env') if '=' in l and not l.startswith('#')]};templ=open('config/config.example.yaml').read();for k,v in env.items(): templ=templ.replace('\${'+k+'}', v);templ=templ.replace('mode: debug','mode: release').replace('driver: memory','driver: redis');open('config/config.yaml','w').write(templ)" && docker compose restart server
+
 ```
 
 ---
