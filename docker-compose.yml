@@ -97,7 +97,8 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: cms-router
-    command: ["./cms-router"]
+    command: ["router"]
+
     restart: unless-stopped
     depends_on:
       - server
