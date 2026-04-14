@@ -13,6 +13,14 @@ echo "🔑 检查并加固密钥因子..."
 MY_DOMAIN=$(grep PLATFORM_DOMAIN .env | cut -d'=' -f2)
 if [ -z "$MY_DOMAIN" ]; then MY_DOMAIN="fanscms.ptunc.com"; fi
 
+grep -q "DB_DSN=" .env || {
+  echo "🏗️ 正在合成 DB_DSN..."
+  DB_U=$(grep DB_USER .env | cut -d'=' -f2); DB_U=${DB_U:-cms}
+  DB_P=$(grep DB_PASS .env | cut -d'=' -f2); DB_P=${DB_P:-cms_password}
+  DB_H=$(grep DB_HOST .env | cut -d'=' -f2); DB_H=${DB_H:-db}
+  DB_N=$(grep DB_NAME .env | cut -d'=' -f2); DB_N=${DB_N:-cms}
+  echo "DB_DSN=$DB_U:$DB_P@tcp($DB_H:3306)/$DB_N?charset=utf8mb4&parseTime=True&loc=Local" >> .env
+}
 grep -q "INTERNAL_KEY=" .env || echo "INTERNAL_KEY=$(openssl rand -hex 16)" >> .env
 grep -q "CADDY_ASK_TOKEN=" .env || echo "CADDY_ASK_TOKEN=$(openssl rand -hex 16)" >> .env
 grep -q "PLATFORM_DOMAIN=" .env || echo "PLATFORM_DOMAIN=$MY_DOMAIN" >> .env
