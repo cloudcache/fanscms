@@ -113,6 +113,12 @@ services:
       - ROUTER_FRONTEND_DOMAINS=${FRONTEND_DOMAINS:-app.localhost}
       - ROUTER_INTERNAL_KEY=${INTERNAL_KEY}
       - ROUTER_PUBLIC_ROOT=/app/public
+      - DB_HOST=db
+      - DB_PORT=3306
+      - DB_USER=${DB_USER:-cms}
+      - DB_PASS=${DB_PASS}
+      - DB_NAME=${DB_NAME:-cms}
+
     volumes:
       - public_data:/app/public:ro
     ports:
