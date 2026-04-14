@@ -5,16 +5,16 @@ const nextConfig: NextConfig = {
     remotePatterns: [
       {
         protocol: "http",
-        hostname: "localhost",
-        port: "8080",
+        hostname: "**",
       },
     ],
   },
   async rewrites() {
+    const apiURL = process.env.API_INTERNAL_URL || "http://cms-server:8080";
     return [
       {
         source: "/api/:path*",
-        destination: "http://localhost:8080/api/:path*",
+        destination: `${apiURL}/api/:path*`,
       },
     ];
   },
