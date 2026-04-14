@@ -81,14 +81,13 @@ services:
     depends_on:
       - server
     environment:
-      - DB_HOST=db
-      - DB_USER=cms
-      - DB_PASS=${DB_PASS:-cms_password}
-      - DB_NAME=cms
+      - DB_DSN=${DB_DSN}
+      - CMS_BUILDER_CONFIG=/app/config/builder.yaml
       - RABBITMQ_URL=amqp://cms:${MQ_PASS:-cms_password}@rabbitmq:5672/
     volumes:
       - ./config:/app/config
       - public_data:/app/public
+      - ./storage:/app/storage
       - ./themes:/app/themes
       - ./data/tenants:/app/data/tenants
 
@@ -98,26 +97,18 @@ services:
       dockerfile: Dockerfile
     container_name: cms-router
     command: ["router"]
-
     restart: unless-stopped
     depends_on:
       - server
     environment:
-      - DB_HOST=db
-      - DB_USER=cms
-      - DB_PASS=${DB_PASS:-cms_password}
-      - DB_NAME=cms
-      - ROUTER_BACKEND_ADDR=server:8080
-      - ROUTER_FRONTEND_ADDR=frontend:3000
-      - ROUTER_PLATFORM_DOMAIN=${PLATFORM_DOMAIN:-localhost}
-      - ROUTER_FRONTEND_DOMAINS=${FRONTEND_DOMAINS:-app.localhost}
+      - CMS_DSN=${DB_DSN}
+      - DB_DSN=${DB_DSN}
+      - ROUTER_PLATFORM_DOMAIN=${PLATFORM_DOMAIN}
+      - ROUTER_FRONTEND_DOMAINS=${FRONTEND_DOMAINS}
       - ROUTER_INTERNAL_KEY=${INTERNAL_KEY}
+      - ROUTER_BACKEND_ADDR=cms-server:8080
+      - ROUTER_FRONTEND_ADDR=cms-frontend:3000
       - ROUTER_PUBLIC_ROOT=/app/public
-      - DB_HOST=db
-      - DB_PORT=3306
-      - DB_USER=${DB_USER:-cms}
-      - DB_PASS=${DB_PASS}
-      - DB_NAME=${DB_NAME:-cms}
 
     volumes:
       - public_data:/app/public:ro

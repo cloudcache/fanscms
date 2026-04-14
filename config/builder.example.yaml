@@ -1,0 +1,21 @@
+database:
+  dsn: "${DB_DSN}"
+  max_open_conns: 20
+  max_idle_conns: 5
+
+rabbitmq:
+  url: "amqp://cms:cms@cms-mq:5672/"
+
+git:
+  repo_base_path: "./repos"
+
+build:
+  output_path: "./public"
+  content_path: "./content-files"
+  tmp_path: "./tmp"
+  worker_count: 4
+  timeout: 5m
+
+template:
+  themes_dir: "./themes"
+  tenant_data_root: "./data/tenants"
