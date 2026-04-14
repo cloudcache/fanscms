@@ -37,7 +37,7 @@ EOF
 ### 2. 一键渲染生产配置文件 (Python One-liner)
 无需脚本文件，直接执行此命令，它会自动将 `.env` 的值注入 `config.yaml`：
 ```bash
-python3 -c "import os;env={k:v.strip('\"\' ') for k,v in [l.split('=',1) for l in open('.env') if '=' in l and not l.startswith('#')]};f_list=['config.example.yaml','builder.example.yaml'];[([t:=open('config/'+f).read()],[t:=t.replace('\${'+k+'}', v) for k,v in env.items()],open('config/'+f.replace('.example',''),'w').write(t)) for f in f_list];print('✅ config/ & builder/ 配置双渲染完成！')"
+python3 -c "import os;env={k:v.strip().strip('\"\'') for k,v in [l.split('=',1) for l in open('.env') if '=' in l and not l.startswith('#')]};f_list=['config.example.yaml','builder.example.yaml'];[([t:=open('config/'+f).read()],[t:=t.replace('\${'+k+'}', v) for k,v in env.items()],open('config/'+f.replace('.example',''),'w').write(t)) for f in f_list];print('✅ config/ & builder/ 配置双渲染完成！')"
 
 
 
@@ -79,7 +79,7 @@ docker compose logs -f server gateway tunnel
 
 ### 3. 修改配置后的一键生效流
 ```bash
-python3 -c "import os;env={k:v.strip('\"\' ') for k,v in [l.split('=',1) for l in open('.env') if '=' in l and not l.startswith('#')]};f_list=['config.example.yaml','builder.example.yaml'];[([t:=open('config/'+f).read()],[t:=t.replace('\${'+k+'}', v) for k,v in env.items()],open('config/'+f.replace('.example',''),'w').write(t)) for f in f_list]" && docker compose restart server router builder
+python3 -c "import os;env={k:v.strip().strip('\"\'') for k,v in [l.split('=',1) for l in open('.env') if '=' in l and not l.startswith('#')]};f_list=['config.example.yaml','builder.example.yaml'];[([t:=open('config/'+f).read()],[t:=t.replace('\${'+k+'}', v) for k,v in env.items()],open('config/'+f.replace('.example',''),'w').write(t)) for f in f_list]" && docker compose restart server router builder
 
 
 ```

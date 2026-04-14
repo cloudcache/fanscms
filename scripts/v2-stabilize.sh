@@ -41,7 +41,7 @@ echo "  ✓ 数据库类型对齐成功"
 
 # 4. 配置双向渲染 (Server & Builder)
 echo "📝 渲染全量配置文件 (config.yaml & builder.yaml)..."
-python3 -c "import os;env={k:v.strip('\"\' ') for k,v in [l.split('=',1) for l in open('.env') if '=' in l and not l.startswith('#')]};f_list=['config.example.yaml','builder.example.yaml'];[([t:=open('config/'+f).read()],[t:=t.replace('\${'+k+'}', v) for k,v in env.items()],open('config/'+f.replace('.example',''),'w').write(t)) for f in f_list]"
+python3 -c "import os;env={k:v.strip().strip('\"\'') for k,v in [l.split('=',1) for l in open('.env') if '=' in l and not l.startswith('#')]};f_list=['config.example.yaml','builder.example.yaml'];[([t:=open('config/'+f).read()],[t:=t.replace('\${'+k+'}', v) for k,v in env.items()],open('config/'+f.replace('.example',''),'w').write(t)) for f in f_list]"
 echo "  ✓ 配置文件渲染完成"
 
 # 5. 容器重构
