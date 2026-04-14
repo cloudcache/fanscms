@@ -8,6 +8,10 @@
 SET NAMES utf8mb4;
 SET FOREIGN_KEY_CHECKS = 0;
 
+-- 极度防御：确保被引用表的 id 类型绝对一致
+ALTER TABLE tenants MODIFY id BIGINT UNSIGNED AUTO_INCREMENT;
+ALTER TABLE tenant_domains MODIFY id BIGINT UNSIGNED AUTO_INCREMENT;
+
 CREATE TABLE IF NOT EXISTS caddy_site_state (
     id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     source_type ENUM('platform_subdomain','custom_domain') NOT NULL,
@@ -48,16 +52,17 @@ CREATE TABLE IF NOT EXISTS caddy_site_state (
     KEY idx_caddy_site_state_desired (desired_present),
     KEY idx_caddy_site_state_apply_result (last_apply_result),
 
-    CONSTRAINT fk_caddy_site_state_tenant
+    CONSTRAINT fk_css_tenant
         FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE,
-    CONSTRAINT fk_caddy_site_state_tenant_domain
+    CONSTRAINT fk_css_tenant_domain
         FOREIGN KEY (tenant_domain_id) REFERENCES tenant_domains(id) ON DELETE CASCADE,
 
-    CONSTRAINT chk_caddy_site_state_source_ref CHECK (
+    CONSTRAINT chk_css_source_ref CHECK (
         (source_type = 'platform_subdomain' AND tenant_id IS NOT NULL AND tenant_domain_id IS NULL) OR
         (source_type = 'custom_domain' AND tenant_id IS NOT NULL AND tenant_domain_id IS NOT NULL)
     )
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 
 CREATE TABLE IF NOT EXISTS caddy_apply_log (
     id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
