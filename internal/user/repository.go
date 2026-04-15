@@ -118,6 +118,11 @@ func (r *UserRepository) UpdateProfile(userID uint64, displayName, avatarURL str
 		}).Error
 }
 
+// UpdateFields updates arbitrary fields for a user by internal ID.
+func (r *UserRepository) UpdateFields(userID uint64, fields map[string]interface{}) error {
+	return r.db.Model(&auth.User{}).Where("id = ?", userID).Updates(fields).Error
+}
+
 // CountByRole returns the count of users who have the given role name.
 func (r *UserRepository) CountByRole(roleName string) (int64, error) {
 	var count int64

@@ -12,12 +12,17 @@ import (
 
 // UserHandler holds HTTP handlers for user management.
 type UserHandler struct {
-	svc *UserService
+	svc        *UserService
+	bcryptCost int
 }
 
 // NewUserHandler creates a new UserHandler.
-func NewUserHandler(svc *UserService) *UserHandler {
-	return &UserHandler{svc: svc}
+func NewUserHandler(svc *UserService, bcryptCost ...int) *UserHandler {
+	cost := 12 // default
+	if len(bcryptCost) > 0 && bcryptCost[0] > 0 {
+		cost = bcryptCost[0]
+	}
+	return &UserHandler{svc: svc, bcryptCost: cost}
 }
 
 // RegisterRoutes sets up user routes on the given router groups.
@@ -26,12 +31,15 @@ func (h *UserHandler) RegisterRoutes(authed *gin.RouterGroup, pub *gin.RouterGro
 	// Current user endpoints (member+)
 	authed.GET("/users/me", middleware.RequireRole("member"), h.GetMe)
 	authed.PUT("/users/me", middleware.RequireRole("member"), h.UpdateMe)
+	authed.PUT("/users/me/password", middleware.RequireRole("member"), h.ChangeMyPassword)
 
 	// Admin endpoints
 	authed.GET("/users", middleware.RequireRole("admin"), h.ListUsers)
 	authed.GET("/users/:id", middleware.RequireRole("member"), h.GetUser)
+	authed.PUT("/users/:id", middleware.RequireRole("admin"), h.AdminUpdateUser)
 	authed.PUT("/users/:id/status", middleware.RequireRole("admin"), h.UpdateUserStatus)
 	authed.PUT("/users/:id/roles", middleware.RequireRole("super_admin"), h.UpdateUserRoles)
+	authed.PUT("/users/:id/password", middleware.RequireRole("admin"), h.AdminResetPassword)
 
 	// Public profile routes (no auth required)
 	pub.GET("/users/profile/:username", h.GetPublicProfile)
@@ -198,6 +206,92 @@ func (h *UserHandler) UpdateMe(c *gin.Context) {
 	}
 
 	response.Success(c, user)
+}
+
+// AdminUpdateUser handles PUT /users/:id [admin].
+// Allows admin to update user fields: display_name, avatar_url, email, username.
+func (h *UserHandler) AdminUpdateUser(c *gin.Context) {
+	uuid := c.Param("id")
+
+	var req AdminUpdateUserRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "invalid request body")
+		return
+	}
+
+	if err := h.svc.AdminUpdateUser(c.Request.Context(), uuid, req); err != nil {
+		msg := err.Error()
+		switch msg {
+		case "email already in use", "username already in use", "email cannot be empty", "username cannot be empty":
+			response.BadRequest(c, msg)
+		default:
+			if msg == "record not found" {
+				response.NotFound(c, "user not found")
+			} else {
+				response.InternalError(c, "failed to update user")
+			}
+		}
+		return
+	}
+
+	// Return the updated user
+	user, err := h.svc.GetUserByUUID(c.Request.Context(), uuid)
+	if err != nil {
+		response.Success(c, gin.H{"message": "user updated"})
+		return
+	}
+	response.Success(c, user)
+}
+
+// AdminResetPassword handles PUT /users/:id/password [admin].
+// Allows admin to reset any user's password without knowing the old one.
+func (h *UserHandler) AdminResetPassword(c *gin.Context) {
+	uuid := c.Param("id")
+
+	var req AdminResetPasswordRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "password is required (min 6 characters)")
+		return
+	}
+
+	if err := h.svc.AdminResetPassword(c.Request.Context(), uuid, req.Password, h.bcryptCost); err != nil {
+		if err.Error() == "record not found" {
+			response.NotFound(c, "user not found")
+			return
+		}
+		response.InternalError(c, "failed to reset password")
+		return
+	}
+
+	response.Success(c, gin.H{"message": "password reset successfully"})
+}
+
+// ChangeMyPassword handles PUT /users/me/password [member+].
+// Allows a user to change their own password by providing the old one.
+func (h *UserHandler) ChangeMyPassword(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "authentication required")
+		return
+	}
+
+	var req ChangePasswordRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "old_password and new_password required (min 6 characters)")
+		return
+	}
+
+	if err := h.svc.ChangePassword(c.Request.Context(), userID, req.OldPassword, req.NewPassword, h.bcryptCost); err != nil {
+		msg := err.Error()
+		if msg == "incorrect current password" {
+			response.Error(c, http.StatusForbidden, 40303, msg)
+			return
+		}
+		response.InternalError(c, "failed to change password")
+		return
+	}
+
+	response.Success(c, gin.H{"message": "password changed successfully"})
 }
 
 // GetPublicProfile handles GET /users/profile/:username [public].

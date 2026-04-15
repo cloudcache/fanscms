@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"cms/internal/auth"
+	"cms/pkg/utils"
 
 	"gorm.io/gorm"
 )
@@ -32,10 +33,29 @@ type ListParams struct {
 	Keyword string `form:"keyword"`
 }
 
-// UpdateProfileRequest holds the fields for updating a user profile.
+// UpdateProfileRequest holds the fields for updating a user profile (self-service).
 type UpdateProfileRequest struct {
 	DisplayName string `json:"display_name"`
 	AvatarURL   string `json:"avatar_url"`
+}
+
+// AdminUpdateUserRequest holds the fields an admin can modify on any user.
+type AdminUpdateUserRequest struct {
+	DisplayName *string `json:"display_name"`
+	AvatarURL   *string `json:"avatar_url"`
+	Email       *string `json:"email"`
+	Username    *string `json:"username"`
+}
+
+// AdminResetPasswordRequest holds the new password for admin password reset.
+type AdminResetPasswordRequest struct {
+	Password string `json:"password" binding:"required,min=6"`
+}
+
+// ChangePasswordRequest holds the fields for a user to change their own password.
+type ChangePasswordRequest struct {
+	OldPassword string `json:"old_password" binding:"required"`
+	NewPassword string `json:"new_password" binding:"required,min=6"`
 }
 
 // UserService contains business logic for user management.
@@ -153,6 +173,84 @@ func (s *UserService) ResolveRoleNames(_ context.Context, names []string) ([]uin
 // UpdateProfile updates the current user's display name and avatar.
 func (s *UserService) UpdateProfile(_ context.Context, userID uint64, req UpdateProfileRequest) error {
 	return s.repo.UpdateProfile(userID, req.DisplayName, req.AvatarURL)
+}
+
+// AdminUpdateUser updates user fields as an admin (by UUID).
+func (s *UserService) AdminUpdateUser(_ context.Context, uuid string, req AdminUpdateUserRequest) error {
+	user, err := s.repo.FindByUUID(uuid)
+	if err != nil {
+		return err
+	}
+
+	updates := make(map[string]interface{})
+	if req.DisplayName != nil {
+		updates["display_name"] = *req.DisplayName
+	}
+	if req.AvatarURL != nil {
+		updates["avatar_url"] = *req.AvatarURL
+	}
+	if req.Email != nil {
+		if *req.Email == "" {
+			return errors.New("email cannot be empty")
+		}
+		// Check email uniqueness
+		existing, _ := s.repo.FindByEmail(*req.Email)
+		if existing != nil && existing.ID != user.ID {
+			return errors.New("email already in use")
+		}
+		updates["email"] = *req.Email
+	}
+	if req.Username != nil {
+		if *req.Username == "" {
+			return errors.New("username cannot be empty")
+		}
+		// Check username uniqueness
+		existing, _ := s.repo.FindByUsername(*req.Username)
+		if existing != nil && existing.ID != user.ID {
+			return errors.New("username already in use")
+		}
+		updates["username"] = *req.Username
+	}
+
+	if len(updates) == 0 {
+		return nil
+	}
+	return s.repo.UpdateFields(user.ID, updates)
+}
+
+// AdminResetPassword resets a user's password (by UUID). Admin-only.
+func (s *UserService) AdminResetPassword(_ context.Context, uuid string, newPassword string, bcryptCost int) error {
+	user, err := s.repo.FindByUUID(uuid)
+	if err != nil {
+		return err
+	}
+	hashed, err := utils.HashPassword(newPassword, bcryptCost)
+	if err != nil {
+		return fmt.Errorf("hash password: %w", err)
+	}
+	return s.repo.UpdateFields(user.ID, map[string]interface{}{
+		"password":       hashed,
+		"login_fail_count": 0,
+		"locked_until":   nil,
+	})
+}
+
+// ChangePassword allows a user to change their own password by verifying the old one.
+func (s *UserService) ChangePassword(_ context.Context, userID uint64, oldPassword, newPassword string, bcryptCost int) error {
+	user, err := s.repo.FindByID(userID)
+	if err != nil {
+		return err
+	}
+	if !utils.CheckPassword(oldPassword, user.Password) {
+		return errors.New("incorrect current password")
+	}
+	hashed, err := utils.HashPassword(newPassword, bcryptCost)
+	if err != nil {
+		return fmt.Errorf("hash password: %w", err)
+	}
+	return s.repo.UpdateFields(user.ID, map[string]interface{}{
+		"password": hashed,
+	})
 }
 
 // GetUserRoles retrieves all roles assigned to a user.

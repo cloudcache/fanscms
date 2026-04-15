@@ -48,6 +48,15 @@ function ProfileContent() {
   const [accessInfo, setAccessInfo] = useState<UserAccessInfo | null>(null);
   const [loadingSubs, setLoadingSubs] = useState(true);
 
+  // Change password state
+  const [showPasswordForm, setShowPasswordForm] = useState(false);
+  const [oldPassword, setOldPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [passwordSaving, setPasswordSaving] = useState(false);
+  const [passwordError, setPasswordError] = useState('');
+  const [passwordSuccess, setPasswordSuccess] = useState('');
+
   const fetchSubscriptionData = useCallback(async () => {
     setLoadingSubs(true);
     try {
@@ -95,6 +104,51 @@ function ProfileContent() {
     setAvatarUrl(user?.avatar_url || '');
     setEditing(false);
     setSaveError('');
+  };
+
+  const handleChangePassword = async () => {
+    setPasswordError('');
+    setPasswordSuccess('');
+
+    if (newPassword.length < 6) {
+      setPasswordError('新密码长度不能少于6位');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordError('两次输入的新密码不一致');
+      return;
+    }
+
+    setPasswordSaving(true);
+    try {
+      await api.changeMyPassword(oldPassword, newPassword);
+      setPasswordSuccess('密码修改成功');
+      setOldPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setTimeout(() => {
+        setShowPasswordForm(false);
+        setPasswordSuccess('');
+      }, 2000);
+    } catch (err: any) {
+      const msg = err?.message || '';
+      if (msg.includes('incorrect') || msg.includes('当前密码')) {
+        setPasswordError('当前密码不正确');
+      } else {
+        setPasswordError(msg || '修改密码失败，请重试');
+      }
+    } finally {
+      setPasswordSaving(false);
+    }
+  };
+
+  const cancelPasswordChange = () => {
+    setShowPasswordForm(false);
+    setOldPassword('');
+    setNewPassword('');
+    setConfirmPassword('');
+    setPasswordError('');
+    setPasswordSuccess('');
   };
 
   if (!user) return null;
@@ -293,18 +347,78 @@ function ProfileContent() {
           {/* Account Security Section */}
           <div className="bg-bg border border-border rounded-2xl p-6">
             <h2 className="text-lg font-semibold text-text mb-4">账号安全</h2>
-            <div className="flex items-center justify-between p-4 rounded-xl bg-bg-secondary">
-              <div>
-                <p className="text-sm font-medium text-text">修改密码</p>
-                <p className="text-xs text-text-muted mt-0.5">定期修改密码以保护账号安全</p>
+            {!showPasswordForm ? (
+              <div className="flex items-center justify-between p-4 rounded-xl bg-bg-secondary">
+                <div>
+                  <p className="text-sm font-medium text-text">修改密码</p>
+                  <p className="text-xs text-text-muted mt-0.5">定期修改密码以保护账号安全</p>
+                </div>
+                <button
+                  onClick={() => setShowPasswordForm(true)}
+                  className="px-4 py-1.5 text-sm border border-border rounded-full text-text-secondary hover:text-text hover:border-text-secondary transition-colors"
+                >
+                  修改
+                </button>
               </div>
-              <button
-                disabled
-                className="px-4 py-1.5 text-sm border border-border rounded-full text-text-muted cursor-not-allowed"
-              >
-                即将推出
-              </button>
-            </div>
+            ) : (
+              <div className="space-y-4">
+                {passwordError && (
+                  <div className="p-3 rounded-lg bg-red-50 text-red-600 text-sm">
+                    {passwordError}
+                  </div>
+                )}
+                {passwordSuccess && (
+                  <div className="p-3 rounded-lg bg-green-50 text-green-600 text-sm">
+                    {passwordSuccess}
+                  </div>
+                )}
+                <div>
+                  <label className="block text-sm font-medium text-text mb-1.5">当前密码</label>
+                  <input
+                    type="password"
+                    value={oldPassword}
+                    onChange={(e) => setOldPassword(e.target.value)}
+                    placeholder="输入当前密码"
+                    className="w-full px-4 py-2.5 rounded-lg border border-border bg-bg text-text placeholder:text-text-muted text-sm outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-text mb-1.5">新密码</label>
+                  <input
+                    type="password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="至少6位字符"
+                    className="w-full px-4 py-2.5 rounded-lg border border-border bg-bg text-text placeholder:text-text-muted text-sm outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-text mb-1.5">确认新密码</label>
+                  <input
+                    type="password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="再次输入新密码"
+                    className="w-full px-4 py-2.5 rounded-lg border border-border bg-bg text-text placeholder:text-text-muted text-sm outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all"
+                  />
+                </div>
+                <div className="flex gap-3">
+                  <button
+                    onClick={handleChangePassword}
+                    disabled={passwordSaving || !oldPassword || !newPassword || !confirmPassword}
+                    className="px-5 py-2 bg-primary text-white rounded-full text-sm font-medium hover:bg-primary-hover transition-colors disabled:opacity-60"
+                  >
+                    {passwordSaving ? '提交中...' : '确认修改'}
+                  </button>
+                  <button
+                    onClick={cancelPasswordChange}
+                    className="px-5 py-2 border border-border rounded-full text-sm text-text-secondary hover:text-text hover:border-text-secondary transition-colors"
+                  >
+                    取消
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </main>
