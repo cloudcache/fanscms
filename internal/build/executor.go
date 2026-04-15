@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -273,7 +274,14 @@ func (e *Executor) atomicSwap(slug string, workDir string) error {
 		return fmt.Errorf("build output not found: %w", err)
 	}
 	if err := os.Rename(buildOutput, stagingDir); err != nil {
-		return fmt.Errorf("move to staging: %w", err)
+		if strings.Contains(err.Error(), "cross-device link") {
+			if copyErr := copyDir(buildOutput, stagingDir); copyErr != nil {
+				return fmt.Errorf("move to staging (cross-device copy failed): %w", copyErr)
+			}
+			os.RemoveAll(buildOutput)
+		} else {
+			return fmt.Errorf("move to staging: %w", err)
+		}
 	}
 
 	// Swap: live → old, staging → live
@@ -384,4 +392,36 @@ func (e *Executor) loadTenantConfig(tenantID uint64) (*tenantConfig, error) {
 		BaseURL:   fmt.Sprintf("/@%s", result.Slug),
 		PerPage:   perPage,
 	}, nil
+}
+
+func copyDir(src string, dst string) error {
+	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		relPath, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		targetPath := filepath.Join(dst, relPath)
+
+		if info.IsDir() {
+			return os.MkdirAll(targetPath, info.Mode())
+		}
+
+		srcFile, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer srcFile.Close()
+
+		dstFile, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode())
+		if err != nil {
+			return err
+		}
+		defer dstFile.Close()
+
+		_, err = io.Copy(dstFile, srcFile)
+		return err
+	})
 }
