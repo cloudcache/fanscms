@@ -264,7 +264,7 @@ func main() {
 
 	// Init handlers
 	authHandler := auth.NewAuthHandler(authService)
-	userHandler := user.NewUserHandler(userService)
+	userHandler := user.NewUserHandler(userService, cfg.Security.BcryptCost)
 	contentHandler := content.NewContentHandler(db, buildPublisher)
 	markdownHandler := block.NewMarkdownHandler(markdownService)
 	mediaHandler := media.NewMediaHandler(mediaService, tenantService)

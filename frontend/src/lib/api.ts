@@ -343,6 +343,13 @@ class ApiClient {
     });
   }
 
+  async changeMyPassword(oldPassword: string, newPassword: string) {
+    return this.request<ApiResponse<null>>('/users/me/password', {
+      method: 'PUT',
+      body: JSON.stringify({ old_password: oldPassword, new_password: newPassword }),
+    });
+  }
+
   // ─────────────────────────── Public Contents ───────────────────────────
 
   async getContents(params?: Record<string, string>) {
@@ -611,6 +618,20 @@ class ApiClient {
     return this.request<ApiResponse<null>>(`/users/${id}/roles`, {
       method: 'PUT',
       body: JSON.stringify({ roles }),
+    });
+  }
+
+  async adminUpdateUser(id: string, data: { display_name?: string; avatar_url?: string; email?: string; username?: string }) {
+    return this.request<ApiResponse<AdminUser>>(`/users/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async adminResetPassword(id: string, password: string) {
+    return this.request<ApiResponse<null>>(`/users/${id}/password`, {
+      method: 'PUT',
+      body: JSON.stringify({ password }),
     });
   }
 

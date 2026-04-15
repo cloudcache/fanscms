@@ -11,6 +11,8 @@ import {
   ChevronRight,
   MoreHorizontal,
   Shield,
+  Pencil,
+  KeyRound,
   X,
 } from 'lucide-react';
 
@@ -109,6 +111,16 @@ export default function AdminUsersPage() {
   const [saving, setSaving] = useState(false);
   const actionMenuRef = useRef<HTMLDivElement>(null);
 
+  // Edit user modal state
+  const [editModalUser, setEditModalUser] = useState<AdminUser | null>(null);
+  const [editForm, setEditForm] = useState({ display_name: '', avatar_url: '', email: '', username: '' });
+  const [editSaving, setEditSaving] = useState(false);
+
+  // Reset password modal state
+  const [passwordModalUser, setPasswordModalUser] = useState<AdminUser | null>(null);
+  const [newPassword, setNewPassword] = useState('');
+  const [passwordSaving, setPasswordSaving] = useState(false);
+
   const fetchUsers = useCallback(async () => {
     setLoading(true);
     try {
@@ -169,6 +181,57 @@ export default function AdminUsersPage() {
     setRoleModalUser(user);
     setSelectedRoles([...user.roles]);
     setActionMenuId(null);
+  };
+
+  const openEditModal = (user: AdminUser) => {
+    setEditModalUser(user);
+    setEditForm({
+      display_name: user.display_name || '',
+      avatar_url: user.avatar_url || '',
+      email: user.email || '',
+      username: user.username || '',
+    });
+    setActionMenuId(null);
+  };
+
+  const saveEditUser = async () => {
+    if (!editModalUser) return;
+    setEditSaving(true);
+    try {
+      await api.adminUpdateUser(editModalUser.id, editForm);
+      setEditModalUser(null);
+      fetchUsers();
+    } catch (err) {
+      console.error('Failed to update user:', err);
+      alert('保存失败，请重试');
+    } finally {
+      setEditSaving(false);
+    }
+  };
+
+  const openPasswordModal = (user: AdminUser) => {
+    setPasswordModalUser(user);
+    setNewPassword('');
+    setActionMenuId(null);
+  };
+
+  const savePassword = async () => {
+    if (!passwordModalUser) return;
+    if (newPassword.length < 6) {
+      alert('密码长度不能少于6位');
+      return;
+    }
+    setPasswordSaving(true);
+    try {
+      await api.adminResetPassword(passwordModalUser.id, newPassword);
+      setPasswordModalUser(null);
+      alert('密码重置成功');
+    } catch (err) {
+      console.error('Failed to reset password:', err);
+      alert('重置密码失败，请重试');
+    } finally {
+      setPasswordSaving(false);
+    }
   };
 
   const toggleRole = (role: string) => {
@@ -330,11 +393,25 @@ export default function AdminUsersPage() {
                           )}
                           <div className="border-t border-border-light my-1" />
                           <button
+                            onClick={() => openEditModal(user)}
+                            className="w-full text-left px-3 py-1.5 text-sm text-text-secondary hover:bg-bg-secondary transition-colors flex items-center gap-2"
+                          >
+                            <Pencil size={14} />
+                            编辑用户
+                          </button>
+                          <button
                             onClick={() => openRoleModal(user)}
                             className="w-full text-left px-3 py-1.5 text-sm text-text-secondary hover:bg-bg-secondary transition-colors flex items-center gap-2"
                           >
                             <Shield size={14} />
                             修改角色
+                          </button>
+                          <button
+                            onClick={() => openPasswordModal(user)}
+                            className="w-full text-left px-3 py-1.5 text-sm text-text-secondary hover:bg-bg-secondary transition-colors flex items-center gap-2"
+                          >
+                            <KeyRound size={14} />
+                            重置密码
                           </button>
                         </div>
                       )}
@@ -446,6 +523,138 @@ export default function AdminUsersPage() {
                 className="px-4 py-2 text-sm font-medium text-white bg-primary rounded-lg hover:opacity-90 transition-opacity disabled:opacity-60"
               >
                 {saving ? '保存中...' : '保存'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit User Modal */}
+      {editModalUser && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50" onClick={() => setEditModalUser(null)}>
+          <div
+            className="bg-white rounded-xl border border-border shadow-xl w-full max-w-md mx-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-4 border-b border-border">
+              <h3 className="text-base font-semibold text-text">
+                编辑用户 - {editModalUser.display_name || editModalUser.username}
+              </h3>
+              <button
+                onClick={() => setEditModalUser(null)}
+                className="p-1 rounded hover:bg-bg-secondary transition-colors text-text-muted"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <div>
+                <label className="block text-sm font-medium text-text-secondary mb-1.5">用户名</label>
+                <input
+                  type="text"
+                  value={editForm.username}
+                  onChange={(e) => setEditForm({ ...editForm, username: e.target.value })}
+                  className="w-full h-9 px-3 rounded-lg border border-border-light bg-white text-sm text-text focus:outline-none focus:border-primary transition-colors"
+                  placeholder="用户名"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-text-secondary mb-1.5">显示名称</label>
+                <input
+                  type="text"
+                  value={editForm.display_name}
+                  onChange={(e) => setEditForm({ ...editForm, display_name: e.target.value })}
+                  className="w-full h-9 px-3 rounded-lg border border-border-light bg-white text-sm text-text focus:outline-none focus:border-primary transition-colors"
+                  placeholder="显示名称"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-text-secondary mb-1.5">邮箱</label>
+                <input
+                  type="email"
+                  value={editForm.email}
+                  onChange={(e) => setEditForm({ ...editForm, email: e.target.value })}
+                  className="w-full h-9 px-3 rounded-lg border border-border-light bg-white text-sm text-text focus:outline-none focus:border-primary transition-colors"
+                  placeholder="邮箱地址"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-text-secondary mb-1.5">头像 URL</label>
+                <input
+                  type="text"
+                  value={editForm.avatar_url}
+                  onChange={(e) => setEditForm({ ...editForm, avatar_url: e.target.value })}
+                  className="w-full h-9 px-3 rounded-lg border border-border-light bg-white text-sm text-text focus:outline-none focus:border-primary transition-colors"
+                  placeholder="https://..."
+                />
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-3 px-5 py-4 border-t border-border">
+              <button
+                onClick={() => setEditModalUser(null)}
+                className="px-4 py-2 text-sm font-medium text-text-secondary rounded-lg hover:bg-bg-secondary transition-colors"
+              >
+                取消
+              </button>
+              <button
+                onClick={saveEditUser}
+                disabled={editSaving}
+                className="px-4 py-2 text-sm font-medium text-white bg-primary rounded-lg hover:opacity-90 transition-opacity disabled:opacity-60"
+              >
+                {editSaving ? '保存中...' : '保存'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Reset Password Modal */}
+      {passwordModalUser && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50" onClick={() => setPasswordModalUser(null)}>
+          <div
+            className="bg-white rounded-xl border border-border shadow-xl w-full max-w-md mx-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-4 border-b border-border">
+              <h3 className="text-base font-semibold text-text">
+                重置密码 - {passwordModalUser.display_name || passwordModalUser.username}
+              </h3>
+              <button
+                onClick={() => setPasswordModalUser(null)}
+                className="p-1 rounded hover:bg-bg-secondary transition-colors text-text-muted"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <div>
+                <label className="block text-sm font-medium text-text-secondary mb-1.5">新密码</label>
+                <input
+                  type="password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  className="w-full h-9 px-3 rounded-lg border border-border-light bg-white text-sm text-text focus:outline-none focus:border-primary transition-colors"
+                  placeholder="至少6位字符"
+                  minLength={6}
+                />
+              </div>
+              <p className="text-xs text-text-muted">
+                重置后用户需要使用新密码登录，同时会清除登录失败计数和锁定状态。
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-3 px-5 py-4 border-t border-border">
+              <button
+                onClick={() => setPasswordModalUser(null)}
+                className="px-4 py-2 text-sm font-medium text-text-secondary rounded-lg hover:bg-bg-secondary transition-colors"
+              >
+                取消
+              </button>
+              <button
+                onClick={savePassword}
+                disabled={passwordSaving || newPassword.length < 6}
+                className="px-4 py-2 text-sm font-medium text-white bg-primary rounded-lg hover:opacity-90 transition-opacity disabled:opacity-60"
+              >
+                {passwordSaving ? '重置中...' : '确认重置'}
               </button>
             </div>
           </div>

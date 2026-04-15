@@ -1,14 +1,18 @@
-# Development Caddyfile
-# In production, the CMS manages Caddy via its admin API (/load endpoint).
-# This file is provided for local development convenience only.
+# Development Caddyfile (local convenience only)
 #
-# Usage:
+# In production, use config/Caddyfile.production (TLS-only proxy to cms-router).
+# This file is for local development WITHOUT cms-router — everything goes through Caddy directly.
+#
+# For local development WITH cms-router (recommended):
+#   1. Start cms-router on :9000
+#   2. Use config/Caddyfile.production (set CMS_ROUTER_ADDR=localhost:9000)
+#
+# Usage (legacy, no router):
 #   caddy run --config Caddyfile
 #
-# NOTE: The CMS server must be running on :8080 (backend) and :3000 (frontend).
+# NOTE: cms-server on :8080, Next.js on :3000.
 
 {
-	# Enable the admin API so the CMS can manage routes dynamically.
 	admin localhost:2019
 }
 
