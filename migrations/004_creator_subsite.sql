@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS tenants (
 
     -- 主题
     theme_mode    ENUM('platform','marketplace','custom') DEFAULT 'platform',
-    theme_engine  ENUM('go','handlebars')                 DEFAULT 'go',
+    theme_engine  VARCHAR(20)                              DEFAULT 'go',
     theme_id      BIGINT UNSIGNED NULL,
     theme_name    VARCHAR(128)  DEFAULT 'default',
     theme_params  JSON          NULL,
@@ -87,7 +87,7 @@ CREATE TABLE IF NOT EXISTS theme_marketplace (
     version         VARCHAR(20)   NOT NULL DEFAULT '1.0.0',
     changelog       TEXT          NULL,
 
-    engine_type     ENUM('go','handlebars','dual') NOT NULL DEFAULT 'go',
+    engine_type     VARCHAR(20)                    NOT NULL DEFAULT 'go',
     source_format   ENUM('native','hugo','ghost') NOT NULL DEFAULT 'native',
     min_cms_version VARCHAR(20)   NULL,
 

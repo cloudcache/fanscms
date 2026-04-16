@@ -11,6 +11,7 @@ APP_USER="${APP_USER:-cms}"
 APP_PASS="${APP_PASS:-cms_password}"
 
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+MIGRATIONS_DIR="$PROJECT_DIR/migrations"
 
 echo "=========================================="
 echo "  LookingGlass CMS - 数据库初始化"
@@ -24,7 +25,7 @@ if [ -n "$DB_PASS" ]; then
 fi
 
 # 创建数据库和用户
-echo "[1/5] 创建数据库 $DB_NAME ..."
+echo "[1/3] 创建数据库 $DB_NAME ..."
 mysql $MYSQL_OPTS -e "
   CREATE DATABASE IF NOT EXISTS $DB_NAME CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
   CREATE USER IF NOT EXISTS '$APP_USER'@'%' IDENTIFIED BY '$APP_PASS';
@@ -33,22 +34,38 @@ mysql $MYSQL_OPTS -e "
 "
 echo "  ✓ 数据库和用户创建完成"
 
-# 执行迁移
+# 按编号顺序执行所有迁移文件
 APP_MYSQL="mysql -u $APP_USER -p$APP_PASS -h $DB_HOST -P $DB_PORT $DB_NAME"
 
-echo "[2/5] 执行迁移 001_init_schema.sql ..."
-$APP_MYSQL < "$PROJECT_DIR/migrations/001_init_schema.sql"
-echo "  ✓ 基础表创建完成 (18 张表 + 5 个默认角色)"
+echo ""
+echo "[2/3] 执行全部迁移..."
 
-echo "[3/5] 执行迁移 002_add_tier_fields.sql ..."
-$APP_MYSQL < "$PROJECT_DIR/migrations/002_add_tier_fields.sql"
-echo "  ✓ 订阅 tier 字段添加完成"
+# 收集并排序所有 migration 文件
+migration_files=$(ls "$MIGRATIONS_DIR"/*.sql 2>/dev/null | sort)
+if [ -z "$migration_files" ]; then
+    echo "  ✗ 未找到迁移文件: $MIGRATIONS_DIR/*.sql"
+    exit 1
+fi
 
-echo "[4/5] 执行迁移 003_creator_system.sql ..."
-$APP_MYSQL < "$PROJECT_DIR/migrations/003_creator_system.sql"
-echo "  ✓ 创作者系统表创建完成"
+total=$(echo "$migration_files" | wc -l | tr -d ' ')
+count=0
+for f in $migration_files; do
+    count=$((count + 1))
+    fname=$(basename "$f")
+    echo "  [$count/$total] $fname ..."
+    $APP_MYSQL < "$f"
+    echo "    ✓ 完成"
+done
 
-echo "[5/5] 创建初始管理员..."
+echo ""
+echo "  ✓ 全部 $total 个迁移执行完成"
+
+# 验证表数量
+table_count=$($APP_MYSQL -N -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$DB_NAME';" 2>/dev/null)
+echo "  ✓ 数据库共 $table_count 张表"
+
+echo ""
+echo "[3/3] 创建初始管理员..."
 echo ""
 echo "  请先通过 API 或前端注册一个账号，然后执行以下 SQL 提升为管理员："
 echo ""
