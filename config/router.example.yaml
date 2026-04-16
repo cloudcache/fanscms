@@ -1,0 +1,23 @@
+# cms-router configuration
+# Environment variables can be used: ${VAR_NAME}
+
+listen: ":9000"
+
+database:
+  dsn: "DB_USER:YOUR_DB_PASSWORD@tcp(127.0.0.1:3306)/cms?charset=utf8mb4&parseTime=True&loc=Local"
+  max_open_conns: 10
+  max_idle_conns: 5
+  conn_max_lifetime: 300s
+
+platform_domain: "263x.com"
+public_root: "./public"
+backend_addr: "localhost:8080"
+frontend_addr: "localhost:3000"
+frontend_domains: []         # domains forwarded to Next.js admin frontend
+internal_key: ""             # shared secret for internal API calls
+
+cache:
+  tenant_ttl: 60s            # domain→tenant lookup cache TTL
+  manifest_ttl: 30s          # manifest.json reload interval
+
+access_check_timeout: 3s     # timeout for backend access-check API call

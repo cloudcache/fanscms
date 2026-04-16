@@ -33,8 +33,8 @@ func New(cfg Config, db *gorm.DB) *Router {
 	r := &Router{
 		cfg:        cfg,
 		db:         db,
-		tenants:    newTenantCache(cfg.TenantCacheTTL),
-		manifests:  newManifestCache(cfg.PublicRoot, cfg.ManifestCacheTTL),
+		tenants:    newTenantCache(cfg.Cache.TenantTTL),
+		manifests:  newManifestCache(cfg.PublicRoot, cfg.Cache.ManifestTTL),
 		httpClient: &http.Client{Timeout: cfg.AccessCheckTimeout},
 	}
 
