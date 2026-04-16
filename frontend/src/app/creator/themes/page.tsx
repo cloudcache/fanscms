@@ -99,7 +99,7 @@ export default function CreatorThemesPage() {
           <div>
             <div className="font-medium text-text">{site?.theme_name || 'default'}</div>
             <div className="text-sm text-text-muted">
-              模式: {site?.theme_mode} | 引擎: {site?.theme_engine === 'go' ? 'Go Template' : 'Handlebars'}
+              模式: {site?.theme_mode} | 引擎: Go Template
             </div>
           </div>
         </div>

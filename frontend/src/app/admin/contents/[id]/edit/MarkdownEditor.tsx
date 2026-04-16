@@ -12,6 +12,16 @@ import {
   Quote,
   Upload,
   Loader2,
+  Plus,
+  Video,
+  MessageSquareWarning,
+  MousePointerClick,
+  GalleryHorizontalEnd,
+  ChevronDown as ChevronDownIcon,
+  Minus,
+  Lock,
+  FileCode2,
+  ExternalLink,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 
@@ -41,10 +51,289 @@ const TOOLBAR_ACTIONS: ToolbarAction[] = [
   { icon: Quote, label: '引用', prefix: '> ', suffix: '', block: true },
 ];
 
+interface BlockInsertItem {
+  icon: React.ComponentType<{ size?: number; className?: string }>;
+  label: string;
+  description: string;
+  template: string;
+}
+
+const BLOCK_INSERT_ITEMS: BlockInsertItem[] = [
+  {
+    icon: Video,
+    label: 'YouTube 视频',
+    description: '嵌入 YouTube 视频',
+    template: '{{< youtube id="VIDEO_ID" >}}\n',
+  },
+  {
+    icon: Video,
+    label: 'Bilibili 视频',
+    description: '嵌入 B站视频',
+    template: '{{< bilibili id="BV_ID" >}}\n',
+  },
+  {
+    icon: Video,
+    label: '本地视频',
+    description: '嵌入自托管视频文件',
+    template: '{{< video src="/uploads/video.mp4" poster="/uploads/thumb.jpg" >}}\n',
+  },
+  {
+    icon: Image,
+    label: '图片 (带标题)',
+    description: '带标题和说明的图片',
+    template: '{{< figure src="/path/to/image.jpg" caption="图片说明" alt="描述" >}}\n',
+  },
+  {
+    icon: GalleryHorizontalEnd,
+    label: '图集',
+    description: '多图展示画廊',
+    template: '{{< gallery columns="3" >}}\n![](image1.jpg)\n![](image2.jpg)\n![](image3.jpg)\n{{< /gallery >}}\n',
+  },
+  {
+    icon: MessageSquareWarning,
+    label: '提示框',
+    description: '信息/警告/提示框',
+    template: '{{< callout type="info" title="提示" >}}\n在这里输入提示内容\n{{< /callout >}}\n',
+  },
+  {
+    icon: MousePointerClick,
+    label: '按钮',
+    description: '带样式的链接按钮',
+    template: '{{< button url="/link" text="按钮文字" style="primary" >}}\n',
+  },
+  {
+    icon: ChevronDownIcon,
+    label: '折叠面板',
+    description: '点击展开的折叠内容',
+    template: '{{< details summary="点击展开" >}}\n折叠的内容在这里\n{{< /details >}}\n',
+  },
+  {
+    icon: Minus,
+    label: '分割线',
+    description: '装饰性分割线',
+    template: '{{< divider >}}\n',
+  },
+  {
+    icon: ExternalLink,
+    label: '嵌入网页',
+    description: '通过 iframe 嵌入外部页面',
+    template: '{{< embed url="https://example.com" title="标题" height="400" >}}\n',
+  },
+  {
+    icon: FileCode2,
+    label: '代码块 (带标题)',
+    description: '带文件名标题的代码块',
+    template: '{{< codeblock lang="go" title="main.go" >}}\npackage main\n\nfunc main() {\n}\n{{< /codeblock >}}\n',
+  },
+  {
+    icon: Lock,
+    label: '付费内容',
+    description: '仅订阅者可见的区域',
+    template: '<!-- paid -->\n此处内容仅订阅者可见\n<!-- /paid -->\n',
+  },
+];
+
+// Paid block context menu items
+interface PaidMenuOption {
+  label: string;
+  tag: string;       // opening tag
+  closeTag: string;   // closing tag
+}
+
+const PAID_MENU_OPTIONS: PaidMenuOption[] = [
+  { label: '订阅可见 (通用)', tag: '<!-- paid -->', closeTag: '<!-- /paid -->' },
+  { label: '一次性付费可见', tag: '<!-- paid_once -->', closeTag: '<!-- /paid_once -->' },
+  { label: '铜牌及以上可见', tag: '<!-- paid tier=bronze -->', closeTag: '<!-- /paid -->' },
+  { label: '银牌及以上可见', tag: '<!-- paid tier=silver -->', closeTag: '<!-- /paid -->' },
+  { label: '金牌及以上可见', tag: '<!-- paid tier=gold -->', closeTag: '<!-- /paid -->' },
+  { label: '铂金可见', tag: '<!-- paid tier=platinum -->', closeTag: '<!-- /paid -->' },
+];
+
 export default function MarkdownEditor({ value, onChange, onSave, contentId }: MarkdownEditorProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const dragOverRef = useRef(false);
   const [uploading, setUploading] = useState(false);
+  const [blockMenuOpen, setBlockMenuOpen] = useState(false);
+  const blockMenuRef = useRef<HTMLDivElement>(null);
+
+  // Right-click context menu state
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; start: number; end: number } | null>(null);
+  const ctxMenuRef = useRef<HTMLDivElement>(null);
+
+  const insertBlock = useCallback(
+    (template: string) => {
+      const textarea = textareaRef.current;
+      if (!textarea) return;
+      const pos = textarea.selectionStart;
+      const before = value.substring(0, pos);
+      const after = value.substring(pos);
+      const needsNewline = before.length > 0 && before[before.length - 1] !== '\n';
+      const prefix = needsNewline ? '\n' : '';
+      const newValue = before + prefix + template + after;
+      onChange(newValue);
+      setBlockMenuOpen(false);
+      requestAnimationFrame(() => {
+        textarea.focus();
+        const newPos = pos + prefix.length + template.length;
+        textarea.setSelectionRange(newPos, newPos);
+      });
+    },
+    [value, onChange]
+  );
+
+  // Close block menu on outside click
+  useEffect(() => {
+    function handleClickOutside(e: MouseEvent) {
+      if (blockMenuRef.current && !blockMenuRef.current.contains(e.target as Node)) {
+        setBlockMenuOpen(false);
+      }
+    }
+    if (blockMenuOpen) {
+      document.addEventListener('mousedown', handleClickOutside);
+      return () => document.removeEventListener('mousedown', handleClickOutside);
+    }
+  }, [blockMenuOpen]);
+
+  // Close context menu on outside click / scroll
+  useEffect(() => {
+    if (!ctxMenu) return;
+    function handleDismiss(e: MouseEvent | Event) {
+      if (ctxMenuRef.current && !ctxMenuRef.current.contains(e.target as Node)) {
+        setCtxMenu(null);
+      }
+    }
+    document.addEventListener('mousedown', handleDismiss);
+    document.addEventListener('scroll', handleDismiss, true);
+    return () => {
+      document.removeEventListener('mousedown', handleDismiss);
+      document.removeEventListener('scroll', handleDismiss, true);
+    };
+  }, [ctxMenu]);
+
+  // Wrap selected text with paid tags
+  const wrapWithPaidTag = useCallback(
+    (option: PaidMenuOption) => {
+      if (!ctxMenu) return;
+      const { start, end } = ctxMenu;
+      const selected = value.substring(start, end);
+      const before = value.substring(0, start);
+      const after = value.substring(end);
+
+      // Ensure tags start on their own lines
+      const needsLeadingNL = before.length > 0 && before[before.length - 1] !== '\n';
+      const needsTrailingNL = after.length > 0 && after[0] !== '\n';
+
+      const wrapped =
+        (needsLeadingNL ? '\n' : '') +
+        option.tag + '\n' +
+        selected + '\n' +
+        option.closeTag +
+        (needsTrailingNL ? '\n' : '');
+
+      const newValue = before + wrapped + after;
+      onChange(newValue);
+      setCtxMenu(null);
+
+      requestAnimationFrame(() => {
+        const textarea = textareaRef.current;
+        if (textarea) {
+          textarea.focus();
+          // Place cursor right after the closing tag
+          const newPos = before.length + wrapped.length;
+          textarea.setSelectionRange(newPos, newPos);
+        }
+      });
+    },
+    [ctxMenu, value, onChange]
+  );
+
+  // Remove paid tags around the current selection / cursor
+  const removePaidTag = useCallback(() => {
+    if (!ctxMenu) return;
+    const { start } = ctxMenu;
+
+    // Find the nearest paid opening tag before the cursor
+    const beforeCursor = value.substring(0, start);
+    const openRe = /<!-- (paid(?:_once)?(?:\s+\w+=\S+)*) -->/g;
+    let lastOpen: { index: number; match: string; tagType: string } | null = null;
+    let m;
+    while ((m = openRe.exec(beforeCursor)) !== null) {
+      const tagType = m[1].startsWith('paid_once') ? 'paid_once' : 'paid';
+      lastOpen = { index: m.index, match: m[0], tagType };
+    }
+    if (!lastOpen) {
+      setCtxMenu(null);
+      return;
+    }
+
+    // Find the matching close tag after the open tag
+    const closeRe = new RegExp(`<!-- /${lastOpen.tagType} -->`);
+    const afterOpen = value.substring(lastOpen.index + lastOpen.match.length);
+    const closeMatch = closeRe.exec(afterOpen);
+    if (!closeMatch) {
+      setCtxMenu(null);
+      return;
+    }
+
+    const closeStart = lastOpen.index + lastOpen.match.length + closeMatch.index;
+    const closeEnd = closeStart + closeMatch[0].length;
+
+    // Extract the inner content (strip surrounding newlines from tags)
+    let innerStart = lastOpen.index + lastOpen.match.length;
+    let innerEnd = closeStart;
+    if (value[innerStart] === '\n') innerStart++;
+    if (value[innerEnd - 1] === '\n') innerEnd--;
+
+    const inner = value.substring(innerStart, innerEnd);
+
+    // Also trim the newline before the open tag and after the close tag
+    let removeStart = lastOpen.index;
+    let removeEnd = closeEnd;
+    if (removeStart > 0 && value[removeStart - 1] === '\n') removeStart--;
+    if (removeEnd < value.length && value[removeEnd] === '\n') removeEnd++;
+
+    const newValue = value.substring(0, removeStart) +
+      (removeStart > 0 ? '\n' : '') +
+      inner +
+      (removeEnd < value.length ? '\n' : '') +
+      value.substring(removeEnd);
+
+    onChange(newValue);
+    setCtxMenu(null);
+  }, [ctxMenu, value, onChange]);
+
+  // Handle right-click on textarea
+  const handleContextMenu = useCallback(
+    (e: React.MouseEvent<HTMLTextAreaElement>) => {
+      const textarea = textareaRef.current;
+      if (!textarea) return;
+
+      const start = textarea.selectionStart;
+      const end = textarea.selectionEnd;
+      const hasSelection = start !== end;
+
+      // Check if cursor is inside an existing paid block
+      const beforeCursor = value.substring(0, start);
+      const openCount = (beforeCursor.match(/<!-- paid(?:_once)?(?:\s+\w+=\S+)* -->/g) || []).length;
+      const closeCount = (beforeCursor.match(/<!-- \/paid(?:_once)? -->/g) || []).length;
+      const insidePaidBlock = openCount > closeCount;
+
+      // Only show our menu if there's a selection or cursor is in a paid block
+      if (!hasSelection && !insidePaidBlock) return;
+
+      e.preventDefault();
+
+      // Calculate position relative to the editor container
+      const rect = textarea.getBoundingClientRect();
+      setCtxMenu({
+        x: e.clientX - rect.left,
+        y: e.clientY - rect.top,
+        start,
+        end,
+      });
+    },
+    [value]
+  );
 
   const uploadImage = useCallback(
     async (file: File) => {
@@ -226,27 +515,109 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId }: M
             </button>
           );
         })}
+
+        {/* Block insert dropdown */}
+        <div className="relative" ref={blockMenuRef}>
+          <button
+            onClick={() => setBlockMenuOpen(!blockMenuOpen)}
+            title="插入内容块"
+            className="p-1.5 rounded hover:bg-bg-tertiary text-primary hover:text-primary transition-colors flex items-center gap-0.5 ml-1 border border-border-light"
+          >
+            <Plus size={14} />
+            <span className="text-xs font-medium">内容块</span>
+          </button>
+          {blockMenuOpen && (
+            <div className="absolute top-full left-0 mt-1 w-64 bg-white rounded-lg shadow-xl border border-border py-1 z-50 max-h-80 overflow-y-auto">
+              {BLOCK_INSERT_ITEMS.map((item) => {
+                const ItemIcon = item.icon;
+                return (
+                  <button
+                    key={item.label}
+                    onClick={() => insertBlock(item.template)}
+                    className="w-full text-left px-3 py-2 hover:bg-bg-secondary transition-colors flex items-start gap-2.5"
+                  >
+                    <ItemIcon size={16} className="mt-0.5 text-text-muted shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-text">{item.label}</div>
+                      <div className="text-xs text-text-muted">{item.description}</div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
         <div className="ml-auto flex items-center gap-1 text-xs text-text-muted px-2">
           {uploading ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} />}
           {uploading ? '上传中...' : '拖放或粘贴图片上传'}
         </div>
       </div>
 
-      {/* Textarea */}
-      <textarea
-        ref={textareaRef}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        onKeyDown={handleKeyDown}
-        onPaste={handlePaste}
-        onDragOver={handleDragOver}
-        onDragLeave={handleDragLeave}
-        onDrop={handleDrop}
-        placeholder="开始编写 Markdown 内容..."
-        spellCheck={false}
-        className="flex-1 w-full p-4 font-mono text-sm leading-relaxed text-text placeholder:text-text-muted resize-none focus:outline-none bg-white"
-        style={{ tabSize: 2 }}
-      />
+      {/* Textarea wrapper (for positioning the context menu) */}
+      <div className="relative flex-1 flex flex-col">
+        <textarea
+          ref={textareaRef}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          onKeyDown={handleKeyDown}
+          onPaste={handlePaste}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+          onContextMenu={handleContextMenu}
+          placeholder="开始编写 Markdown 内容..."
+          spellCheck={false}
+          className="flex-1 w-full p-4 font-mono text-sm leading-relaxed text-text placeholder:text-text-muted resize-none focus:outline-none bg-white"
+          style={{ tabSize: 2 }}
+        />
+
+        {/* Right-click context menu for paid blocks */}
+        {ctxMenu && (
+          <div
+            ref={ctxMenuRef}
+            className="absolute bg-white rounded-lg shadow-xl border border-border py-1 z-50 w-56"
+            style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          >
+            {ctxMenu.start !== ctxMenu.end && (
+              <>
+                <div className="px-3 py-1.5 text-xs font-medium text-text-muted border-b border-border">
+                  <Lock size={12} className="inline mr-1.5 -mt-0.5" />
+                  设为付费内容
+                </div>
+                {PAID_MENU_OPTIONS.map((option) => (
+                  <button
+                    key={option.tag}
+                    onClick={() => wrapWithPaidTag(option)}
+                    className="w-full text-left px-3 py-1.5 text-sm text-text hover:bg-bg-secondary transition-colors"
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </>
+            )}
+            {/* Show remove option when cursor is inside a paid block */}
+            {(() => {
+              const beforeCursor = value.substring(0, ctxMenu.start);
+              const openCount = (beforeCursor.match(/<!-- paid(?:_once)?(?:\s+\w+=\S+)* -->/g) || []).length;
+              const closeCount = (beforeCursor.match(/<!-- \/paid(?:_once)? -->/g) || []).length;
+              const insidePaid = openCount > closeCount;
+              if (!insidePaid) return null;
+              return (
+                <>
+                  {ctxMenu.start !== ctxMenu.end && <div className="border-t border-border my-1" />}
+                  <button
+                    onClick={removePaidTag}
+                    className="w-full text-left px-3 py-1.5 text-sm text-red-600 hover:bg-red-50 transition-colors"
+                  >
+                    移除付费标记
+                  </button>
+                </>
+              );
+            })()}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

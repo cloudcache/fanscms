@@ -86,7 +86,7 @@ type GitConfig struct {
 }
 
 type TemplateConfig struct {
-	Engine    string `yaml:"engine"`     // "go" or "handlebars"
+	Engine    string `yaml:"engine"`     // "go" (only Go html/template supported)
 	Theme     string `yaml:"theme"`      // active theme name
 	ThemesDir string `yaml:"themes_dir"` // default "./themes" (platform base themes)
 	OutputDir string `yaml:"output_dir"` // default "./public"

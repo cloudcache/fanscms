@@ -808,7 +808,7 @@ class ApiClient {
     data: {
       theme_mode: 'platform' | 'marketplace' | 'custom';
       theme_name: string;
-      theme_engine?: 'go' | 'handlebars';
+      theme_engine?: 'go';
       theme_id?: number;
     },
   ) {

@@ -1,12 +1,8 @@
 package template
 
 // NewEngine creates an Engine of the given type.
-// Supported types: "go" (default), "handlebars" / "ghost".
+// Currently only "go" is supported. The engineType parameter is kept for
+// forward-compatibility but always returns a GoEngine.
 func NewEngine(engineType string) Engine {
-	switch engineType {
-	case "handlebars", "ghost":
-		return NewHandlebarsEngine()
-	default:
-		return NewGoEngine()
-	}
+	return NewGoEngine()
 }

@@ -39,7 +39,7 @@ import (
 
 // SSGConfig holds all configuration needed by the SSG builder.
 type SSGConfig struct {
-	EngineType  string // "go" or "handlebars"
+	EngineType  string // "go" (only Go html/template supported)
 	ThemesDir   string
 	ActiveTheme string
 	OutputDir   string
@@ -1545,54 +1545,7 @@ func (b *SSGBuilder) renderMarkdown(raw string) string {
 	return buf.String()
 }
 
-// ---------------------------------------------------------------------------
-// Shortcode processing
-// ---------------------------------------------------------------------------
-
-func (b *SSGBuilder) processShortcodes(content string, ctx interface{}) (string, error) {
-	// Process {{< shortcode >}} patterns
-	result := content
-	for {
-		start := strings.Index(result, "{{<")
-		if start < 0 {
-			break
-		}
-		end := strings.Index(result[start:], ">}}")
-		if end < 0 {
-			break
-		}
-		end += start + 3
-
-		tag := strings.TrimSpace(result[start+3 : end-3])
-		parts := strings.Fields(tag)
-		if len(parts) == 0 {
-			result = result[:start] + result[end:]
-			continue
-		}
-
-		scName := parts[0]
-		scArgs := make(map[string]string)
-		for _, p := range parts[1:] {
-			kv := strings.SplitN(p, "=", 2)
-			if len(kv) == 2 {
-				scArgs[kv[0]] = strings.Trim(kv[1], `"'`)
-			}
-		}
-
-		tmplName := "shortcodes/" + scName + ".html"
-		if b.engine != nil && b.engine.HasTemplate(tmplName) {
-			rendered, err := b.engine.Render(tmplName, scArgs)
-			if err == nil {
-				result = result[:start] + rendered + result[end:]
-				continue
-			}
-		}
-
-		// Unknown shortcode — leave a comment
-		result = result[:start] + fmt.Sprintf("<!-- shortcode %q not found -->", scName) + result[end:]
-	}
-	return result, nil
-}
+// processShortcodes is now in shortcodes.go
 
 // ---------------------------------------------------------------------------
 // Helpers

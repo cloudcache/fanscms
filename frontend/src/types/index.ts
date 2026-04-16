@@ -349,7 +349,7 @@ export interface Tenant {
   cover_url?: string;
   accent_color: string;
   theme_mode: 'platform' | 'marketplace' | 'custom';
-  theme_engine: 'go' | 'handlebars';
+  theme_engine: 'go';
   theme_id?: number;
   theme_name: string;
   theme_params?: string;
@@ -405,7 +405,7 @@ export interface MarketplaceTheme {
   author_id?: number;
   author_name: string;
   version: string;
-  engine_type: 'go' | 'handlebars' | 'dual';
+  engine_type: 'go';
   source_format: 'native' | 'hugo' | 'ghost';
   category: string;
   tags?: string;

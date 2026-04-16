@@ -35,9 +35,6 @@ func (e *FriendlyError) String() string {
 // Go template error: "template: blog/layouts/partials/header.html:12: unexpected '}' in command"
 var goTemplateErrRe = regexp.MustCompile(`template:\s*(.+?):(\d+):\s*(.+)`)
 
-// Handlebars error: "raymond: partials/header: Parse error on line 8: ..."
-var handlebarsErrRe = regexp.MustCompile(`raymond:\s*(.+?):\s*[Pp]arse error on line (\d+):\s*(.*)`)
-
 // ParseBuildError converts a raw error into a creator-friendly description.
 func ParseBuildError(err error) *FriendlyError {
 	msg := err.Error()
@@ -50,17 +47,6 @@ func ParseBuildError(err error) *FriendlyError {
 			Title:  "模板语法错误",
 			Detail: fmt.Sprintf("文件 %s 第 %s 行: %s", m[1], m[2], m[3]),
 			Hint:   "请检查模板中的 {{ }} 标签是否正确闭合",
-		}
-	}
-
-	// Handlebars error
-	if m := handlebarsErrRe.FindStringSubmatch(msg); m != nil {
-		return &FriendlyError{
-			File:   m[1],
-			Line:   atoi(m[2]),
-			Title:  "Handlebars 模板错误",
-			Detail: fmt.Sprintf("文件 %s 第 %s 行: %s", m[1], m[2], m[3]),
-			Hint:   "请检查 Handlebars 模板语法",
 		}
 	}
 

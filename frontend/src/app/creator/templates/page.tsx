@@ -208,7 +208,7 @@ export default function CreatorTemplatesPage() {
               <div className="text-center">
                 <FileCode className="w-12 h-12 mx-auto mb-3 opacity-30" />
                 <p className="text-sm">Select a template file from the sidebar to edit</p>
-                <p className="text-xs mt-1">Supports Go Templates and Handlebars syntax</p>
+                <p className="text-xs mt-1">Supports Go html/template syntax</p>
               </div>
             </div>
           )}

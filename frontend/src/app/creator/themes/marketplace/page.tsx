@@ -127,9 +127,7 @@ export default function ThemeMarketplacePage() {
           className="px-3 py-2 border border-border rounded-lg text-xs"
         >
           <option value="">所有引擎</option>
-          <option value="go">Hugo/Go</option>
-          <option value="handlebars">Ghost/Handlebars</option>
-          <option value="dual">双引擎</option>
+          <option value="go">Go Template</option>
         </select>
 
         <select
