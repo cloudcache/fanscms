@@ -461,12 +461,17 @@ export interface PlanFeatures {
   visitor_plans: number;
   custom_pages: number;
   collaborators: number;
+  /** 0 = inherit global site_config default, -1 = unlimited, N = explicit MB cap */
+  max_import_size_mb: number;
+  /** 0 = inherit global site_config default, -1 = unlimited, N = explicit MB cap */
+  max_media_size_mb: number;
   custom_payment: boolean;
   custom_ads: boolean;
   custom_branding: boolean;
   paid_themes: boolean;
   api_access: boolean;
   priority_build: boolean;
+  multi_language: boolean;
 }
 
 export interface CreatorPlan {

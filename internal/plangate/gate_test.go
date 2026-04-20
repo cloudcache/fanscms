@@ -46,6 +46,15 @@ type testMedia struct {
 
 func (testMedia) TableName() string { return "media" }
 
+type testSiteConfig struct {
+	ID          uint   `gorm:"primaryKey;autoIncrement"`
+	ConfigKey   string `gorm:"uniqueIndex"`
+	ConfigValue string
+	ValueType   string
+}
+
+func (testSiteConfig) TableName() string { return "site_configs" }
+
 func setupTestDB(t *testing.T) *gorm.DB {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
@@ -59,6 +68,7 @@ func setupTestDB(t *testing.T) *gorm.DB {
 		&VisitorPlan{},
 		&testContent{},
 		&testMedia{},
+		&testSiteConfig{},
 	)
 
 	// Seed default Free plan
@@ -286,5 +296,83 @@ func TestParseFeatures(t *testing.T) {
 	}
 	if !f.MultiLanguage {
 		t.Error("expected multi_language=true")
+	}
+}
+
+// ──────────────────── ResolveMediaSizeBytes tests ────────────────────
+
+func TestResolveMediaSizeBytes_FallbackWhenNoPlanOrConfig(t *testing.T) {
+	db := setupTestDB(t)
+	// Tenant 1 on the free plan (no max_media_size_mb in features), no site_config row.
+	db.Create(&testTenant{ID: 1, Plan: "free", CreatorID: 100})
+
+	const fallback = 10 * 1024 * 1024
+	got := ResolveMediaSizeBytes(context.Background(), db, 1, fallback)
+	if got != fallback {
+		t.Errorf("expected fallback %d, got %d", fallback, got)
+	}
+}
+
+func TestResolveMediaSizeBytes_SiteConfigOverridesFallback(t *testing.T) {
+	db := setupTestDB(t)
+	db.Create(&testTenant{ID: 1, Plan: "free", CreatorID: 100})
+	db.Create(&testSiteConfig{ConfigKey: "platform.media.max_upload_size_mb", ConfigValue: "20", ValueType: "int"})
+
+	got := ResolveMediaSizeBytes(context.Background(), db, 1, 10*1024*1024)
+	want := int64(20 * 1024 * 1024)
+	if got != want {
+		t.Errorf("expected %d (20 MB from site_config), got %d", want, got)
+	}
+}
+
+func TestResolveMediaSizeBytes_PlanExplicitOverridesTakePriority(t *testing.T) {
+	db := setupTestDB(t)
+	// Plan with max_media_size_mb = 50 (overrides site_config of 20)
+	planID := uint(10)
+	db.Create(&CreatorPlan{
+		ID:        planID,
+		Name:      "Pro50",
+		Slug:      "pro50",
+		Features:  `{"storage_mb":5120,"custom_domains":1,"max_media_size_mb":50}`,
+		Status:    "active",
+		IsDefault: false,
+	})
+	db.Create(&testTenant{ID: 2, Plan: "pro50", PlanID: &planID, CreatorID: 200})
+	db.Create(&testSiteConfig{ConfigKey: "platform.media.max_upload_size_mb", ConfigValue: "20", ValueType: "int"})
+
+	got := ResolveMediaSizeBytes(context.Background(), db, 2, 10*1024*1024)
+	want := int64(50 * 1024 * 1024)
+	if got != want {
+		t.Errorf("expected %d (50 MB from plan), got %d", want, got)
+	}
+}
+
+func TestResolveMediaSizeBytes_PlanUnlimited(t *testing.T) {
+	db := setupTestDB(t)
+	planID := uint(11)
+	db.Create(&CreatorPlan{
+		ID:       planID,
+		Name:     "Enterprise",
+		Slug:     "enterprise",
+		Features: `{"storage_mb":-1,"custom_domains":-1,"max_media_size_mb":-1}`,
+		Status:   "active",
+	})
+	db.Create(&testTenant{ID: 3, Plan: "enterprise", PlanID: &planID, CreatorID: 300})
+
+	got := ResolveMediaSizeBytes(context.Background(), db, 3, 10*1024*1024)
+	if got != 0 {
+		t.Errorf("expected 0 (unlimited), got %d", got)
+	}
+}
+
+func TestResolveMediaSizeBytes_ZeroTenantIDUsesOnlySiteConfig(t *testing.T) {
+	db := setupTestDB(t)
+	db.Create(&testSiteConfig{ConfigKey: "platform.media.max_upload_size_mb", ConfigValue: "15", ValueType: "int"})
+
+	// tenantID=0 skips plan lookup entirely
+	got := ResolveMediaSizeBytes(context.Background(), db, 0, 10*1024*1024)
+	want := int64(15 * 1024 * 1024)
+	if got != want {
+		t.Errorf("expected %d (15 MB from site_config), got %d", want, got)
 	}
 }

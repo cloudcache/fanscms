@@ -1,6 +1,7 @@
 package importer
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -66,6 +67,19 @@ func (h *Handler) Upload(c *gin.Context) {
 		response.BadRequest(c, "缺少上传文件")
 		return
 	}
+
+	// Enforce per-plan / global import file size limit.
+	maxBytes := h.svc.GetMaxUploadSizeBytes(c.Request.Context(), tenant.ID)
+	if maxBytes > 0 && file.Size > maxBytes {
+		maxMB := maxBytes / (1024 * 1024)
+		fileMB := (file.Size + 1024*1024 - 1) / (1024 * 1024) // ceil
+		response.BadRequest(c, fmt.Sprintf(
+			"导入文件过大（%d MB），当前计划限制 %d MB。请升级套餐或联系管理员调整配额。",
+			fileMB, maxMB,
+		))
+		return
+	}
+
 	sourceType := c.PostForm("source_type")
 	artifact, err := h.svc.UploadArtifact(c.Request.Context(), tenant.ID, file, sourceType)
 	if err != nil {

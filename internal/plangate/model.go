@@ -111,14 +111,24 @@ func (VisitorSubscription) TableName() string { return "visitor_subscriptions" }
 // ──────────────────── Feature Definitions ────────────────────
 
 // PlanFeatures represents the parsed features JSON from a CreatorPlan.
-// Numeric fields: 0 = disabled, -1 = unlimited, N = limit.
+// Numeric fields: 0 = use global default, -1 = unlimited, N = explicit limit.
 // Boolean fields: true/false.
 type PlanFeatures struct {
-	StorageMB      int  `json:"storage_mb"`
-	CustomDomains  int  `json:"custom_domains"`
-	VisitorPlans   int  `json:"visitor_plans"`
-	CustomPages    int  `json:"custom_pages"`
-	Collaborators  int  `json:"collaborators"`
+	StorageMB        int  `json:"storage_mb"`
+	CustomDomains    int  `json:"custom_domains"`
+	VisitorPlans     int  `json:"visitor_plans"`
+	CustomPages      int  `json:"custom_pages"`
+	Collaborators    int  `json:"collaborators"`
+	// MaxImportSizeMB limits the import upload file size for this plan tier.
+	// 0  = fall back to platform.import.max_file_size_mb site_config.
+	// -1 = unlimited (no size check).
+	// N  = limit in megabytes (overrides the global default).
+	MaxImportSizeMB int `json:"max_import_size_mb"`
+	// MaxMediaSizeMB limits media/image uploads (media library + editor) for this plan tier.
+	// 0  = fall back to platform.media.max_upload_size_mb site_config.
+	// -1 = unlimited (no size check).
+	// N  = limit in megabytes (overrides the global default).
+	MaxMediaSizeMB int `json:"max_media_size_mb"`
 	CustomPayment  bool `json:"custom_payment"`
 	CustomAds      bool `json:"custom_ads"`
 	CustomBranding bool `json:"custom_branding"`

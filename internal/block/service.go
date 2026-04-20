@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"cms/internal/plangate"
 	"cms/pkg/storage"
 
 	"github.com/google/uuid"
@@ -189,6 +190,18 @@ func (MediaRecord) TableName() string { return "media" }
 // UploadImage validates and stores an image uploaded from the markdown editor.
 // It also creates a media record so the image can be served via /api/v1/media/:id/file.
 func (s *MarkdownService) UploadImage(ctx context.Context, contentID uint64, file multipart.File, header *multipart.FileHeader) (string, error) {
+	// Resolve tenant from content record early — needed for plan-aware size check.
+	var contentMeta struct {
+		AuthorID uint64 `gorm:"column:author_id"`
+		TenantID uint64 `gorm:"column:tenant_id"`
+	}
+	if err := s.db.Table("contents").
+		Select("author_id, tenant_id").
+		Where("id = ?", contentID).
+		Scan(&contentMeta).Error; err != nil {
+		return "", fmt.Errorf("load content meta: %w", err)
+	}
+
 	// Read first 512 bytes to detect MIME type from magic bytes.
 	buf := make([]byte, 512)
 	n, err := file.Read(buf)
@@ -199,6 +212,14 @@ func (s *MarkdownService) UploadImage(ctx context.Context, contentID uint64, fil
 
 	if !allowedImageMIME[mimeType] {
 		return "", fmt.Errorf("unsupported image type: %s", mimeType)
+	}
+
+	// Enforce per-plan / global media upload size limit.
+	const defaultImageFallback = 10 * 1024 * 1024 // 10 MB if no config
+	maxBytes := plangate.ResolveMediaSizeBytes(ctx, s.db, contentMeta.TenantID, defaultImageFallback)
+	if maxBytes > 0 && header.Size > maxBytes {
+		maxMB := maxBytes / (1024 * 1024)
+		return "", fmt.Errorf("image exceeds the %d MB upload limit for your plan. Please upgrade or contact the administrator", maxMB)
 	}
 
 	// Seek back to start so the full file can be saved.
@@ -233,18 +254,6 @@ func (s *MarkdownService) UploadImage(ctx context.Context, contentID uint64, fil
 
 	// Build the public URL based on the UUID (not the storage path).
 	publicURL := fmt.Sprintf("/api/v1/media/%s/file", fileUUID)
-
-	// Get uploader + tenant from content record.
-	var contentMeta struct {
-		AuthorID uint64 `gorm:"column:author_id"`
-		TenantID uint64 `gorm:"column:tenant_id"`
-	}
-	if err := s.db.Table("contents").
-		Select("author_id, tenant_id").
-		Where("id = ?", contentID).
-		Scan(&contentMeta).Error; err != nil {
-		return "", fmt.Errorf("load content meta: %w", err)
-	}
 
 	// Create a media record so the image can be served via /api/v1/media/:id/file.
 	record := &MediaRecord{

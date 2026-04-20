@@ -44,12 +44,15 @@ const DEFAULT_FEATURES: PlanFeatures = {
   visitor_plans: 0,
   custom_pages: 0,
   collaborators: 0,
+  max_import_size_mb: 0,
+  max_media_size_mb: 0,
   custom_payment: false,
   custom_ads: false,
   custom_branding: false,
   paid_themes: false,
   api_access: false,
   priority_build: false,
+  multi_language: false,
 };
 
 function parseFeatures(features: string | PlanFeatures): PlanFeatures {
@@ -483,6 +486,8 @@ export default function CreatorPlansPage() {
                     ['visitor_plans', '变现方案数', '创作者可创建的收费订阅方案数'],
                     ['custom_pages', '自定义页面', '创作者可创建的独立页面数'],
                     ['collaborators', '协作者', '创作者可邀请的协作者人数'],
+                    ['max_import_size_mb', '导入文件上限 (MB)', '0=继承全局配置，-1=不限，N=覆盖上限(MB)'],
+                    ['max_media_size_mb', '媒体上传上限 (MB)', '媒体库/编辑器图片单文件上限；0=继承全局配置，-1=不限'],
                   ] as [keyof PlanFeatures, string, string][]).map(([key, label, hint]) => (
                     <div key={key}>
                       <label className="block text-xs text-text-secondary mb-1" title={hint}>{label}</label>
@@ -511,6 +516,7 @@ export default function CreatorPlansPage() {
                     ['paid_themes', '付费主题', '创作者使用市场付费主题'],
                     ['api_access', 'API 访问', '创作者通过 API 管理内容'],
                     ['priority_build', '优先构建', '创作者站点构建任务优先队列'],
+                    ['multi_language', '多语言站点', '创作者开启站点多语言支持'],
                   ] as [keyof PlanFeatures, string, string][]).map(([key, label, hint]) => (
                     <label key={key} className="flex items-center gap-2 px-3 py-2 rounded-lg border border-border hover:bg-bg-secondary cursor-pointer transition-colors" title={hint}>
                       <input
