@@ -17,6 +17,7 @@ export interface AuthTokens {
 
 export interface Content {
   id: string;
+  tenant_id?: number;
   title: string;
   slug: string;
   excerpt?: string;
@@ -38,6 +39,8 @@ export interface Content {
   reading_time?: number;
   body?: string;
   admin_note?: string;
+  single_price?: number | null;
+  single_currency?: string;
 }
 
 export interface Author {
@@ -589,6 +592,7 @@ export interface VisitorPlan {
   trial_days: number;
   access_scope: 'all' | 'tagged';
   access_filter?: string;
+  tier_level: number;
   sort_order: number;
   highlight: boolean;
   status: 'active' | 'inactive' | 'archived';
@@ -610,4 +614,131 @@ export interface VisitorSubscription {
   created_at: string;
   updated_at: string;
   plan?: VisitorPlan;
+}
+
+export interface ContentPurchase {
+  id: number;
+  tenant_id: number;
+  content_id: number;
+  user_id: number;
+  order_id?: number;
+  amount: number;
+  currency: string;
+  status: 'pending_payment' | 'completed' | 'refunded';
+  purchased_at: string;
+  created_at: string;
+}
+
+export interface ContentPrice {
+  content_id: number;
+  single_price: number | null;
+  single_currency: string;
+  purchasable: boolean;
+}
+
+// ─── Wallet (灵) ──────────────────────────────────────────────────────────────
+
+export interface LingConfig {
+  name: string;
+  symbol: string;
+  exchange_rate: number;
+  min_recharge: number;
+  max_recharge: number;
+  creator_fee_rate: number;
+  withdrawal_fee_rate: number;
+  min_withdrawal: number;
+  withdrawal_require_approval: boolean;
+  withdrawal_auto_threshold: number;
+  visitor_pay_with_ling: boolean;
+}
+
+export interface WalletInfo {
+  id: number;
+  user_id: number;
+  balance: number;
+  total_recharged: number;
+  total_spent: number;
+  created_at: string;
+  updated_at: string;
+  username?: string;
+  email?: string;
+}
+
+export interface WalletTransaction {
+  id: number;
+  user_id: number;
+  amount: number;
+  balance_after: number;
+  type: string;
+  ref_type: string;
+  ref_id: number;
+  remark: string;
+  created_at: string;
+}
+
+export interface RechargeOrder {
+  id: number;
+  order_no: string;
+  user_id: number;
+  fiat_amount: number;
+  fiat_currency: string;
+  ling_amount: number;
+  exchange_rate: number;
+  payment_channel?: string;
+  provider_ref?: string;
+  status: 'pending' | 'paid' | 'failed' | 'cancelled';
+  paid_at?: string;
+  created_at: string;
+  checkout_url?: string;
+}
+
+export interface CreatorEarnings {
+  id: number;
+  creator_id: number;
+  tenant_id: number;
+  total_earned_ling: number;
+  available_ling: number;
+  frozen_ling: number;
+  total_platform_fee: number;
+  total_withdrawn_ling: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EarningRecord {
+  id: number;
+  creator_id: number;
+  tenant_id: number;
+  amount: number;
+  type: string;
+  ref_type: string;
+  ref_id: number;
+  platform_fee: number;
+  remark: string;
+  created_at: string;
+}
+
+export interface WithdrawalRequest {
+  id: number;
+  creator_id: number;
+  tenant_id: number;
+  ling_amount: number;
+  exchange_rate: number;
+  fiat_amount_gross: number;
+  withdrawal_fee_rate: number;
+  withdrawal_fee_fiat: number;
+  fiat_amount_net: number;
+  fiat_currency: string;
+  payment_channel?: string;
+  payment_account?: string;
+  status: 'pending' | 'approved' | 'rejected' | 'processing' | 'completed';
+  auto_approved: boolean;
+  admin_note?: string;
+  processed_by?: number;
+  processed_at?: string;
+  created_at: string;
+  updated_at: string;
+  tenant_slug?: string;
+  tenant_name?: string;
+  creator_username?: string;
 }

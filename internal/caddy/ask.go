@@ -50,6 +50,11 @@ func (v *AskValidator) Check(ctx context.Context, remoteIP string, domain string
 		return &AskDecision{Allowed: false, Reason: "suffix_not_allowed"}, nil
 	}
 
+	// Platform domain itself (bare + www + app) is always allowed.
+	if v.isPlatformDomain(domain) {
+		return &AskDecision{Allowed: true, Reason: "platform_domain"}, nil
+	}
+
 	var count int64
 	err := v.db.WithContext(ctx).
 		Table("tenant_domains AS td").
@@ -69,6 +74,25 @@ func (v *AskValidator) Check(ctx context.Context, remoteIP string, domain string
 		}
 	}
 	return &AskDecision{Allowed: true, Reason: "ok"}, nil
+}
+
+// isPlatformDomain returns true if the domain is the platform domain itself
+// or a well-known platform subdomain (www, app). These always get certificates
+// regardless of whether any tenant exists.
+func (v *AskValidator) isPlatformDomain(domain string) bool {
+	pd := strings.TrimSpace(strings.ToLower(v.cfg.PlatformDomain))
+	if pd == "" {
+		return false
+	}
+	// Bare domain: 263x.com
+	if domain == pd {
+		return true
+	}
+	// Well-known platform subdomains: www.263x.com, app.263x.com
+	if domain == "www."+pd || domain == "app."+pd {
+		return true
+	}
+	return false
 }
 
 func (v *AskValidator) allowPlatformSubdomain(ctx context.Context, domain string) (bool, error) {

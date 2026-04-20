@@ -72,6 +72,9 @@ type VisitorPlan struct {
 	AccessScope  string  `gorm:"type:varchar(20);default:all" json:"access_scope"` // all|tagged
 	AccessFilter *string `gorm:"type:json" json:"access_filter,omitempty"`
 
+	// Tier level: 0=generic subscription, 1+=ascending tier (higher sees lower)
+	TierLevel uint `gorm:"default:0" json:"tier_level"`
+
 	// Display
 	SortOrder uint   `gorm:"default:0" json:"sort_order"`
 	Highlight bool   `gorm:"default:false" json:"highlight"`
@@ -173,6 +176,7 @@ type CreateVisitorPlanRequest struct {
 	TrialDays    uint    `json:"trial_days"`
 	AccessScope  string  `json:"access_scope" binding:"required,oneof=all tagged"`
 	AccessFilter *string `json:"access_filter"`
+	TierLevel    uint    `json:"tier_level"`
 	SortOrder    uint    `json:"sort_order"`
 	Highlight    bool    `json:"highlight"`
 }
@@ -187,6 +191,7 @@ type UpdateVisitorPlanRequest struct {
 	TrialDays    *uint    `json:"trial_days"`
 	AccessScope  *string  `json:"access_scope" binding:"omitempty,oneof=all tagged"`
 	AccessFilter *string  `json:"access_filter"`
+	TierLevel    *uint    `json:"tier_level"`
 	SortOrder    *uint    `json:"sort_order"`
 	Highlight    *bool    `json:"highlight"`
 }

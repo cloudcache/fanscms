@@ -5,7 +5,7 @@ import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import ReactMarkdown from 'react-markdown';
 import { api } from '@/lib/api';
-import type { Content, Category, Tag, ContentVersion, ApiResponse } from '@/types';
+import type { Content, Category, Tag, ContentVersion, VisitorPlan, ApiResponse } from '@/types';
 import MarkdownEditor from '@/app/admin/contents/[id]/edit/MarkdownEditor';
 import {
   ArrowLeft,
@@ -16,6 +16,7 @@ import {
   ChevronDown,
   ChevronUp,
   RotateCcw,
+  DollarSign,
 } from 'lucide-react';
 
 const STATUS_LABELS: Record<string, string> = {
@@ -120,6 +121,15 @@ export default function CreatorEditContentPage() {
   const [versions, setVersions] = useState<ContentVersion[]>([]);
   const [showVersions, setShowVersions] = useState(false);
 
+  // Visitor plans for paid content tags
+  const [visitorPlans, setVisitorPlans] = useState<VisitorPlan[]>([]);
+
+  // Single-content pricing state
+  const [singlePrice, setSinglePrice] = useState<string>('');
+  const [singleCurrency, setSingleCurrency] = useState('CNY');
+  const [priceSaving, setPriceSaving] = useState(false);
+  const [priceSaved, setPriceSaved] = useState(false);
+
   // Save status
   const [saveStatus, setSaveStatus] = useState<'saved' | 'unsaved' | 'saving'>('saved');
   const [metaSaving, setMetaSaving] = useState(false);
@@ -149,6 +159,8 @@ export default function CreatorEditContentPage() {
         setLanguage(c.language || 'zh-CN');
         setCategoryIds(c.categories?.map((cat) => cat.id) || []);
         setTagIds(c.tags?.map((tag) => tag.id) || []);
+        if (c.single_price != null) setSinglePrice(String(c.single_price));
+        if (c.single_currency) setSingleCurrency(c.single_currency);
 
         const md = markdownRes.data?.content || '';
         setMarkdown(md);
@@ -156,6 +168,11 @@ export default function CreatorEditContentPage() {
 
         setCategories(catRes.data || []);
         setTags(tagRes.data || []);
+
+        // Load visitor plans for paid content tags
+        api.creatorGetVisitorPlans()
+          .then((res) => { if (!cancelled) setVisitorPlans(res.data || []); })
+          .catch(() => {});
       } catch (err) {
         console.error('Failed to load content:', err);
       } finally {
@@ -233,6 +250,22 @@ export default function CreatorEditContentPage() {
       console.error('Failed to update metadata:', err);
     } finally {
       setMetaSaving(false);
+    }
+  };
+
+  // Save single pricing
+  const handleSavePricing = async () => {
+    setPriceSaving(true);
+    setPriceSaved(false);
+    try {
+      const price = singlePrice.trim() === '' ? null : parseFloat(singlePrice);
+      await api.creatorUpdateContentPricing(id, price, singleCurrency);
+      setPriceSaved(true);
+      setTimeout(() => setPriceSaved(false), 2000);
+    } catch (err) {
+      console.error('Failed to save pricing:', err);
+    } finally {
+      setPriceSaving(false);
     }
   };
 
@@ -441,6 +474,56 @@ export default function CreatorEditContentPage() {
             </button>
           </div>
 
+          {/* Single-content pricing (show when markdown has <!-- paid_once -->) */}
+          {markdown.includes('<!-- paid_once -->') && (
+            <div className="bg-white rounded-xl border border-amber-200 mt-4 p-4 space-y-3">
+              <div className="flex items-center gap-2">
+                <DollarSign size={14} className="text-amber-600" />
+                <h2 className="text-sm font-semibold text-text">单篇定价</h2>
+              </div>
+              <p className="text-xs text-text-muted">
+                设置读者一次性解锁本文的价格，不设置则不支持单篇购买。
+              </p>
+              <div className="grid grid-cols-5 gap-2">
+                <div className="col-span-3">
+                  <label className="block text-xs font-medium text-text-secondary mb-1">价格</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={singlePrice}
+                    onChange={(e) => setSinglePrice(e.target.value)}
+                    placeholder="不设置"
+                    className="w-full h-9 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-amber-400 transition-colors"
+                  />
+                </div>
+                <div className="col-span-2">
+                  <label className="block text-xs font-medium text-text-secondary mb-1">货币</label>
+                  <select
+                    value={singleCurrency}
+                    onChange={(e) => setSingleCurrency(e.target.value)}
+                    className="w-full h-9 px-2 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-amber-400"
+                  >
+                    <option value="CNY">CNY</option>
+                    <option value="USD">USD</option>
+                    <option value="HKD">HKD</option>
+                  </select>
+                </div>
+              </div>
+              <button
+                onClick={handleSavePricing}
+                disabled={priceSaving}
+                className={`w-full py-2 text-sm font-medium rounded-lg transition-colors ${
+                  priceSaved
+                    ? 'bg-green-500 text-white'
+                    : 'bg-amber-500 text-white hover:bg-amber-600 disabled:opacity-50'
+                }`}
+              >
+                {priceSaving ? '保存中...' : priceSaved ? '已保存 ✓' : '保存定价'}
+              </button>
+            </div>
+          )}
+
           {/* Version history */}
           <div className="bg-white rounded-xl border border-border mt-4">
             <button
@@ -553,6 +636,7 @@ export default function CreatorEditContentPage() {
                 onChange={setMarkdown}
                 onSave={handleManualSave}
                 contentId={id}
+                visitorPlans={visitorPlans}
               />
             </div>
           )}

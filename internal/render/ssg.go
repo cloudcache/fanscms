@@ -847,11 +847,29 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 	// Parse access tags to detect block-level paid sections
 	parsed := block.ParseAccessTags(processed)
 	hasPaidBlocks := false
+	hasPaidOnceBlocks := false
+	var tierSlugs []string
 	for _, sec := range parsed.Sections {
 		if sec.Access.Type == "paid" || sec.Access.Type == "paid_once" {
 			hasPaidBlocks = true
-			break
 		}
+		if sec.Access.Type == "paid_once" {
+			hasPaidOnceBlocks = true
+		}
+		if sec.Access.Tier != "" {
+			tierSlugs = append(tierSlugs, sec.Access.Tier)
+		}
+	}
+
+	// Resolve max tier_level from tier slugs (DB lookup)
+	var maxTierLevel uint
+	if len(tierSlugs) > 0 && b.tenantID > 0 {
+		var maxLevel uint
+		b.db.Raw(`
+			SELECT COALESCE(MAX(tier_level), 0) FROM visitor_plans
+			WHERE tenant_id = ? AND slug IN ? AND status = 'active'
+		`, b.tenantID, tierSlugs).Scan(&maxLevel)
+		maxTierLevel = maxLevel
 	}
 
 	// Determine if this page needs dual (blur/full) versions
@@ -965,7 +983,7 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 
 	// 3. Manifest entry
 	if b.manifestBuilder != nil {
-		b.manifestBuilder.AddProtected(relPath, c.ID, c.Visibility, c.RequiredTier, hasPaidBlocks)
+		b.manifestBuilder.AddProtected(relPath, c.ID, c.Visibility, c.RequiredTier, maxTierLevel, hasPaidBlocks, hasPaidOnceBlocks)
 	}
 
 	return nil

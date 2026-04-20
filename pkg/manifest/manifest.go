@@ -22,11 +22,13 @@ type Manifest struct {
 
 // Entry describes a single page in the build output.
 type Entry struct {
-	Protected    bool   `json:"protected"`
-	ContentID    uint64 `json:"content_id,omitempty"`
-	Visibility   string `json:"visibility,omitempty"`
-	RequiredTier string `json:"required_tier,omitempty"`
-	HasPaidBlocks bool  `json:"has_paid_blocks,omitempty"`
+	Protected          bool   `json:"protected"`
+	ContentID          uint64 `json:"content_id,omitempty"`
+	Visibility         string `json:"visibility,omitempty"`
+	RequiredTier       string `json:"required_tier,omitempty"`        // tier slug (legacy)
+	RequiredTierLevel  uint   `json:"required_tier_level,omitempty"`  // numeric tier level for V2 access-check
+	HasPaidBlocks      bool   `json:"has_paid_blocks,omitempty"`
+	HasPaidOnceBlocks  bool   `json:"has_paid_once_blocks,omitempty"` // true if page has <!-- paid_once --> blocks
 }
 
 // Builder accumulates entries during a build and writes the final manifest.
@@ -57,13 +59,15 @@ func (b *Builder) AddPublic(relPath string, contentID uint64) {
 }
 
 // AddProtected records a protected page (needs blur/full variants).
-func (b *Builder) AddProtected(relPath string, contentID uint64, visibility, requiredTier string, hasPaidBlocks bool) {
+func (b *Builder) AddProtected(relPath string, contentID uint64, visibility, requiredTier string, requiredTierLevel uint, hasPaidBlocks, hasPaidOnceBlocks bool) {
 	b.manifest.Entries[relPath] = Entry{
-		Protected:     true,
-		ContentID:     contentID,
-		Visibility:    visibility,
-		RequiredTier:  requiredTier,
-		HasPaidBlocks: hasPaidBlocks,
+		Protected:         true,
+		ContentID:         contentID,
+		Visibility:        visibility,
+		RequiredTier:      requiredTier,
+		RequiredTierLevel: requiredTierLevel,
+		HasPaidBlocks:     hasPaidBlocks,
+		HasPaidOnceBlocks: hasPaidOnceBlocks,
 	}
 }
 

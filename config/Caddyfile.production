@@ -10,10 +10,12 @@
 # Usage:
 #   caddy run --config /etc/caddy/Caddyfile
 #
-# Environment variables:
-#   CADDY_ASK_TOKEN — shared token for on-demand TLS check
-#   CMS_SERVER_ADDR — cms-server address for ask validation (default: cms-server:8080)
-#   CMS_ROUTER_ADDR — cms-router address (default: cms-router:9000)
+# Environment variables (必须设置):
+#   CADDY_ASK_TOKEN   — on-demand TLS 验证共享密钥 (与 config.yaml caddy.on_demand_ask_token 一致)
+#
+# Environment variables (可选，裸机默认 127.0.0.1):
+#   CMS_SERVER_ADDR   — cms-server 地址 (默认: 127.0.0.1:8080)
+#   CMS_ROUTER_ADDR   — cms-router 地址 (默认: 127.0.0.1:9000)
 
 {
 	# Disable Caddy's default HTTPS→HTTP redirect (Router handles this)
@@ -22,7 +24,7 @@
 	# On-demand TLS: Caddy asks cms-server before issuing a certificate for any domain.
 	# This prevents abuse (arbitrary domains requesting certs from Let's Encrypt).
 	on_demand_tls {
-		ask http://{$CMS_SERVER_ADDR:cms-server:8080}/api/v1/internal/caddy/on-demand-check?token={$CADDY_ASK_TOKEN}
+		ask http://{$CMS_SERVER_ADDR:127.0.0.1:8080}/api/v1/internal/caddy/on-demand-check?token={$CADDY_ASK_TOKEN}
 	}
 }
 
@@ -31,10 +33,10 @@ https:// {
 	tls {
 		on_demand
 	}
-	reverse_proxy {$CMS_ROUTER_ADDR:cms-router:9000}
+	reverse_proxy {$CMS_ROUTER_ADDR:127.0.0.1:9000}
 }
 
 # All HTTP traffic → cms-router (Router can decide to redirect to HTTPS)
 http:// {
-	reverse_proxy {$CMS_ROUTER_ADDR:cms-router:9000}
+	reverse_proxy {$CMS_ROUTER_ADDR:127.0.0.1:9000}
 }

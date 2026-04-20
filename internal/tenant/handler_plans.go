@@ -2,6 +2,7 @@ package tenant
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -9,11 +10,17 @@ import (
 	"time"
 
 	"cms/internal/plangate"
+	"cms/internal/wallet"
 	"cms/pkg/middleware"
 	"cms/pkg/response"
 
 	"github.com/gin-gonic/gin"
 )
+
+// SetWalletService wires the wallet service for ling-based visitor subscriptions.
+func (h *Handler) SetWalletService(svc *wallet.Service) {
+	h.walletSvc = svc
+}
 
 // ═══════════════════════════ Admin: Creator Plans ═══════════════════════════
 
@@ -346,6 +353,7 @@ func (h *Handler) CreatorCreateVisitorPlan(c *gin.Context) {
 		TrialDays:    req.TrialDays,
 		AccessScope:  req.AccessScope,
 		AccessFilter: req.AccessFilter,
+		TierLevel:    req.TierLevel,
 		SortOrder:    req.SortOrder,
 		Highlight:    req.Highlight,
 		Status:       "active",
@@ -413,6 +421,9 @@ func (h *Handler) CreatorUpdateVisitorPlan(c *gin.Context) {
 	}
 	if req.AccessFilter != nil {
 		vp.AccessFilter = req.AccessFilter
+	}
+	if req.TierLevel != nil {
+		vp.TierLevel = *req.TierLevel
 	}
 	if req.SortOrder != nil {
 		vp.SortOrder = *req.SortOrder
@@ -511,6 +522,19 @@ func (h *Handler) PublicListCreatorPlans(c *gin.Context) {
 	response.Success(c, plans)
 }
 
+// AdminListTenantVisitorPlans handles GET /admin/tenants/:id/visitor-plans
+// Returns all active visitor plans for a specific tenant (used by editor paid-content tags).
+func (h *Handler) AdminListTenantVisitorPlans(c *gin.Context) {
+	tenantID := c.Param("id")
+	var plans []plangate.VisitorPlan
+	if err := h.db.Where("tenant_id = ? AND status = ?", tenantID, "active").
+		Order("sort_order ASC, id ASC").Find(&plans).Error; err != nil {
+		response.InternalError(c, "查询访客计划失败")
+		return
+	}
+	response.Success(c, plans)
+}
+
 // PublicListVisitorPlans handles GET /site/:slug/plans
 func (h *Handler) PublicListVisitorPlans(c *gin.Context) {
 	t := h.resolveTenant(c)
@@ -598,9 +622,84 @@ func (h *Handler) VisitorSubscribe(c *gin.Context) {
 		return
 	}
 
-	// Paid plans: create order, return payment info
-	// The actual payment flow depends on the creator's payment gateway
-	// For now, create a pending order
+	// ── Ling payment path ─────────────────────────────────────────────────────
+	// Attempt ling deduction when: walletSvc is set, global flag is on,
+	// and this tenant has NOT opted out.
+	if wsvc, ok := h.walletSvc.(*wallet.Service); ok {
+		cfg := wallet.LoadConfig(h.db)
+		if cfg.VisitorPayWithLing && !wallet.IsLingDisabledForTenant(h.db, t.ID) {
+			lingCost := cfg.FiatToLing(vp.Price)
+			if lingCost < 1 {
+				lingCost = 1
+			}
+			feeRate := wallet.ResolveCreatorFeeRate(h.db, t.ID, cfg.CreatorFeeRate)
+
+			// Insert visitor_subscription in pending state (gives us RefID for idempotency).
+			pendingSub := plangate.VisitorSubscription{
+				TenantID:  t.ID,
+				UserID:    userID,
+				PlanID:    vp.ID,
+				Status:    "pending_payment",
+				StartedAt: now,
+			}
+			if err := h.db.Create(&pendingSub).Error; err != nil {
+				response.InternalError(c, "创建订阅记录失败")
+				return
+			}
+
+			_, spendErr := wsvc.SpendForCreator(c.Request.Context(), wallet.SpendForCreatorInput{
+				PayerUserID: userID,
+				TenantID:    t.ID,
+				CreatorID:   t.CreatorID,
+				Gross:       lingCost,
+				FeeRate:     feeRate,
+				RefType:     wallet.RefTypeVisitorSubscription,
+				RefID:       pendingSub.ID,
+			})
+			if spendErr != nil {
+				// Roll back the pending subscription on payment failure.
+				h.db.Delete(&pendingSub)
+				if errors.Is(spendErr, wallet.ErrInsufficientBalance) {
+					c.JSON(http.StatusPaymentRequired, gin.H{
+						"code":    40200,
+						"message": fmt.Sprintf("灵余额不足，需 %d 灵", lingCost),
+						"data":    gin.H{"required_ling": lingCost},
+					})
+					return
+				}
+				response.InternalError(c, "灵扣款失败: "+spendErr.Error())
+				return
+			}
+
+			// Calculate expiry (mirrors activateVisitorSubscription logic).
+			var expiresAt *time.Time
+			switch vp.BillingCycle {
+			case "monthly":
+				t2 := now.AddDate(0, 1, 0)
+				expiresAt = &t2
+			case "quarterly":
+				t2 := now.AddDate(0, 3, 0)
+				expiresAt = &t2
+			case "yearly":
+				t2 := now.AddDate(1, 0, 0)
+				expiresAt = &t2
+			}
+
+			h.db.Model(&pendingSub).Updates(map[string]interface{}{
+				"status":     "active",
+				"expires_at": expiresAt,
+			})
+
+			response.Success(c, gin.H{
+				"subscription": pendingSub,
+				"ling_amount":  lingCost,
+				"message":      "订阅成功（灵扣款）",
+			})
+			return
+		}
+	}
+
+	// ── Gateway payment path (fallback / ling disabled) ────────────────────────
 	orderNo := fmt.Sprintf("VSO-%s", strings.ReplaceAll(time.Now().Format("20060102150405.000"), ".", ""))
 
 	extraJSON, _ := json.Marshal(map[string]interface{}{

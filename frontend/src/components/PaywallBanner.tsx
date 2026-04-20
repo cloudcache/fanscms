@@ -1,11 +1,14 @@
 'use client';
 
-import { Lock } from 'lucide-react';
+import { Lock, Zap } from 'lucide-react';
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 
 export default function PaywallBanner() {
   const { isLoggedIn } = useAuth();
+  const pathname = usePathname();
+  const returnUrl = encodeURIComponent(pathname);
 
   return (
     <div className="paywall-block">
@@ -21,14 +24,22 @@ export default function PaywallBanner() {
         {isLoggedIn ? (
           <>
             <p className="text-text-secondary text-sm max-w-md">
-              您当前的订阅方案不包含此内容，升级订阅以解锁全部内容。
+              您当前的订阅方案不包含此内容，升级订阅或充值灵后即可解锁。
             </p>
-            <Link
-              href="/subscribe"
-              className="inline-flex items-center px-6 py-2.5 bg-primary text-white rounded-full font-medium text-sm hover:bg-primary-hover transition-colors"
-            >
-              查看订阅方案
-            </Link>
+            <div className="flex items-center gap-3 flex-wrap justify-center">
+              <Link
+                href="/subscribe"
+                className="inline-flex items-center px-6 py-2.5 bg-primary text-white rounded-full font-medium text-sm hover:bg-primary-hover transition-colors"
+              >
+                查看订阅方案
+              </Link>
+              <Link
+                href={`/wallet/recharge?return=${returnUrl}`}
+                className="inline-flex items-center gap-1.5 px-6 py-2.5 border border-indigo-300 text-indigo-600 rounded-full font-medium text-sm hover:bg-indigo-50 transition-colors"
+              >
+                <Zap className="w-4 h-4" /> 充值灵
+              </Link>
+            </div>
           </>
         ) : (
           <>

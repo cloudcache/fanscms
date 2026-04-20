@@ -89,12 +89,24 @@ var (
 	ErrGatewayNotConfigured = errors.New("payment gateway not configured")
 )
 
+// RechargeProcessor is an optional hook invoked from processPayment when the
+// incoming order_no does not match an entry in the `orders` table. This lets
+// the wallet package handle recharge_orders webhooks without cross-package
+// dependencies at the import level.
+type RechargeProcessor interface {
+	// HandleRechargeWebhook returns (handled, error). handled=true means the
+	// order_no was a recharge and has been processed (successfully or not);
+	// handled=false means the caller should fall back to its normal lookup.
+	HandleRechargeWebhook(ctx context.Context, payload *PaymentWebhookPayload) (bool, error)
+}
+
 // Service contains business logic for subscriptions, orders, and products.
 type Service struct {
-	db            *gorm.DB
-	repo          *Repository
-	webhookSecret string
-	registry      *payment.Registry
+	db                *gorm.DB
+	repo              *Repository
+	webhookSecret     string
+	registry          *payment.Registry
+	rechargeProcessor RechargeProcessor
 }
 
 // NewService creates a new subscription Service.
@@ -105,6 +117,11 @@ func NewService(db *gorm.DB, webhookSecret string, registry *payment.Registry) *
 		webhookSecret: webhookSecret,
 		registry:      registry,
 	}
+}
+
+// SetRechargeProcessor installs the wallet recharge hook.
+func (s *Service) SetRechargeProcessor(p RechargeProcessor) {
+	s.rechargeProcessor = p
 }
 
 // ---- Product operations ----
@@ -357,6 +374,15 @@ func (s *Service) ProcessVerifiedPayment(ctx context.Context, payload *PaymentWe
 }
 
 func (s *Service) processPayment(ctx context.Context, payload *PaymentWebhookPayload) error {
+	// Recharge hook runs first: if the order_no belongs to a recharge_orders row,
+	// the wallet package handles it end-to-end and we stop here.
+	if s.rechargeProcessor != nil {
+		handled, hErr := s.rechargeProcessor.HandleRechargeWebhook(ctx, payload)
+		if handled {
+			return hErr
+		}
+	}
+
 	order, err := s.repo.FindOrderByOrderNo(payload.OrderNo)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {

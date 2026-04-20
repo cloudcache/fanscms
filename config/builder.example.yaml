@@ -1,0 +1,25 @@
+# LookingGlass CMS — Builder Configuration
+# Copy to builder.yaml and modify values for your environment.
+# Supports environment variable expansion: ${VAR_NAME}
+
+database:
+  dsn: "DB_USER:YOUR_DB_PASSWORD@tcp(127.0.0.1:3306)/cms?charset=utf8mb4&parseTime=True&loc=Local"
+  max_open_conns: 20
+  max_idle_conns: 5
+
+rabbitmq:
+  url: "amqp://guest:guest@127.0.0.1:5672/"
+
+git:
+  repo_base_path: "./repos"
+
+build:
+  output_path: "./public"
+  content_path: "./content-files"
+  tmp_path: "./tmp"
+  worker_count: 4
+  timeout: 5m
+
+template:
+  themes_dir: "./themes"
+  tenant_data_root: "./data/tenants"

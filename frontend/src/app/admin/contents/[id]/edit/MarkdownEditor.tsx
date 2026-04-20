@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useCallback, useEffect, useState } from 'react';
+import { useRef, useCallback, useEffect, useState, useMemo } from 'react';
 import {
   Bold,
   Italic,
@@ -24,12 +24,14 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import type { VisitorPlan } from '@/types';
 
 interface MarkdownEditorProps {
   value: string;
   onChange: (value: string) => void;
   onSave: () => void;
   contentId?: string;
+  visitorPlans?: VisitorPlan[];
 }
 
 interface ToolbarAction {
@@ -140,21 +142,39 @@ interface PaidMenuOption {
   closeTag: string;   // closing tag
 }
 
-const PAID_MENU_OPTIONS: PaidMenuOption[] = [
+// System-level paid options (always available)
+const SYSTEM_PAID_OPTIONS: PaidMenuOption[] = [
   { label: '订阅可见 (通用)', tag: '<!-- paid -->', closeTag: '<!-- /paid -->' },
   { label: '一次性付费可见', tag: '<!-- paid_once -->', closeTag: '<!-- /paid_once -->' },
-  { label: '铜牌及以上可见', tag: '<!-- paid tier=bronze -->', closeTag: '<!-- /paid -->' },
-  { label: '银牌及以上可见', tag: '<!-- paid tier=silver -->', closeTag: '<!-- /paid -->' },
-  { label: '金牌及以上可见', tag: '<!-- paid tier=gold -->', closeTag: '<!-- /paid -->' },
-  { label: '铂金可见', tag: '<!-- paid tier=platinum -->', closeTag: '<!-- /paid -->' },
 ];
 
-export default function MarkdownEditor({ value, onChange, onSave, contentId }: MarkdownEditorProps) {
+// Build paid menu options from system defaults + creator's visitor plans
+function buildPaidMenuOptions(plans?: VisitorPlan[]): PaidMenuOption[] {
+  const options = [...SYSTEM_PAID_OPTIONS];
+  if (plans && plans.length > 0) {
+    const activePlans = plans
+      .filter((p) => p.status === 'active')
+      .sort((a, b) => (a.tier_level || 0) - (b.tier_level || 0));
+    for (const plan of activePlans) {
+      options.push({
+        label: `${plan.name} 及以上可见`,
+        tag: `<!-- paid tier=${plan.slug} -->`,
+        closeTag: '<!-- /paid -->',
+      });
+    }
+  }
+  return options;
+}
+
+export default function MarkdownEditor({ value, onChange, onSave, contentId, visitorPlans }: MarkdownEditorProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const dragOverRef = useRef(false);
   const [uploading, setUploading] = useState(false);
   const [blockMenuOpen, setBlockMenuOpen] = useState(false);
   const blockMenuRef = useRef<HTMLDivElement>(null);
+
+  // Build paid menu options from visitor plans
+  const paidMenuOptions = useMemo(() => buildPaidMenuOptions(visitorPlans), [visitorPlans]);
 
   // Right-click context menu state
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; start: number; end: number } | null>(null);
@@ -585,7 +605,7 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId }: M
                   <Lock size={12} className="inline mr-1.5 -mt-0.5" />
                   设为付费内容
                 </div>
-                {PAID_MENU_OPTIONS.map((option) => (
+                {paidMenuOptions.map((option) => (
                   <button
                     key={option.tag}
                     onClick={() => wrapWithPaidTag(option)}

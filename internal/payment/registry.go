@@ -30,16 +30,82 @@ func (r *Registry) SetPlatformGateway(gw Gateway) {
 	r.platform[gw.Name()] = gw
 }
 
-// GetPlatformGateway returns a platform gateway by name ("stripe" or "paypal").
+// GetPlatformGateway returns a platform gateway by name ("stripe", "paypal", or "x402").
+// It first tries to load the configuration from the site_configs DB table (admin-managed),
+// then falls back to any in-memory gateway registered via SetPlatformGateway (deprecated).
 func (r *Registry) GetPlatformGateway(name string) (Gateway, error) {
+	// Try DB-backed config first (admin-managed, takes precedence over config.yaml)
+	if gw, err := r.loadPlatformGatewayFromDB(name); err == nil {
+		return gw, nil
+	}
+
+	// Fall back to in-memory gateway (set via SetPlatformGateway, e.g. from config.yaml bootstrap)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-
 	gw, ok := r.platform[name]
 	if !ok {
 		return nil, fmt.Errorf("payment: platform gateway %q not configured", name)
 	}
 	return gw, nil
+}
+
+// loadPlatformGatewayFromDB reads the platform gateway configuration from the
+// site_configs table and instantiates the appropriate Gateway implementation.
+// Keys used: payment.provider, payment.stripe.*, payment.paypal.*, payment.x402.*
+func (r *Registry) loadPlatformGatewayFromDB(provider string) (Gateway, error) {
+	if r.db == nil {
+		return nil, fmt.Errorf("no db available")
+	}
+
+	// Helper: read a single site_config value by key
+	getValue := func(key string) string {
+		var val string
+		r.db.Table("site_configs").
+			Select("config_value").
+			Where("config_key = ?", key).
+			Scan(&val)
+		return val
+	}
+
+	switch provider {
+	case "stripe":
+		sk := getValue("payment.stripe.secret_key")
+		if sk == "" {
+			return nil, fmt.Errorf("payment: stripe secret_key not set in site_configs")
+		}
+		ws := getValue("payment.stripe.webhook_secret")
+		return NewStripeGateway(sk, ws), nil
+
+	case "paypal":
+		clientID := getValue("payment.paypal.client_id")
+		secret := getValue("payment.paypal.client_secret")
+		if clientID == "" || secret == "" {
+			return nil, fmt.Errorf("payment: paypal credentials not set in site_configs")
+		}
+		sandboxStr := getValue("payment.paypal.sandbox")
+		sandbox := sandboxStr == "true"
+		webhookID := getValue("payment.paypal.webhook_id")
+		return NewPayPalGateway(clientID, secret, sandbox, webhookID), nil
+
+	case "x402":
+		address := getValue("payment.x402.recipient_address")
+		if address == "" {
+			return nil, fmt.Errorf("payment: x402 recipient_address not set in site_configs")
+		}
+		chain := getValue("payment.x402.chain")
+		if chain == "" {
+			chain = "base"
+		}
+		facilitator := getValue("payment.x402.facilitator_url")
+		return NewX402Gateway(X402Config{
+			RecipientAddress: address,
+			Chain:            chain,
+			FacilitatorURL:   facilitator,
+		}), nil
+
+	default:
+		return nil, fmt.Errorf("payment: unsupported provider %q", provider)
+	}
 }
 
 // creatorPaymentConfig represents the payment_gateway section in a tenant's

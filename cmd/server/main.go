@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"cms/internal/moderation"
 	"cms/internal/payment"
 	"cms/internal/plangate"
+	"cms/internal/purchase"
 	"cms/internal/reaction"
 	"cms/internal/render"
 	"cms/internal/siteconfig"
@@ -30,6 +32,7 @@ import (
 	tmpl "cms/internal/template"
 	"cms/internal/tenant"
 	"cms/internal/user"
+	"cms/internal/wallet"
 	"cms/pkg/middleware"
 	"cms/pkg/mq"
 	"cms/pkg/storage"
@@ -180,22 +183,11 @@ func main() {
 	taxonomyService := taxonomy.NewTaxonomyService(categoryRepo, tagRepo)
 	commentService := comment.NewCommentService(commentRepo, &cfg.Comment)
 	reactionService := reaction.NewReactionService(reactionRepo, db)
+	// Platform payment gateways are configured by admin via /admin/configs (stored in site_configs table).
+	// No gateway credentials should be placed in config.yaml.
+	// GetPlatformGateway() reads dynamically from DB on each call.
 	webhookSecret := os.Getenv("PAYMENT_WEBHOOK_SECRET")
 	paymentRegistry := payment.NewRegistry(db)
-	if cfg.Payment.Stripe.SecretKey != "" {
-		paymentRegistry.SetPlatformGateway(payment.NewStripeGateway(cfg.Payment.Stripe.SecretKey, cfg.Payment.Stripe.WebhookSecret))
-	}
-	if cfg.Payment.PayPal.ClientID != "" && cfg.Payment.PayPal.ClientSecret != "" {
-		paymentRegistry.SetPlatformGateway(payment.NewPayPalGateway(cfg.Payment.PayPal.ClientID, cfg.Payment.PayPal.ClientSecret, cfg.Payment.PayPal.Sandbox, cfg.Payment.PayPal.WebhookID))
-	}
-	if cfg.Payment.X402.RecipientAddress != "" {
-		paymentRegistry.SetPlatformGateway(payment.NewX402Gateway(payment.X402Config{
-			RecipientAddress: cfg.Payment.X402.RecipientAddress,
-			Chain:            cfg.Payment.X402.Chain,
-			FacilitatorURL:   cfg.Payment.X402.FacilitatorURL,
-			VerifyEndpoint:   cfg.Payment.X402.VerifyEndpoint,
-		}))
-	}
 	subscriptionService := subscription.NewService(db, webhookSecret, paymentRegistry)
 	auditService := audit.NewService(db)
 	siteConfigService := siteconfig.NewService(db)
@@ -282,6 +274,20 @@ func main() {
 	// Build system (API endpoints + webhook)
 	buildHandler := build.NewHandler(db, buildPublisher, cfg.Template.OutputDir)
 	webhookHandler := build.NewWebhookHandler(db, buildPublisher)
+	purchaseHandler := purchase.NewHandler(db)
+
+	// Wallet (灵 / Ling) system
+	walletService := wallet.NewService(db)
+	walletHandler := wallet.NewHandler(walletService)
+	walletAdminConfigHandler := wallet.NewAdminConfigHandler(db)
+	rechargeService := wallet.NewRechargeService(db, walletService, paymentRegistry)
+	rechargeHandler := wallet.NewRechargeHandler(rechargeService)
+
+	// Install recharge webhook hook on subscription service.
+	subscriptionService.SetRechargeProcessor(&rechargeWebhookAdapter{rs: rechargeService})
+
+	// Wire wallet service into purchase and tenant handlers (P3: ling deduction).
+	purchaseHandler.SetWalletService(walletService)
 
 	// Creator system
 	creatorService := creator.NewCreatorService(db, tenantFS)
@@ -293,6 +299,7 @@ func main() {
 	// Pass nil for caddy manager — cms-router now handles all tenant routing.
 	// Tenant handler's caddy operations (AddDomainBinding, RemoveDomain, etc.) will be silently skipped.
 	tenantHandler := tenant.NewHandler(tenantService, db, cfg.Template.ThemesDir, cfg.Server.PlatformDomain, markdownService, buildPublisher, featureGate, nil, tenantFS)
+	tenantHandler.SetWalletService(walletService)
 
 	// Setup Gin
 	if cfg.Server.Mode == "release" {
@@ -361,6 +368,11 @@ func main() {
 	buildHandler.RegisterRoutes(creatorGroup, adminGroup)
 	webhookHandler.RegisterRoutes(publicGroup)
 	tenantHandler.RegisterRoutes(creatorGroup, publicGroup, adminGroup, authedGroup)
+	purchaseHandler.RegisterRoutes(creatorGroup, authedGroup, publicGroup)
+	walletHandler.RegisterRoutes(authedGroup, creatorGroup, adminGroup)
+	walletHandler.RegisterWithdrawalRoutes(creatorGroup, adminGroup)
+	walletAdminConfigHandler.RegisterRoutes(adminGroup)
+	rechargeHandler.RegisterRoutes(authedGroup)
 
 	// Internal routes (no auth, uses internal key)
 	internal := v1.Group("/internal")
@@ -443,20 +455,7 @@ func main() {
 				return
 			}
 
-			// 4. Check visitor subscription: any active subscription for this tenant grants access (V1)
-			var activeCount int64
-			db.Raw(`
-				SELECT COUNT(*) FROM visitor_subscriptions
-				WHERE tenant_id = ? AND user_id = ? AND status = 'active'
-				  AND (expires_at IS NULL OR expires_at > NOW())
-			`, tenantID, userID).Scan(&activeCount)
-
-			if activeCount > 0 {
-				c.JSON(http.StatusOK, gin.H{"allowed": true, "reason": "active_subscription"})
-				return
-			}
-
-			// 5. Check if user is the tenant creator (creators always see their own content)
+			// 4. Check if user is the tenant creator (creators always see their own content)
 			var creatorID uint64
 			db.Raw("SELECT creator_id FROM tenants WHERE id = ? AND deleted_at IS NULL", tenantID).Scan(&creatorID)
 			if creatorID > 0 && creatorID == userID {
@@ -464,13 +463,60 @@ func main() {
 				return
 			}
 
-			// 6. Check admin/superadmin role
+			// 5. Check admin/superadmin role
 			if claims.Role == "admin" || claims.Role == "superadmin" {
 				c.JSON(http.StatusOK, gin.H{"allowed": true, "reason": "admin"})
 				return
 			}
 
-			c.JSON(http.StatusOK, gin.H{"allowed": false, "reason": "no_subscription"})
+			// 6. One-time purchase check: if content has paid_once blocks
+			hasPaidOnce := c.Query("has_paid_once") == "true"
+			if hasPaidOnce {
+				var purchaseCount int64
+				db.Raw(`
+					SELECT COUNT(*) FROM content_purchases
+					WHERE tenant_id = ? AND content_id = ? AND user_id = ? AND status = 'completed'
+				`, tenantID, contentID, userID).Scan(&purchaseCount)
+				if purchaseCount > 0 {
+					c.JSON(http.StatusOK, gin.H{"allowed": true, "reason": "purchased"})
+					return
+				}
+			}
+
+			// 7. Subscription + tier check
+			requiredTierStr := c.DefaultQuery("required_tier", "0")
+			var requiredTier uint64
+			fmt.Sscanf(requiredTierStr, "%d", &requiredTier)
+
+			if requiredTier == 0 {
+				// Generic subscription: any active subscription grants access
+				var activeCount int64
+				db.Raw(`
+					SELECT COUNT(*) FROM visitor_subscriptions
+					WHERE tenant_id = ? AND user_id = ? AND status = 'active'
+					  AND (expires_at IS NULL OR expires_at > NOW())
+				`, tenantID, userID).Scan(&activeCount)
+				if activeCount > 0 {
+					c.JSON(http.StatusOK, gin.H{"allowed": true, "reason": "active_subscription"})
+					return
+				}
+			} else {
+				// Tier check: visitor's plan tier_level must >= required_tier
+				var qualifiedCount int64
+				db.Raw(`
+					SELECT COUNT(*) FROM visitor_subscriptions vs
+					JOIN visitor_plans vp ON vp.id = vs.plan_id
+					WHERE vs.tenant_id = ? AND vs.user_id = ? AND vs.status = 'active'
+					  AND (vs.expires_at IS NULL OR vs.expires_at > NOW())
+					  AND vp.tier_level >= ?
+				`, tenantID, userID, requiredTier).Scan(&qualifiedCount)
+				if qualifiedCount > 0 {
+					c.JSON(http.StatusOK, gin.H{"allowed": true, "reason": "tier_qualified"})
+					return
+				}
+			}
+
+			c.JSON(http.StatusOK, gin.H{"allowed": false, "reason": "no_access"})
 		})
 	}
 
@@ -484,4 +530,19 @@ func main() {
 	if err := r.Run(addr); err != nil {
 		log.Fatalf("server failed: %v", err)
 	}
+}
+
+// rechargeWebhookAdapter bridges wallet.RechargeService → subscription.RechargeProcessor
+// interface, keeping the two packages decoupled.
+type rechargeWebhookAdapter struct {
+	rs *wallet.RechargeService
+}
+
+func (a *rechargeWebhookAdapter) HandleRechargeWebhook(ctx context.Context, payload *subscription.PaymentWebhookPayload) (bool, error) {
+	return a.rs.HandleRechargeWebhookData(ctx, wallet.WebhookPayload{
+		OrderNo: payload.OrderNo,
+		TradeNo: payload.TradeNo,
+		Status:  payload.Status,
+		PaidAt:  payload.PaidAt,
+	})
 }

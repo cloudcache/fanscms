@@ -79,6 +79,12 @@ export default function MembershipPage() {
       setSuccessPlanName(plan.name);
     } catch (err) {
       if (err instanceof ApiError) {
+        // Insufficient ling balance → redirect to recharge with return URL (decision #3).
+        if (err.code === 40200) {
+          const returnUrl = encodeURIComponent(`/u/${username}/membership`);
+          router.push(`/wallet/recharge?return=${returnUrl}`);
+          return;
+        }
         const messages: Record<number, string> = {
           40901: '你已订阅该计划',
           40401: '计划不存在或已下架',

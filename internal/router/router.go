@@ -115,7 +115,12 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 
 	// 7b. Protected page → access decision
-	if r.checkAccess(req, tenant.ID, entry.ContentID) {
+	if r.checkAccess(req, accessCheckParams{
+		TenantID:          tenant.ID,
+		ContentID:         entry.ContentID,
+		RequiredTierLevel: entry.RequiredTierLevel,
+		HasPaidOnceBlocks: entry.HasPaidOnceBlocks,
+	}) {
 		r.serveFile(w, req, tenant.Slug, filepath.Join("protected", "full", p))
 	} else {
 		r.serveFile(w, req, tenant.Slug, filepath.Join("protected", "blur", p))
