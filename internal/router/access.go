@@ -9,13 +9,22 @@ import (
 	"strings"
 )
 
+// accessCheckParams holds the parameters extracted from a manifest entry
+// for the backend access-check call.
+type accessCheckParams struct {
+	TenantID          uint64
+	ContentID         uint64
+	RequiredTierLevel uint
+	HasPaidOnceBlocks bool
+}
+
 // checkAccess determines whether the current request has permission to view
 // the full version of a protected page. It extracts the visitor's JWT token
 // and calls the cms-server internal access-check API.
 //
 // On any error (timeout, network, bad response) it returns false,
 // causing the router to serve the blur version (fail-safe).
-func (r *Router) checkAccess(req *http.Request, tenantID, contentID uint64) bool {
+func (r *Router) checkAccess(req *http.Request, params accessCheckParams) bool {
 	token := extractToken(req)
 	if token == "" {
 		return false // anonymous → blur
@@ -24,8 +33,8 @@ func (r *Router) checkAccess(req *http.Request, tenantID, contentID uint64) bool
 	ctx, cancel := context.WithTimeout(req.Context(), r.cfg.AccessCheckTimeout)
 	defer cancel()
 
-	url := fmt.Sprintf("http://%s/api/v1/internal/router/access-check?tenant_id=%d&content_id=%d",
-		r.cfg.BackendAddr, tenantID, contentID)
+	url := fmt.Sprintf("http://%s/api/v1/internal/router/access-check?tenant_id=%d&content_id=%d&required_tier=%d&has_paid_once=%v",
+		r.cfg.BackendAddr, params.TenantID, params.ContentID, params.RequiredTierLevel, params.HasPaidOnceBlocks)
 
 	checkReq, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {

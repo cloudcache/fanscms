@@ -61,7 +61,7 @@ export default function TenantsPage() {
 
   // Theme form
   const [themeMode, setThemeMode] = useState<'platform' | 'marketplace' | 'custom'>('platform');
-  const [themeEngine, setThemeEngine] = useState<'go' | 'handlebars'>('go');
+  const [themeEngine, setThemeEngine] = useState<'go'>('go');
   const [themeName, setThemeName] = useState('');
 
   const fetchTenants = useCallback(async () => {
@@ -460,11 +460,10 @@ export default function TenantsPage() {
                     <label className="block text-sm font-medium text-text mb-2">渲染引擎</label>
                     <select
                       value={themeEngine}
-                      onChange={(e) => setThemeEngine(e.target.value as 'go' | 'handlebars')}
+                      onChange={(e) => setThemeEngine(e.target.value as 'go')}
                       className="w-full h-10 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
                     >
                       <option value="go">Go Template</option>
-                      <option value="handlebars">Handlebars</option>
                     </select>
                   </div>
                   <div>

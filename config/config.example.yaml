@@ -1,6 +1,12 @@
+# LookingGlass CMS — Server Configuration
+# Copy to config.yaml and modify values for your environment.
+# Supports environment variable expansion: ${VAR_NAME}
+
 server:
   port: 8080
-  mode: debug  # debug | release
+  mode: debug                    # debug | release
+  platform_domain: "263x.com"    # platform root domain for subdomain tenant resolution
+  internal_key: ""               # shared secret for internal API calls (router→server)
 
 database:
   dsn: "DB_USER:YOUR_DB_PASSWORD@tcp(127.0.0.1:3306)/cms?charset=utf8mb4&parseTime=True&loc=Local"
@@ -9,12 +15,12 @@ database:
   conn_max_lifetime: 300s
 
 jwt:
-  secret: "CHANGE_ME_TO_A_RANDOM_SECRET"
+  secret: "CHANGE_ME_TO_A_RANDOM_SECRET"   # openssl rand -hex 32
   access_token_ttl: 15m
   refresh_token_ttl: 168h
 
 storage:
-  driver: local  # local | s3
+  driver: local                  # local | s3
   local:
     base_path: ./storage
   s3:
@@ -26,8 +32,8 @@ content_file:
   base_path: ./content-files
 
 media:
-  max_image_size: 10485760   # 10MB
-  max_video_size: 524288000  # 500MB
+  max_image_size: 10485760       # 10MB
+  max_video_size: 524288000      # 500MB
   allowed_image_types:
     - image/jpeg
     - image/png
@@ -44,8 +50,48 @@ comment:
   moderation_required: true
 
 cache:
-  driver: memory  # memory | redis
+  driver: memory                 # memory | redis
   redis:
     addr: "${REDIS_ADDR}"
     ttl_content: 300s
     ttl_static: 86400s
+
+template:
+  engine: go                     # only "go" (html/template) supported
+  theme: default
+  themes_dir: ./themes
+  output_dir: ./public
+  base_url: "http://localhost:8080"
+  per_page: 20
+
+tenant_data:
+  tenant_data_root: ./data/tenants
+
+rabbitmq:
+  url: "amqp://guest:guest@127.0.0.1:5672/"
+  enabled: false                 # false = fallback to in-process build
+
+git:
+  repo_base_path: ./repos
+
+caddy:
+  enabled: false                 # true to enable Caddy TLS integration
+  admin_api: "http://localhost:2019"
+  backend_addr: "localhost:8080"
+  frontend_addr: "localhost:3000"
+  public_root: "./public"
+  static_bindings:
+    - domain: "app.263x.com"
+      tenant_slug: ""            # empty → reverse proxy to frontend_addr (Next.js admin)
+    - domain: "263x.com"
+      tenant_slug: "platform"    # non-empty → serve static site from public/@platform
+  on_demand_enabled: true        # enable on-demand TLS for tenant custom domains
+  on_demand_ask_url: ""          # auto-generated if empty: http://{backend_addr}/api/v1/internal/caddy/on-demand-check
+  on_demand_ask_token: ""        # shared token between Caddy and cms-server (openssl rand -hex 32)
+  on_demand_rate_limit: 60       # ask requests per minute per source IP
+  on_demand_allowed_ips: []      # restrict ask endpoint to specific IPs/CIDRs
+  on_demand_allow_suffix: []     # only issue certs for domains ending with these suffixes
+
+# 平台支付网关配置由管理员在后台 UI 设置（后台 > 支付设置），无需在此配置文件中填写。
+# 配置存储在数据库 site_configs 表中，运行 migration 018 后可从后台直接管理。
+# 创作者收取访客订阅费的支付网关由各创作者在创作者中心自行配置。

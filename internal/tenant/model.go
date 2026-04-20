@@ -28,7 +28,7 @@ type Tenant struct {
 
 	// Theme
 	ThemeMode   string  `json:"theme_mode" gorm:"type:enum('platform','marketplace','custom');default:'platform'"`
-	ThemeEngine string  `json:"theme_engine" gorm:"type:enum('go','handlebars');default:'go'"`
+	ThemeEngine string  `json:"theme_engine" gorm:"type:varchar(20);default:'go'"`
 	ThemeID     *uint64 `json:"theme_id"`
 	ThemeName   string  `json:"theme_name" gorm:"type:varchar(128);default:'default'"`
 	ThemeParams *string `json:"theme_params" gorm:"type:json"`
@@ -112,7 +112,7 @@ type ThemeMarketplace struct {
 	Version   string  `json:"version" gorm:"type:varchar(20);default:'1.0.0'"`
 	Changelog *string `json:"changelog" gorm:"type:text"`
 
-	EngineType    string  `json:"engine_type" gorm:"type:enum('go','handlebars','dual');default:'go'"`
+	EngineType    string  `json:"engine_type" gorm:"type:varchar(20);default:'go'"`
 	SourceFormat  string  `json:"source_format" gorm:"type:enum('native','hugo','ghost');default:'native'"`
 	MinCMSVersion *string `json:"min_cms_version" gorm:"type:varchar(20)"`
 
@@ -226,7 +226,7 @@ type UpdateSiteRequest struct {
 // UpdateDesignRequest is the body for PUT /creator/site/design
 type UpdateDesignRequest struct {
 	ThemeMode   *string `json:"theme_mode" binding:"omitempty,oneof=platform marketplace custom"`
-	ThemeEngine *string `json:"theme_engine" binding:"omitempty,oneof=go handlebars"`
+	ThemeEngine *string `json:"theme_engine" binding:"omitempty,oneof=go"`
 	ThemeName   *string `json:"theme_name" binding:"omitempty,max=128"`
 	ThemeParams *string `json:"theme_params"`
 	CustomCSS   *string `json:"custom_css"`
@@ -291,7 +291,7 @@ type UpdateModerationRequest struct {
 // UpdateTenantThemeRequest is the body for PUT /admin/tenants/:id/theme
 type UpdateTenantThemeRequest struct {
 	ThemeMode   string  `json:"theme_mode" binding:"required,oneof=platform marketplace custom"`
-	ThemeEngine *string `json:"theme_engine" binding:"omitempty,oneof=go handlebars"`
+	ThemeEngine *string `json:"theme_engine" binding:"omitempty,oneof=go"`
 	ThemeName   string  `json:"theme_name" binding:"required,max=128"`
 	ThemeID     *uint64 `json:"theme_id"`
 }

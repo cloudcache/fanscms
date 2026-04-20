@@ -1,0 +1,341 @@
+package wallet
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"net/http"
+	"strconv"
+	"time"
+
+	"cms/pkg/middleware"
+	"cms/pkg/response"
+
+	"github.com/gin-gonic/gin"
+)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Request / response types
+// ─────────────────────────────────────────────────────────────────────────────
+
+// CreateWithdrawalRequest is the payload for POST /creator/withdraw.
+type CreateWithdrawalRequest struct {
+	LingAmount     uint64  `json:"ling_amount"      binding:"required,min=1"`
+	PaymentChannel *string `json:"payment_channel"`
+	PaymentAccount *string `json:"payment_account"`
+}
+
+// AdminRejectWithdrawalRequest carries optional admin note.
+type AdminRejectWithdrawalRequest struct {
+	AdminNote string `json:"admin_note"`
+}
+
+// Withdrawal-specific errors.
+var (
+	ErrWithdrawalBelowMin    = errors.New("withdrawal: amount below minimum")
+	ErrWithdrawalNotFound    = errors.New("withdrawal: request not found")
+	ErrWithdrawalWrongStatus = errors.New("withdrawal: cannot operate on this status")
+)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Routes — appended to Handler.RegisterRoutes
+// ─────────────────────────────────────────────────────────────────────────────
+
+// RegisterWithdrawalRoutes adds withdrawal endpoints. Call after RegisterRoutes.
+func (h *Handler) RegisterWithdrawalRoutes(creatorGroup, adminGroup *gin.RouterGroup) {
+	creatorGroup.POST("/withdraw", h.CreateWithdrawal)
+	creatorGroup.GET("/withdrawals", h.ListMyWithdrawals)
+
+	adminGroup.GET("/withdrawals", h.AdminListWithdrawals)
+	adminGroup.PUT("/withdrawals/:id/approve", h.AdminApproveWithdrawal)
+	adminGroup.PUT("/withdrawals/:id/reject", h.AdminRejectWithdrawal)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Creator: POST /creator/withdraw
+// ─────────────────────────────────────────────────────────────────────────────
+
+// CreateWithdrawal creates a withdrawal request and freezes the earnings.
+// When the amount is within the auto-approval threshold and manual approval is
+// not required, the request is immediately finalized (status = completed).
+func (h *Handler) CreateWithdrawal(c *gin.Context) {
+	uid, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+
+	var req CreateWithdrawalRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	tenantID, err := resolveTenantIDForCreator(h.db, uid)
+	if err != nil {
+		response.NotFound(c, "未找到创作者站点")
+		return
+	}
+
+	cfg := LoadConfig(h.db)
+
+	// Minimum check.
+	if cfg.MinWithdrawal > 0 && req.LingAmount < cfg.MinWithdrawal {
+		response.BadRequest(c, fmt.Sprintf("提现金额不能低于 %d 灵", cfg.MinWithdrawal))
+		return
+	}
+
+	// Verify available earnings (pre-flight; FreezeEarnings does the atomic check).
+	earn, err := h.svc.GetOrCreateEarnings(c.Request.Context(), tenantID, uid)
+	if err != nil {
+		response.InternalError(c, "读取收益失败")
+		return
+	}
+	if earn.AvailableLing < req.LingAmount {
+		response.BadRequest(c, fmt.Sprintf("可提现灵不足，当前可用 %d 灵", earn.AvailableLing))
+		return
+	}
+
+	// Calculate fiat amounts.
+	rate := cfg.ExchangeRate
+	if rate <= 0 {
+		rate = 1.0
+	}
+	feeRate := cfg.WithdrawalFeeRate
+	fiatGross := math.Round(float64(req.LingAmount)/rate*100) / 100
+	fiatFee := math.Round(fiatGross*feeRate*100) / 100
+	fiatNet := fiatGross - fiatFee
+
+	// Create the withdrawal request row.
+	wr := WithdrawalRequest{
+		CreatorID:         uid,
+		TenantID:          tenantID,
+		LingAmount:        req.LingAmount,
+		ExchangeRate:      rate,
+		FiatAmountGross:   fiatGross,
+		WithdrawalFeeRate: feeRate,
+		WithdrawalFeeFiat: fiatFee,
+		FiatAmountNet:     fiatNet,
+		FiatCurrency:      "CNY",
+		PaymentChannel:    req.PaymentChannel,
+		PaymentAccount:    req.PaymentAccount,
+		Status:            WithdrawalStatusPending,
+	}
+	if err := h.db.WithContext(c.Request.Context()).Create(&wr).Error; err != nil {
+		response.InternalError(c, "创建提现申请失败")
+		return
+	}
+
+	// Freeze earnings atomically.
+	if _, err := h.svc.FreezeEarnings(c.Request.Context(), tenantID, req.LingAmount); err != nil {
+		// Roll back the DB row if freeze fails.
+		h.db.Delete(&wr)
+		if errors.Is(err, ErrInsufficientEarnings) {
+			response.BadRequest(c, "可提现灵不足")
+			return
+		}
+		response.InternalError(c, "冻结收益失败: "+err.Error())
+		return
+	}
+
+	// Auto-approval: no manual approval required AND amount within threshold.
+	autoApprove := !cfg.WithdrawalRequireApproval &&
+		(cfg.WithdrawalAutoThreshold == 0 || req.LingAmount <= cfg.WithdrawalAutoThreshold)
+	if autoApprove {
+		if _, err := h.svc.FinalizeWithdrawal(c.Request.Context(), tenantID, req.LingAmount); err == nil {
+			now := time.Now()
+			h.db.Model(&wr).Updates(map[string]interface{}{
+				"status":       WithdrawalStatusCompleted,
+				"auto_approved": true,
+				"processed_at": now,
+			})
+			wr.Status = WithdrawalStatusCompleted
+			wr.AutoApproved = true
+		}
+	}
+
+	c.JSON(http.StatusCreated, response.Response{
+		Code:    0,
+		Message: "success",
+		Data:    wr,
+	})
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Creator: GET /creator/withdrawals
+// ─────────────────────────────────────────────────────────────────────────────
+
+// ListMyWithdrawals handles GET /creator/withdrawals.
+func (h *Handler) ListMyWithdrawals(c *gin.Context) {
+	uid, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	tenantID, err := resolveTenantIDForCreator(h.db, uid)
+	if err != nil {
+		response.NotFound(c, "未找到创作者站点")
+		return
+	}
+
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	perPage, _ := strconv.Atoi(c.DefaultQuery("per_page", "20"))
+	if page < 1 {
+		page = 1
+	}
+	if perPage < 1 || perPage > 100 {
+		perPage = 20
+	}
+	status := c.Query("status")
+
+	q := h.db.Model(&WithdrawalRequest{}).Where("tenant_id = ?", tenantID)
+	if status != "" {
+		q = q.Where("status = ?", status)
+	}
+	var total int64
+	q.Count(&total)
+	var rows []WithdrawalRequest
+	q.Order("id DESC").Offset((page - 1) * perPage).Limit(perPage).Find(&rows)
+
+	response.SuccessWithMeta(c, rows, &response.Meta{Page: page, PerPage: perPage, Total: total})
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Admin: GET /admin/withdrawals
+// ─────────────────────────────────────────────────────────────────────────────
+
+// AdminListWithdrawals handles GET /admin/withdrawals.
+func (h *Handler) AdminListWithdrawals(c *gin.Context) {
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	perPage, _ := strconv.Atoi(c.DefaultQuery("per_page", "20"))
+	if page < 1 {
+		page = 1
+	}
+	if perPage < 1 || perPage > 100 {
+		perPage = 20
+	}
+	status := c.Query("status")
+
+	q := h.db.Table("withdrawal_requests wr").
+		Joins("JOIN tenants t ON t.id = wr.tenant_id AND t.deleted_at IS NULL").
+		Joins("LEFT JOIN users u ON u.id = wr.creator_id").
+		Select("wr.*, t.slug AS tenant_slug, t.name AS tenant_name, u.username AS creator_username")
+	if status != "" {
+		q = q.Where("wr.status = ?", status)
+	}
+
+	var total int64
+	q.Count(&total)
+
+	var rows []struct {
+		WithdrawalRequest
+		TenantSlug      *string `json:"tenant_slug"`
+		TenantName      *string `json:"tenant_name"`
+		CreatorUsername *string `json:"creator_username"`
+	}
+	q.Order("wr.id DESC").Offset((page - 1) * perPage).Limit(perPage).Scan(&rows)
+
+	response.SuccessWithMeta(c, rows, &response.Meta{Page: page, PerPage: perPage, Total: total})
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Admin: PUT /admin/withdrawals/:id/approve
+// ─────────────────────────────────────────────────────────────────────────────
+
+// AdminApproveWithdrawal finalizes a pending withdrawal.
+func (h *Handler) AdminApproveWithdrawal(c *gin.Context) {
+	adminUID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || id == 0 {
+		response.BadRequest(c, "无效的提现申请 ID")
+		return
+	}
+
+	var wr WithdrawalRequest
+	if err := h.db.First(&wr, id).Error; err != nil {
+		response.NotFound(c, "提现申请不存在")
+		return
+	}
+	if wr.Status != WithdrawalStatusPending {
+		response.BadRequest(c, fmt.Sprintf("当前状态 %s 无法审批", wr.Status))
+		return
+	}
+
+	// Finalize: move frozen ling to withdrawn total.
+	if _, err := h.svc.FinalizeWithdrawal(c.Request.Context(), wr.TenantID, wr.LingAmount); err != nil {
+		response.InternalError(c, "结算失败: "+err.Error())
+		return
+	}
+
+	now := time.Now()
+	h.db.Model(&wr).Updates(map[string]interface{}{
+		"status":       WithdrawalStatusCompleted,
+		"processed_by": adminUID,
+		"processed_at": now,
+	})
+	wr.Status = WithdrawalStatusCompleted
+	wr.ProcessedBy = &adminUID
+	wr.ProcessedAt = &now
+
+	response.Success(c, wr)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Admin: PUT /admin/withdrawals/:id/reject
+// ─────────────────────────────────────────────────────────────────────────────
+
+// AdminRejectWithdrawal unfreezes earnings and marks the request rejected.
+func (h *Handler) AdminRejectWithdrawal(c *gin.Context) {
+	adminUID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || id == 0 {
+		response.BadRequest(c, "无效的提现申请 ID")
+		return
+	}
+
+	var req AdminRejectWithdrawalRequest
+	_ = c.ShouldBindJSON(&req) // note optional; ignore bind error
+
+	var wr WithdrawalRequest
+	if err := h.db.First(&wr, id).Error; err != nil {
+		response.NotFound(c, "提现申请不存在")
+		return
+	}
+	if wr.Status != WithdrawalStatusPending {
+		response.BadRequest(c, fmt.Sprintf("当前状态 %s 无法拒绝", wr.Status))
+		return
+	}
+
+	// Return frozen ling to available.
+	if _, err := h.svc.UnfreezeEarnings(c.Request.Context(), wr.TenantID, wr.LingAmount); err != nil {
+		response.InternalError(c, "解冻失败: "+err.Error())
+		return
+	}
+
+	now := time.Now()
+	updates := map[string]interface{}{
+		"status":       WithdrawalStatusRejected,
+		"processed_by": adminUID,
+		"processed_at": now,
+	}
+	if req.AdminNote != "" {
+		updates["admin_note"] = req.AdminNote
+	}
+	h.db.Model(&wr).Updates(updates)
+	wr.Status = WithdrawalStatusRejected
+	wr.ProcessedBy = &adminUID
+	wr.ProcessedAt = &now
+	if req.AdminNote != "" {
+		wr.AdminNote = &req.AdminNote
+	}
+
+	response.Success(c, wr)
+}

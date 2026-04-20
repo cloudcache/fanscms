@@ -33,8 +33,8 @@ func New(cfg Config, db *gorm.DB) *Router {
 	r := &Router{
 		cfg:        cfg,
 		db:         db,
-		tenants:    newTenantCache(cfg.TenantCacheTTL),
-		manifests:  newManifestCache(cfg.PublicRoot, cfg.ManifestCacheTTL),
+		tenants:    newTenantCache(cfg.Cache.TenantTTL),
+		manifests:  newManifestCache(cfg.PublicRoot, cfg.Cache.ManifestTTL),
 		httpClient: &http.Client{Timeout: cfg.AccessCheckTimeout},
 	}
 
@@ -115,7 +115,12 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 
 	// 7b. Protected page → access decision
-	if r.checkAccess(req, tenant.ID, entry.ContentID) {
+	if r.checkAccess(req, accessCheckParams{
+		TenantID:          tenant.ID,
+		ContentID:         entry.ContentID,
+		RequiredTierLevel: entry.RequiredTierLevel,
+		HasPaidOnceBlocks: entry.HasPaidOnceBlocks,
+	}) {
 		r.serveFile(w, req, tenant.Slug, filepath.Join("protected", "full", p))
 	} else {
 		r.serveFile(w, req, tenant.Slug, filepath.Join("protected", "blur", p))

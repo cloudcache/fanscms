@@ -1,0 +1,22 @@
+# cms-router configuration
+
+listen: ":9000"
+
+database:
+  dsn: "cms:cms_password@tcp(127.0.0.1:3306)/cms?charset=utf8mb4&parseTime=True&loc=Local"
+  max_open_conns: 10
+  max_idle_conns: 5
+  conn_max_lifetime: 300s
+
+platform_domain: "localhost"
+public_root: "./public"
+backend_addr: "localhost:8080"
+frontend_addr: "localhost:3000"
+frontend_domains: []
+internal_key: ""
+
+cache:
+  tenant_ttl: 60s
+  manifest_ttl: 30s
+
+access_check_timeout: 3s

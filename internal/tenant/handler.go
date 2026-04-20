@@ -33,6 +33,7 @@ type Handler struct {
 	gate           *plangate.Gate
 	caddy          *caddy.Manager
 	tenantFS       *tenantfs.Manager
+	walletSvc      interface{} // *wallet.Service; stored as interface{} to avoid import cycle in this file
 }
 
 // NewHandler creates a new tenant handler.
@@ -129,6 +130,9 @@ func (h *Handler) RegisterRoutes(
 	adminGroup.POST("/tenants/:id/suspend", h.AdminSuspendTenant)
 	adminGroup.POST("/tenants/:id/unsuspend", h.AdminUnsuspendTenant)
 	adminGroup.PUT("/contents/:id/admin-note", h.AdminSetContentNote)
+
+	// --- Admin: Tenant Visitor Plans (for editor paid-content tags) ---
+	adminGroup.GET("/tenants/:id/visitor-plans", h.AdminListTenantVisitorPlans)
 
 	// --- Admin: Creator Plans ---
 	adminGroup.GET("/creator-plans", h.AdminListCreatorPlans)

@@ -45,6 +45,7 @@ export default function CreatorVisitorPlansPage() {
     billing_cycle: 'monthly',
     trial_days: 0,
     access_scope: 'all',
+    tier_level: 0,
     sort_order: 0,
     highlight: false,
   });
@@ -69,7 +70,8 @@ export default function CreatorVisitorPlansPage() {
     setEditingPlan(null);
     setForm({
       name: '', slug: '', description: '', price: 0, currency: 'CNY',
-      billing_cycle: 'monthly' as const, trial_days: 0, access_scope: 'all' as const, sort_order: 0, highlight: false,
+      billing_cycle: 'monthly' as const, trial_days: 0, access_scope: 'all' as const,
+      tier_level: 0, sort_order: 0, highlight: false,
     });
     setGateError('');
     setShowModal(true);
@@ -86,6 +88,7 @@ export default function CreatorVisitorPlansPage() {
       billing_cycle: plan.billing_cycle,
       trial_days: plan.trial_days,
       access_scope: plan.access_scope,
+      tier_level: plan.tier_level || 0,
       sort_order: plan.sort_order,
       highlight: plan.highlight,
     });
@@ -218,6 +221,7 @@ export default function CreatorVisitorPlansPage() {
                   <div className="flex gap-4 mt-2 text-xs text-text-muted">
                     <span>slug: {plan.slug}</span>
                     <span>范围: {plan.access_scope === 'all' ? '全部内容' : '指定标签'}</span>
+                    {(plan.tier_level ?? 0) > 0 && <span>等级: Lv.{plan.tier_level}</span>}
                     {plan.trial_days > 0 && <span>试用: {plan.trial_days}天</span>}
                   </div>
                 </div>
@@ -350,6 +354,20 @@ export default function CreatorVisitorPlansPage() {
                   <option value="all">全部付费内容</option>
                   <option value="tagged">指定标签/分类</option>
                 </select>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-text mb-1">会员等级</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={form.tier_level}
+                  onChange={(e) => setForm({ ...form, tier_level: parseInt(e.target.value) || 0 })}
+                  className="w-full px-3 py-2 border border-border rounded-lg bg-bg text-sm"
+                />
+                <p className="text-xs text-text-muted mt-1">
+                  0 = 通用订阅（无等级）。等级越高，可见低等级内容。用于在编辑器中标记「Lv.N 及以上可见」的付费段落。
+                </p>
               </div>
 
               <div className="grid grid-cols-2 gap-3">

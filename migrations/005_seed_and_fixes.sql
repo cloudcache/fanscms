@@ -1,6 +1,15 @@
--- Seed default marketplace themes: Blog (Hugo-style) and Magazine (Ghost-style)
--- Run: mysql -u cms -p cms < migrations/005_seed_marketplace_themes.sql
+-- 005_seed_and_fixes.sql: Fix visibility enum, per-tenant unique keys, seed default themes
+-- Merged from 005_seed_marketplace_themes.sql + 005_seed_themes.sql
 
+-- Add missing visibility enum values
+ALTER TABLE contents MODIFY COLUMN visibility ENUM('public','login_required','subscribed','subscribers_only','subscription_required','tier_required','purchased','hidden') NOT NULL DEFAULT 'public';
+
+-- Change slug uniqueness to per-tenant
+ALTER TABLE contents DROP INDEX uk_contents_slug, ADD UNIQUE KEY uk_tenant_slug (tenant_id, slug);
+ALTER TABLE categories DROP INDEX uk_categories_slug, ADD UNIQUE KEY uk_tenant_cat_slug (tenant_id, slug);
+ALTER TABLE tags DROP INDEX uk_tags_slug, ADD UNIQUE KEY uk_tenant_tag_slug (tenant_id, slug);
+
+-- Seed default themes in theme_marketplace
 INSERT INTO theme_marketplace (
     uuid, name, slug, description, long_description,
     author_name, version, engine_type, source_format,

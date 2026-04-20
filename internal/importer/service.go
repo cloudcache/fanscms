@@ -17,12 +17,17 @@ import (
 
 	"cms/internal/block"
 	"cms/internal/build"
+	"cms/internal/plangate"
 	"cms/internal/tenant"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+// defaultMaxImportSizeMB is the compile-time fallback used when neither the
+// site_configs key nor the per-plan override is set.
+const defaultMaxImportSizeMB = 50
 
 type Service struct {
 	db             *gorm.DB
@@ -103,6 +108,42 @@ func (s *Service) UploadArtifact(ctx context.Context, tenantID uint64, file *mul
 		return nil, err
 	}
 	return artifact, nil
+}
+
+// GetMaxUploadSizeBytes returns the effective import upload size limit (in bytes)
+// for the given tenant. Resolution order:
+//  1. Per-plan feature max_import_size_mb (0 = skip, -1 = unlimited → returns 0).
+//  2. Global site_config platform.import.max_file_size_mb.
+//  3. Compile-time defaultMaxImportSizeMB (50 MB).
+//
+// A return value of 0 means no limit is enforced.
+func (s *Service) GetMaxUploadSizeBytes(ctx context.Context, tenantID uint64) int64 {
+	// Resolve per-plan limit.
+	gate := plangate.NewGate(s.db)
+	if plan, err := gate.GetTenantPlan(ctx, tenantID); err == nil {
+		features, ferr := plangate.ParseFeatures(plan.Features)
+		if ferr == nil {
+			switch features.MaxImportSizeMB {
+			case -1:
+				return 0 // unlimited
+			case 0:
+				// fall through to global config
+			default:
+				return int64(features.MaxImportSizeMB) * 1024 * 1024
+			}
+		}
+	}
+
+	// Resolve global config from site_configs.
+	var val string
+	s.db.WithContext(ctx).
+		Raw(`SELECT config_value FROM site_configs WHERE config_key = 'platform.import.max_file_size_mb' LIMIT 1`).
+		Scan(&val)
+	if mb, err := strconv.Atoi(val); err == nil && mb > 0 {
+		return int64(mb) * 1024 * 1024
+	}
+
+	return int64(defaultMaxImportSizeMB) * 1024 * 1024
 }
 
 func (s *Service) CreateJob(ctx context.Context, tenantID uint64, userID uint64, req *CreateJobRequest) (*ImportJob, error) {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"cms/internal/config"
+	"cms/internal/plangate"
 	"cms/pkg/middleware"
 	"cms/pkg/storage"
 
@@ -40,6 +41,7 @@ type MediaService struct {
 	repo    *MediaRepository
 	storage *storage.LocalStorage
 	cfg     *config.MediaConfig
+	db      *gorm.DB
 }
 
 // NewMediaService creates a new MediaService.
@@ -48,6 +50,7 @@ func NewMediaService(repo *MediaRepository, st *storage.LocalStorage, cfg *confi
 		repo:    repo,
 		storage: st,
 		cfg:     cfg,
+		db:      repo.db,
 	}
 }
 
@@ -66,16 +69,16 @@ func (s *MediaService) Upload(ctx context.Context, tenantID uint64, uploaderID u
 		return nil, fmt.Errorf("unsupported file type: %s", detectedMIME)
 	}
 
-	// Enforce size limits based on detected type.
-	if strings.HasPrefix(detectedMIME, "image/") {
-		if s.cfg.MaxImageSize > 0 && header.Size > s.cfg.MaxImageSize {
-			return nil, fmt.Errorf("image exceeds maximum size of %d bytes", s.cfg.MaxImageSize)
-		}
-	}
+	// Enforce per-plan / global media upload size limit.
+	// For video the config fallback is MaxVideoSize; for everything else MaxImageSize.
+	fallback := s.cfg.MaxImageSize
 	if strings.HasPrefix(detectedMIME, "video/") {
-		if s.cfg.MaxVideoSize > 0 && header.Size > s.cfg.MaxVideoSize {
-			return nil, fmt.Errorf("video exceeds maximum size of %d bytes", s.cfg.MaxVideoSize)
-		}
+		fallback = s.cfg.MaxVideoSize
+	}
+	maxBytes := plangate.ResolveMediaSizeBytes(ctx, s.db, tenantID, fallback)
+	if maxBytes > 0 && header.Size > maxBytes {
+		maxMB := maxBytes / (1024 * 1024)
+		return nil, fmt.Errorf("file exceeds the %d MB upload limit for your plan. Please upgrade or contact the administrator", maxMB)
 	}
 
 	// Seek back to the beginning to read the full file.

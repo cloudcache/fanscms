@@ -112,7 +112,6 @@ export default function DesignSettingsPage() {
               className="w-full px-3 py-2 border border-border rounded-lg text-sm"
             >
               <option value="go">Go Template (Hugo 兼容)</option>
-              <option value="handlebars">Handlebars (Ghost 兼容)</option>
             </select>
           </div>
           <div>

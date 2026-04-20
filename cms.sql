@@ -21,7 +21,7 @@ SET @@SESSION.SQL_LOG_BIN= 0;
 -- GTID state at the beginning of the backup 
 --
 
-SET @@GLOBAL.GTID_PURGED=/*!80000 '+'*/ '0a91e77e-273e-11f1-8454-4f17855724b0:1-699';
+SET @@GLOBAL.GTID_PURGED=/*!80000 '+'*/ '0a91e77e-273e-11f1-8454-4f17855724b0:1-738';
 
 --
 -- Table structure for table `audit_logs`
@@ -119,7 +119,7 @@ CREATE TABLE `build_notifications` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT,
   `tenant_id` bigint unsigned NOT NULL,
   `build_id` bigint unsigned NOT NULL,
-  `type` enum('success','failure','rollback','warning') COLLATE utf8mb4_unicode_ci NOT NULL,
+  `type` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL,
   `title` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
   `detail` text COLLATE utf8mb4_unicode_ci COMMENT '含文件名、行号、错误描述',
   `is_read` tinyint(1) NOT NULL DEFAULT '0',
@@ -139,6 +139,87 @@ CREATE TABLE `build_notifications` (
 LOCK TABLES `build_notifications` WRITE;
 /*!40000 ALTER TABLE `build_notifications` DISABLE KEYS */;
 /*!40000 ALTER TABLE `build_notifications` ENABLE KEYS */;
+UNLOCK TABLES;
+
+--
+-- Table structure for table `caddy_apply_log`
+--
+
+DROP TABLE IF EXISTS `caddy_apply_log`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `caddy_apply_log` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `caddy_site_state_id` bigint unsigned DEFAULT NULL,
+  `action` enum('create','update','delete','reconcile','startup') COLLATE utf8mb4_unicode_ci NOT NULL,
+  `result` enum('success','failed','rollback') COLLATE utf8mb4_unicode_ci NOT NULL,
+  `caddy_validate_ok` tinyint(1) NOT NULL DEFAULT '0',
+  `caddy_reload_ok` tinyint(1) NOT NULL DEFAULT '0',
+  `detail_json` json DEFAULT NULL,
+  `error_message` text COLLATE utf8mb4_unicode_ci,
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  KEY `idx_caddy_apply_log_site` (`caddy_site_state_id`),
+  KEY `idx_caddy_apply_log_created` (`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Dumping data for table `caddy_apply_log`
+--
+
+LOCK TABLES `caddy_apply_log` WRITE;
+/*!40000 ALTER TABLE `caddy_apply_log` DISABLE KEYS */;
+/*!40000 ALTER TABLE `caddy_apply_log` ENABLE KEYS */;
+UNLOCK TABLES;
+
+--
+-- Table structure for table `caddy_site_state`
+--
+
+DROP TABLE IF EXISTS `caddy_site_state`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `caddy_site_state` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `source_type` enum('platform_subdomain','custom_domain') COLLATE utf8mb4_unicode_ci NOT NULL,
+  `tenant_id` bigint unsigned DEFAULT NULL,
+  `tenant_domain_id` bigint unsigned DEFAULT NULL,
+  `rendered_domain` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `normalized_domain` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `root_path` varchar(1024) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `desired_present` tinyint(1) NOT NULL DEFAULT '1',
+  `desired_hash` char(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `applied_hash` char(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `generation` bigint unsigned NOT NULL DEFAULT '0',
+  `last_applied_generation` bigint unsigned NOT NULL DEFAULT '0',
+  `last_apply_result` enum('unknown','success','failed','rollback') COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'unknown',
+  `last_error` text COLLATE utf8mb4_unicode_ci,
+  `last_applied_at` datetime(3) DEFAULT NULL,
+  `platform_tenant_id` bigint unsigned GENERATED ALWAYS AS ((case when (`source_type` = _utf8mb4'platform_subdomain') then `tenant_id` else NULL end)) VIRTUAL,
+  `custom_domain_ref` bigint unsigned GENERATED ALWAYS AS ((case when (`source_type` = _utf8mb4'custom_domain') then `tenant_domain_id` else NULL end)) VIRTUAL,
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_caddy_site_state_domain` (`normalized_domain`),
+  UNIQUE KEY `uk_caddy_site_state_platform` (`platform_tenant_id`),
+  UNIQUE KEY `uk_caddy_site_state_custom` (`custom_domain_ref`),
+  KEY `idx_caddy_site_state_tenant` (`tenant_id`),
+  KEY `idx_caddy_site_state_td` (`tenant_domain_id`),
+  KEY `idx_caddy_site_state_desired` (`desired_present`),
+  KEY `idx_caddy_site_state_apply_result` (`last_apply_result`),
+  CONSTRAINT `chk_caddy_site_state_source_ref` CHECK ((((`source_type` = _utf8mb4'platform_subdomain') and (`tenant_id` is not null) and (`tenant_domain_id` is null)) or ((`source_type` = _utf8mb4'custom_domain') and (`tenant_id` is not null) and (`tenant_domain_id` is not null))))
+) ENGINE=InnoDB AUTO_INCREMENT=4 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Dumping data for table `caddy_site_state`
+--
+
+LOCK TABLES `caddy_site_state` WRITE;
+/*!40000 ALTER TABLE `caddy_site_state` DISABLE KEYS */;
+INSERT INTO `caddy_site_state` (`id`, `source_type`, `tenant_id`, `tenant_domain_id`, `rendered_domain`, `normalized_domain`, `root_path`, `desired_present`, `desired_hash`, `applied_hash`, `generation`, `last_applied_generation`, `last_apply_result`, `last_error`, `last_applied_at`, `created_at`, `updated_at`) VALUES (1,'platform_subdomain',2,NULL,NULL,NULL,NULL,1,NULL,NULL,1,0,'unknown',NULL,NULL,'2026-04-14 09:07:44.062','2026-04-14 09:07:44.062'),(2,'platform_subdomain',1,NULL,NULL,NULL,NULL,1,NULL,NULL,1,0,'unknown',NULL,NULL,'2026-04-14 09:07:44.062','2026-04-14 09:07:44.062');
+/*!40000 ALTER TABLE `caddy_site_state` ENABLE KEYS */;
 UNLOCK TABLES;
 
 --
@@ -281,6 +362,40 @@ INSERT INTO `content_categories` VALUES (1,1),(2,1),(6,2),(10,4);
 UNLOCK TABLES;
 
 --
+-- Table structure for table `content_purchases`
+--
+
+DROP TABLE IF EXISTS `content_purchases`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `content_purchases` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `tenant_id` bigint unsigned NOT NULL,
+  `content_id` bigint unsigned NOT NULL,
+  `user_id` bigint unsigned NOT NULL,
+  `order_id` bigint unsigned DEFAULT NULL,
+  `amount` decimal(10,2) NOT NULL,
+  `currency` varchar(8) COLLATE utf8mb4_unicode_ci DEFAULT 'CNY',
+  `status` varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT 'completed',
+  `purchased_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_content_user` (`tenant_id`,`content_id`,`user_id`),
+  KEY `idx_cp_user` (`user_id`,`tenant_id`),
+  CONSTRAINT `fk_cp_tenant` FOREIGN KEY (`tenant_id`) REFERENCES `tenants` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Dumping data for table `content_purchases`
+--
+
+LOCK TABLES `content_purchases` WRITE;
+/*!40000 ALTER TABLE `content_purchases` DISABLE KEYS */;
+/*!40000 ALTER TABLE `content_purchases` ENABLE KEYS */;
+UNLOCK TABLES;
+
+--
 -- Table structure for table `content_tags`
 --
 
@@ -366,6 +481,8 @@ CREATE TABLE `contents` (
   `admin_note` text COLLATE utf8mb4_unicode_ci COMMENT '管理员隐藏/关闭理由 (创作者可见)',
   `access_policy` json DEFAULT NULL,
   `pricing_rule` json DEFAULT NULL,
+  `single_price` decimal(10,2) DEFAULT NULL,
+  `single_currency` varchar(8) COLLATE utf8mb4_unicode_ci DEFAULT 'CNY',
   `block_file_path` varchar(512) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `content_hash` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `language` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'zh',
@@ -397,7 +514,7 @@ CREATE TABLE `contents` (
 
 LOCK TABLES `contents` WRITE;
 /*!40000 ALTER TABLE `contents` DISABLE KEYS */;
-INSERT INTO `contents` VALUES (1,'0f8ad4e5-876d-41a5-b977-3c03f06de796',1,'111111111','111111111','1111111',NULL,1,'article','published','static','public',NULL,NULL,NULL,NULL,NULL,'zh-CN',1,NULL,'2026-03-24 22:40:37',NULL,NULL,'2026-03-24 14:45:07','2026-03-26 12:36:47',NULL),(2,'624782b8-19c6-40f0-9aae-49e5f9ea48db',1,'1112222','1112222','1112222',NULL,2,'article','published','static','public',NULL,NULL,NULL,'markdown/624782b8-19c6-40f0-9aae-49e5f9ea48db/v2.md','8a8936128c1a1fcf62fa4979732af1cb875e660749f9c8e30330b19dc68b149f','zh-CN',1,NULL,'2026-03-24 14:47:22',NULL,NULL,'2026-03-24 14:46:19','2026-03-26 12:36:47',NULL),(3,'1647272d-c004-4607-8d7d-55f43d7d4bf9',1,'Test Article','test-article',NULL,NULL,1,'article','published','static','public',NULL,NULL,NULL,'markdown/1647272d-c004-4607-8d7d-55f43d7d4bf9/v3.md','e78e70b9ebb8f9b49944c9e022c3727afeb731415cf48659d8245213f34f7ffb','zh-CN',1,NULL,'2026-03-29 19:25:32',NULL,NULL,'2026-03-24 22:38:38','2026-03-29 19:25:54',NULL),(4,'88d30b67-8dd8-457f-9111-cff2e7d04000',1,'Fixed Article','fixed-article',NULL,NULL,1,'article','published','markdown','public',NULL,NULL,NULL,'markdown/88d30b67-8dd8-457f-9111-cff2e7d04000/v1.md','af3759b1fa0612e0d1b5f4959fd18663bf217bb867cee68860001de83a774ef1','zh',1,NULL,'2026-03-25 13:06:39',NULL,NULL,'2026-03-25 12:23:18','2026-03-26 12:36:47',NULL),(5,'a91e02ac-99d4-4590-b697-95a70b581d21',1,'Test Subscription','test-subscription',NULL,NULL,1,'article','draft','static','subscription_required',NULL,NULL,NULL,NULL,NULL,'zh',1,NULL,NULL,NULL,NULL,'2026-03-29 23:03:03','2026-03-29 23:03:03',NULL),(6,'c66592e9-0d53-4370-ac20-c7dab757472e',1,'99999992','99999992','9999999',NULL,1,'article','published','static','public',NULL,NULL,NULL,'markdown/c66592e9-0d53-4370-ac20-c7dab757472e/v1.md','28251891c843dfaa83544a82d58622c7e3e828f263359ad8d90c4811d061efaa','zh-CN',1,NULL,'2026-03-30 10:05:36',NULL,NULL,'2026-03-30 10:04:01','2026-03-30 10:05:36',NULL),(7,'f3cd2d17-36f5-4e34-aaaf-6be6c844e627',1,'啪啪啪','untitled',NULL,NULL,1,'article','published','static','public',NULL,NULL,NULL,'markdown/f3cd2d17-36f5-4e34-aaaf-6be6c844e627/v1.md','bcaf5e190bc4274c3235c16fa8d201af29932101921419a045d2a6bd1783810f','zh-CN',1,NULL,'2026-04-04 09:29:54',NULL,NULL,'2026-04-04 09:19:42','2026-04-04 09:29:54',NULL),(8,'a2228723-9203-41e0-831b-81dee9dc5324',1,'ddddddd','ddddddd',NULL,NULL,1,'article','draft','static','public',NULL,NULL,NULL,'markdown/a2228723-9203-41e0-831b-81dee9dc5324/v2.md','021f1836021b7762c8c9fe3bb475b7d3e65b7deae4cdb0528682c0bb0115152b','zh-CN',1,NULL,NULL,NULL,NULL,'2026-04-05 00:41:54','2026-04-05 00:42:54',NULL),(9,'0e8058b6-a737-41f3-bc85-459f91f0553c',1,'2121212222','2121212222','2121212222',NULL,1,'article','published','static','public',NULL,NULL,NULL,'markdown/0e8058b6-a737-41f3-bc85-459f91f0553c/v1.md','74a7e9ac9af088ac510377ebfbc3fbda9e39398fe55f88b27fd8a933f0338476','zh-CN',1,NULL,'2026-04-05 17:18:32',NULL,NULL,'2026-04-05 17:18:14','2026-04-05 17:18:32',NULL),(10,'04119c7f-5016-4cec-b4d5-08dc995d5025',1,'sexy japanese yoga teen','sexy-japanese-yoga-teen',NULL,NULL,1,'post','published','static','public',NULL,NULL,NULL,NULL,NULL,'zh-CN',1,NULL,'2026-04-08 10:09:37',NULL,NULL,'2026-04-08 10:09:33','2026-04-08 10:09:37',NULL),(11,'cb42fd50-2a18-45e8-85d9-fd212dcdc7b5',2,'LookingGlass 平台介绍','home-zh','创作者平台总览（中文）',NULL,8,'page','published','static','public',NULL,NULL,NULL,'markdown/cb42fd50-2a18-45e8-85d9-fd212dcdc7b5/v1.md','f28e2c7e9a27b8b00ed116624d8d1a9d88525d6b24da0803932b5efb1d13f9d9','zh-CN',1,NULL,'2026-04-08 14:51:44',NULL,NULL,'2026-04-08 14:50:50','2026-04-08 14:51:44',NULL),(12,'7f932f0c-c0c6-4410-97c4-140506eef765',2,'创作者计划与权益','plans-zh','创作者计划说明（中文）',NULL,8,'page','published','static','public',NULL,NULL,NULL,'markdown/7f932f0c-c0c6-4410-97c4-140506eef765/v1.md','0b00b3dd97c660b5d8e3d7540ba513c7fe28360c9114c31b3ebbb111a9272fcc','zh-CN',1,NULL,'2026-04-08 14:51:44',NULL,NULL,'2026-04-08 14:51:44','2026-04-08 14:51:44',NULL),(13,'3c3aabad-77d6-4fa3-a365-1dd03b7b7f4f',2,'编辑器能力说明','editor-zh','编辑器能力说明（中文）',NULL,8,'page','published','static','public',NULL,NULL,NULL,'markdown/3c3aabad-77d6-4fa3-a365-1dd03b7b7f4f/v1.md','307607dd3c830364d678d394d811694f6f7f6f37c0e9935d26b548e1c8393ec4','zh-CN',1,NULL,'2026-04-08 14:51:44',NULL,NULL,'2026-04-08 14:51:44','2026-04-08 14:51:44',NULL),(14,'00e2e7a1-b0b1-4e9c-a8b2-7703188a7999',2,'平台特色功能','features-zh','平台特色功能（中文）',NULL,8,'page','published','static','public',NULL,NULL,NULL,'markdown/00e2e7a1-b0b1-4e9c-a8b2-7703188a7999/v1.md','aabb9934547c5f30b4ef03a10bd352a0dee60fa334813826db78dfbcce926771','zh-CN',1,NULL,'2026-04-08 14:51:44',NULL,NULL,'2026-04-08 14:51:44','2026-04-08 14:51:44',NULL),(15,'8721d9d8-26e3-433d-acad-e359469b3b77',2,'迁移指南','migration-zh','迁移指南（中文）',NULL,8,'page','published','static','public',NULL,NULL,NULL,'markdown/8721d9d8-26e3-433d-acad-e359469b3b77/v1.md','5fb5d6cdb07867de23910250eccb4ece17b7c37113cd19132bfd1c83988f89a1','zh-CN',1,NULL,'2026-04-08 14:51:44',NULL,NULL,'2026-04-08 14:51:44','2026-04-08 14:51:44',NULL),(16,'31e0e28a-18c7-4aae-a8a8-6392c984db57',2,'LookingGlass Platform Overview','home-en','Platform overview (EN)',NULL,8,'page','published','static','public',NULL,NULL,NULL,'markdown/31e0e28a-18c7-4aae-a8a8-6392c984db57/v1.md','7301036bb68e82ed2fb817e458dd41fc4b3ade4021c033c9da9cafb49545ad70','en-US',1,NULL,'2026-04-08 14:51:44',NULL,NULL,'2026-04-08 14:51:44','2026-04-08 14:51:44',NULL),(17,'9245f3e5-b84c-4a7f-b4ec-c4a84998382d',2,'Creator Plans & Benefits','plans-en','Creator plans (EN)',NULL,8,'page','published','static','public',NULL,NULL,NULL,'markdown/9245f3e5-b84c-4a7f-b4ec-c4a84998382d/v1.md','94a2dfe58b85f9eac920da459bf29321197096edeb26dbae155d54593822d5a9','en-US',1,NULL,'2026-04-08 14:51:44',NULL,NULL,'2026-04-08 14:51:44','2026-04-08 14:51:44',NULL),(18,'a19cf921-7e31-42d3-acd2-89b65f0fba80',2,'Editor Capabilities','editor-en','Editor capabilities (EN)',NULL,8,'page','published','static','public',NULL,NULL,NULL,'markdown/a19cf921-7e31-42d3-acd2-89b65f0fba80/v1.md','414bc923f295027f12b88633aacf033665fc532224f57cf6470b58f14d25df66','en-US',1,NULL,'2026-04-08 14:51:44',NULL,NULL,'2026-04-08 14:51:44','2026-04-08 14:51:44',NULL),(19,'c6819572-864e-4122-9339-127558205542',2,'Platform Features','features-en','Platform features (EN)',NULL,8,'page','published','static','public',NULL,NULL,NULL,'markdown/c6819572-864e-4122-9339-127558205542/v1.md','3d3b6b718d81e3ae71549f2fcb96987e2957f4810a001d149e55cbfbb65e25e8','en-US',1,NULL,'2026-04-08 14:51:44',NULL,NULL,'2026-04-08 14:51:44','2026-04-08 14:51:44',NULL),(20,'3ef89110-3c2c-4131-bee8-b4ec333143fb',2,'Migration Guide','migration-en','Migration guide (EN)',NULL,8,'page','published','static','public',NULL,NULL,NULL,'markdown/3ef89110-3c2c-4131-bee8-b4ec333143fb/v1.md','1daa1b7eecd4720b6d79c94976995b010023d1c2d45b510cdd5b64457db4f1a0','en-US',1,NULL,'2026-04-08 14:51:44',NULL,NULL,'2026-04-08 14:51:44','2026-04-08 14:51:44',NULL);
+INSERT INTO `contents` VALUES (1,'0f8ad4e5-876d-41a5-b977-3c03f06de796',1,'111111111','111111111','1111111',NULL,1,'article','published','static','public',NULL,NULL,NULL,NULL,'CNY',NULL,NULL,'zh-CN',1,NULL,'2026-03-24 22:40:37',NULL,NULL,'2026-03-24 14:45:07','2026-03-26 12:36:47',NULL),(2,'624782b8-19c6-40f0-9aae-49e5f9ea48db',1,'1112222','1112222','1112222',NULL,2,'article','published','static','public',NULL,NULL,NULL,NULL,'CNY','markdown/624782b8-19c6-40f0-9aae-49e5f9ea48db/v2.md','8a8936128c1a1fcf62fa4979732af1cb875e660749f9c8e30330b19dc68b149f','zh-CN',1,NULL,'2026-03-24 14:47:22',NULL,NULL,'2026-03-24 14:46:19','2026-03-26 12:36:47',NULL),(3,'1647272d-c004-4607-8d7d-55f43d7d4bf9',1,'Test Article','test-article',NULL,NULL,1,'article','published','static','public',NULL,NULL,NULL,NULL,'CNY','markdown/1647272d-c004-4607-8d7d-55f43d7d4bf9/v3.md','e78e70b9ebb8f9b49944c9e022c3727afeb731415cf48659d8245213f34f7ffb','zh-CN',1,NULL,'2026-03-29 19:25:32',NULL,NULL,'2026-03-24 22:38:38','2026-03-29 19:25:54',NULL),(4,'88d30b67-8dd8-457f-9111-cff2e7d04000',1,'Fixed Article','fixed-article',NULL,NULL,1,'article','published','markdown','public',NULL,NULL,NULL,NULL,'CNY','markdown/88d30b67-8dd8-457f-9111-cff2e7d04000/v1.md','af3759b1fa0612e0d1b5f4959fd18663bf217bb867cee68860001de83a774ef1','zh',1,NULL,'2026-03-25 13:06:39',NULL,NULL,'2026-03-25 12:23:18','2026-03-26 12:36:47',NULL),(5,'a91e02ac-99d4-4590-b697-95a70b581d21',1,'Test Subscription','test-subscription',NULL,NULL,1,'article','draft','static','subscription_required',NULL,NULL,NULL,NULL,'CNY',NULL,NULL,'zh',1,NULL,NULL,NULL,NULL,'2026-03-29 23:03:03','2026-03-29 23:03:03',NULL),(6,'c66592e9-0d53-4370-ac20-c7dab757472e',1,'99999992','99999992','9999999',NULL,1,'article','published','static','public',NULL,NULL,NULL,NULL,'CNY','markdown/c66592e9-0d53-4370-ac20-c7dab757472e/v1.md','28251891c843dfaa83544a82d58622c7e3e828f263359ad8d90c4811d061efaa','zh-CN',1,NULL,'2026-03-30 10:05:36',NULL,NULL,'2026-03-30 10:04:01','2026-03-30 10:05:36',NULL),(7,'f3cd2d17-36f5-4e34-aaaf-6be6c844e627',1,'啪啪啪','untitled',NULL,NULL,1,'article','published','static','public',NULL,NULL,NULL,NULL,'CNY','markdown/f3cd2d17-36f5-4e34-aaaf-6be6c844e627/v1.md','bcaf5e190bc4274c3235c16fa8d201af29932101921419a045d2a6bd1783810f','zh-CN',1,NULL,'2026-04-04 09:29:54',NULL,NULL,'2026-04-04 09:19:42','2026-04-04 09:29:54',NULL),(8,'a2228723-9203-41e0-831b-81dee9dc5324',1,'ddddddd','ddddddd',NULL,NULL,1,'article','draft','static','public',NULL,NULL,NULL,NULL,'CNY','markdown/a2228723-9203-41e0-831b-81dee9dc5324/v2.md','021f1836021b7762c8c9fe3bb475b7d3e65b7deae4cdb0528682c0bb0115152b','zh-CN',1,NULL,NULL,NULL,NULL,'2026-04-05 00:41:54','2026-04-05 00:42:54',NULL),(9,'0e8058b6-a737-41f3-bc85-459f91f0553c',1,'2121212222','2121212222','2121212222',NULL,1,'article','published','static','public',NULL,NULL,NULL,NULL,'CNY','markdown/0e8058b6-a737-41f3-bc85-459f91f0553c/v1.md','74a7e9ac9af088ac510377ebfbc3fbda9e39398fe55f88b27fd8a933f0338476','zh-CN',1,NULL,'2026-04-05 17:18:32',NULL,NULL,'2026-04-05 17:18:14','2026-04-05 17:18:32',NULL),(10,'04119c7f-5016-4cec-b4d5-08dc995d5025',1,'sexy japanese yoga teen','sexy-japanese-yoga-teen',NULL,NULL,1,'post','published','static','public',NULL,NULL,NULL,NULL,'CNY',NULL,NULL,'zh-CN',1,NULL,'2026-04-08 10:09:37',NULL,NULL,'2026-04-08 10:09:33','2026-04-08 10:09:37',NULL),(11,'cb42fd50-2a18-45e8-85d9-fd212dcdc7b5',2,'LookingGlass åˆ›ä½œè€…å¹³å°','home-zh','æž„å»ºå±žäºŽä½ çš„åˆ›ä½œè€…ç»æµŽã€‚è‡ªæ‰˜ç®¡çš„åˆ›ä½œè€…å†…å®¹ç®¡ç†ä¸Žå˜çŽ°å¹³å°ï¼Œä»Žå†…å®¹ç¼–è¾‘åˆ°è®¢é˜…å˜çŽ°çš„å®Œæ•´é“¾è·¯ã€‚',NULL,8,'page','published','static','public',NULL,NULL,NULL,NULL,'CNY','markdown/cb42fd50-2a18-45e8-85d9-fd212dcdc7b5/v1.md','f28e2c7e9a27b8b00ed116624d8d1a9d88525d6b24da0803932b5efb1d13f9d9','zh-CN',1,NULL,'2026-04-08 14:51:44',NULL,NULL,'2026-04-08 14:50:50','2026-04-14 09:14:14',NULL),(12,'7f932f0c-c0c6-4410-97c4-140506eef765',2,'åˆ›ä½œè€…è®¡åˆ’','plans-zh','Free / Pro / Business ä¸‰æ¡£åˆ›ä½œè€…è®¡åˆ’å¯¹æ¯”ï¼Œæ”¯æŒä»˜è´¹å†…å®¹ã€è®¢é˜…å˜çŽ°ã€è‡ªå®šä¹‰åŸŸåã€‚',NULL,8,'page','published','static','public',NULL,NULL,NULL,NULL,'CNY','markdown/7f932f0c-c0c6-4410-97c4-140506eef765/v1.md','0b00b3dd97c660b5d8e3d7540ba513c7fe28360c9114c31b3ebbb111a9272fcc','zh-CN',1,NULL,'2026-04-08 14:51:44',NULL,NULL,'2026-04-08 14:51:44','2026-04-14 09:14:14',NULL),(13,'3c3aabad-77d6-4fa3-a365-1dd03b7b7f4f',2,'ç¼–è¾‘å™¨èƒ½åŠ›','editor-zh','Markdown ç¼–è¾‘ + ç‰ˆæœ¬ç®¡ç† + ä»˜è´¹å†…å®¹æ ‡è®° + çŸ­ä»£ç ï¼Œå®Œæ•´çš„å‘å¸ƒæµæ°´çº¿ã€‚',NULL,8,'page','published','static','public',NULL,NULL,NULL,NULL,'CNY','markdown/3c3aabad-77d6-4fa3-a365-1dd03b7b7f4f/v1.md','307607dd3c830364d678d394d811694f6f7f6f37c0e9935d26b548e1c8393ec4','zh-CN',1,NULL,'2026-04-08 14:51:44',NULL,NULL,'2026-04-08 14:51:44','2026-04-14 09:14:14',NULL),(14,'00e2e7a1-b0b1-4e9c-a8b2-7703188a7999',2,'å¹³å°ç‰¹è‰²åŠŸèƒ½','features-zh','å¤šç§Ÿæˆ·å­ç«™éš”ç¦»ã€æž„å»ºæ—¶å†…å®¹ä¿æŠ¤ï¼ˆblur/full åŒç‰ˆæœ¬ï¼‰ã€å—çº§ä»˜è´¹æ ‡ç­¾ã€æ™ºèƒ½è·¯ç”±ã€å¤šè¯­è¨€æ”¯æŒã€‚',NULL,8,'page','published','static','public',NULL,NULL,NULL,NULL,'CNY','markdown/00e2e7a1-b0b1-4e9c-a8b2-7703188a7999/v1.md','aabb9934547c5f30b4ef03a10bd352a0dee60fa334813826db78dfbcce926771','zh-CN',1,NULL,'2026-04-08 14:51:44',NULL,NULL,'2026-04-08 14:51:44','2026-04-14 09:14:14',NULL),(15,'8721d9d8-26e3-433d-acad-e359469b3b77',2,'è¿ç§»æŒ‡å—','migration-zh','ä»Ž Hugo / Ghost / WordPress è¿ç§»åˆ° LookingGlass çš„å®Œæ•´å¯¼å…¥å·¥å…·é“¾ä¸Žæµç¨‹è¯´æ˜Žã€‚',NULL,8,'page','published','static','public',NULL,NULL,NULL,NULL,'CNY','markdown/8721d9d8-26e3-433d-acad-e359469b3b77/v1.md','5fb5d6cdb07867de23910250eccb4ece17b7c37113cd19132bfd1c83988f89a1','zh-CN',1,NULL,'2026-04-08 14:51:44',NULL,NULL,'2026-04-08 14:51:44','2026-04-14 09:14:14',NULL),(16,'31e0e28a-18c7-4aae-a8a8-6392c984db57',2,'LookingGlass Platform Overview','home-en','Build your own creator economy. Self-hosted content management and monetization platform.',NULL,8,'page','published','static','public',NULL,NULL,NULL,NULL,'CNY','markdown/31e0e28a-18c7-4aae-a8a8-6392c984db57/v1.md','7301036bb68e82ed2fb817e458dd41fc4b3ade4021c033c9da9cafb49545ad70','en-US',1,NULL,'2026-04-08 14:51:44',NULL,NULL,'2026-04-08 14:51:44','2026-04-14 09:14:14',NULL),(17,'9245f3e5-b84c-4a7f-b4ec-c4a84998382d',2,'Creator Plans & Benefits','plans-en','Free / Pro / Business plan comparison. Paid content, subscription monetization, custom domains.',NULL,8,'page','published','static','public',NULL,NULL,NULL,NULL,'CNY','markdown/9245f3e5-b84c-4a7f-b4ec-c4a84998382d/v1.md','94a2dfe58b85f9eac920da459bf29321197096edeb26dbae155d54593822d5a9','en-US',1,NULL,'2026-04-08 14:51:44',NULL,NULL,'2026-04-08 14:51:44','2026-04-14 09:14:14',NULL),(18,'a19cf921-7e31-42d3-acd2-89b65f0fba80',2,'Editor Capabilities','editor-en','Markdown editing + version control + paid content markup + shortcodes. Complete publishing pipeline.',NULL,8,'page','published','static','public',NULL,NULL,NULL,NULL,'CNY','markdown/a19cf921-7e31-42d3-acd2-89b65f0fba80/v1.md','414bc923f295027f12b88633aacf033665fc532224f57cf6470b58f14d25df66','en-US',1,NULL,'2026-04-08 14:51:44',NULL,NULL,'2026-04-08 14:51:44','2026-04-14 09:14:14',NULL),(19,'c6819572-864e-4122-9339-127558205542',2,'Platform Features','features-en','Multi-tenant subsite isolation, build-time content protection (blur/full), block-level paywalls, intelligent routing, multilingual.',NULL,8,'page','published','static','public',NULL,NULL,NULL,NULL,'CNY','markdown/c6819572-864e-4122-9339-127558205542/v1.md','3d3b6b718d81e3ae71549f2fcb96987e2957f4810a001d149e55cbfbb65e25e8','en-US',1,NULL,'2026-04-08 14:51:44',NULL,NULL,'2026-04-08 14:51:44','2026-04-14 09:14:14',NULL),(20,'3ef89110-3c2c-4131-bee8-b4ec333143fb',2,'Migration Guide','migration-en','Complete import toolchain for migrating from Hugo, Ghost, and WordPress.',NULL,8,'page','published','static','public',NULL,NULL,NULL,NULL,'CNY','markdown/3ef89110-3c2c-4131-bee8-b4ec333143fb/v1.md','1daa1b7eecd4720b6d79c94976995b010023d1c2d45b510cdd5b64457db4f1a0','en-US',1,NULL,'2026-04-08 14:51:44',NULL,NULL,'2026-04-08 14:51:44','2026-04-14 09:14:14',NULL);
 /*!40000 ALTER TABLE `contents` ENABLE KEYS */;
 UNLOCK TABLES;
 
@@ -433,6 +550,77 @@ LOCK TABLES `creator_applications` WRITE;
 /*!40000 ALTER TABLE `creator_applications` DISABLE KEYS */;
 INSERT INTO `creator_applications` VALUES (1,8,'approved','平台官方账号申请成为创作者，用于托管官网与中英双语文档子站','[]',7,'平台官方子站运营需要','2026-04-08 06:49:09','2026-04-08 06:49:09');
 /*!40000 ALTER TABLE `creator_applications` ENABLE KEYS */;
+UNLOCK TABLES;
+
+--
+-- Table structure for table `creator_earning_records`
+--
+
+DROP TABLE IF EXISTS `creator_earning_records`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `creator_earning_records` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `tenant_id` bigint unsigned NOT NULL,
+  `creator_id` bigint unsigned NOT NULL,
+  `type` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `gross_ling` bigint unsigned NOT NULL,
+  `fee_ling` bigint unsigned NOT NULL,
+  `fee_rate` decimal(5,4) NOT NULL,
+  `net_ling` bigint unsigned NOT NULL,
+  `payer_user_id` bigint unsigned DEFAULT NULL,
+  `ref_type` varchar(32) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `ref_id` bigint unsigned DEFAULT NULL,
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  KEY `idx_cer_tenant` (`tenant_id`,`created_at`),
+  KEY `idx_cer_creator` (`creator_id`,`created_at`),
+  KEY `idx_cer_payer` (`payer_user_id`),
+  KEY `idx_cer_ref` (`ref_type`,`ref_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Dumping data for table `creator_earning_records`
+--
+
+LOCK TABLES `creator_earning_records` WRITE;
+/*!40000 ALTER TABLE `creator_earning_records` DISABLE KEYS */;
+/*!40000 ALTER TABLE `creator_earning_records` ENABLE KEYS */;
+UNLOCK TABLES;
+
+--
+-- Table structure for table `creator_earnings`
+--
+
+DROP TABLE IF EXISTS `creator_earnings`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `creator_earnings` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `tenant_id` bigint unsigned NOT NULL,
+  `creator_id` bigint unsigned NOT NULL,
+  `available_ling` bigint unsigned NOT NULL DEFAULT '0',
+  `frozen_ling` bigint unsigned NOT NULL DEFAULT '0',
+  `total_earned_ling` bigint unsigned NOT NULL DEFAULT '0',
+  `total_platform_fee` bigint unsigned NOT NULL DEFAULT '0',
+  `total_withdrawn_ling` bigint unsigned NOT NULL DEFAULT '0',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `tenant_id` (`tenant_id`),
+  KEY `idx_ce_creator` (`creator_id`),
+  CONSTRAINT `fk_ce_tenant` FOREIGN KEY (`tenant_id`) REFERENCES `tenants` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Dumping data for table `creator_earnings`
+--
+
+LOCK TABLES `creator_earnings` WRITE;
+/*!40000 ALTER TABLE `creator_earnings` DISABLE KEYS */;
+/*!40000 ALTER TABLE `creator_earnings` ENABLE KEYS */;
 UNLOCK TABLES;
 
 --
@@ -555,6 +743,7 @@ CREATE TABLE `creator_plans` (
   `billing_cycle` enum('monthly','quarterly','yearly','lifetime','free') NOT NULL DEFAULT 'free',
   `trial_days` int unsigned NOT NULL DEFAULT '0',
   `features` json NOT NULL,
+  `earning_fee_rate` decimal(5,4) DEFAULT NULL COMMENT 'å¹³å°æ‰‹ç»­è´¹çŽ‡è¦†ç›–ï¼šNULL ä½¿ç”¨å…¨å±€ platform.ling.creator_fee_rate',
   `sort_order` int unsigned NOT NULL DEFAULT '0',
   `is_default` tinyint(1) NOT NULL DEFAULT '0',
   `highlight` tinyint(1) NOT NULL DEFAULT '0',
@@ -572,7 +761,7 @@ CREATE TABLE `creator_plans` (
 
 LOCK TABLES `creator_plans` WRITE;
 /*!40000 ALTER TABLE `creator_plans` DISABLE KEYS */;
-INSERT INTO `creator_plans` VALUES (1,'Free','free','å…è´¹è®¡åˆ’ï¼Œé€‚åˆæ–°æ‰‹åˆ›ä½œè€…',0.00,'CNY','free',0,'{\"api_access\": false, \"custom_ads\": false, \"storage_mb\": 500, \"paid_themes\": false, \"custom_pages\": 0, \"collaborators\": 0, \"visitor_plans\": 0, \"custom_domains\": 0, \"custom_payment\": false, \"multi_language\": false, \"priority_build\": false, \"custom_branding\": false}',0,1,0,'active','2026-04-05 08:11:24','2026-04-09 01:00:53'),(2,'Pro','pro','适合个人创作者的进阶计划',99.00,'CNY','monthly',14,'{\"api_access\": true, \"custom_ads\": true, \"storage_mb\": 5120, \"paid_themes\": true, \"custom_pages\": 3, \"collaborators\": 3, \"visitor_plans\": 3, \"custom_domains\": 1, \"custom_payment\": true, \"multi_language\": true, \"priority_build\": true, \"custom_branding\": true}',1,0,1,'active','2026-04-05 08:23:15','2026-04-09 01:00:53'),(3,'Business','business','适合团队和商业创作者',299.00,'CNY','monthly',0,'{\"api_access\": true, \"custom_ads\": true, \"storage_mb\": 51200, \"paid_themes\": true, \"custom_pages\": -1, \"collaborators\": 3, \"visitor_plans\": 10, \"custom_domains\": 3, \"custom_payment\": true, \"multi_language\": true, \"priority_build\": true, \"custom_branding\": true}',2,0,0,'active','2026-04-05 08:23:40','2026-04-09 01:00:53');
+INSERT INTO `creator_plans` VALUES (1,'Free','free','å…è´¹è®¡åˆ’ï¼Œé€‚åˆæ–°æ‰‹åˆ›ä½œè€…',0.00,'CNY','free',0,'{\"api_access\": false, \"custom_ads\": false, \"storage_mb\": 500, \"paid_themes\": false, \"custom_pages\": 0, \"collaborators\": 0, \"visitor_plans\": 0, \"custom_domains\": 0, \"custom_payment\": false, \"multi_language\": false, \"priority_build\": false, \"custom_branding\": false}',NULL,0,1,0,'active','2026-04-05 08:11:24','2026-04-09 01:00:53'),(2,'Pro','pro','适合个人创作者的进阶计划',99.00,'CNY','monthly',14,'{\"api_access\": true, \"custom_ads\": true, \"storage_mb\": 5120, \"paid_themes\": true, \"custom_pages\": 3, \"collaborators\": 3, \"visitor_plans\": 3, \"custom_domains\": 1, \"custom_payment\": true, \"multi_language\": true, \"priority_build\": true, \"custom_branding\": true}',NULL,1,0,1,'active','2026-04-05 08:23:15','2026-04-09 01:00:53'),(3,'Business','business','适合团队和商业创作者',299.00,'CNY','monthly',0,'{\"api_access\": true, \"custom_ads\": true, \"storage_mb\": 51200, \"paid_themes\": true, \"custom_pages\": -1, \"collaborators\": 3, \"visitor_plans\": 10, \"custom_domains\": 3, \"custom_payment\": true, \"multi_language\": true, \"priority_build\": true, \"custom_branding\": true}',NULL,2,0,0,'active','2026-04-05 08:23:40','2026-04-09 01:00:53');
 /*!40000 ALTER TABLE `creator_plans` ENABLE KEYS */;
 UNLOCK TABLES;
 
@@ -924,6 +1113,43 @@ INSERT INTO `reactions` VALUES (1,6,1,'like','2026-03-30 10:06:14'),(2,10,1,'lik
 UNLOCK TABLES;
 
 --
+-- Table structure for table `recharge_orders`
+--
+
+DROP TABLE IF EXISTS `recharge_orders`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `recharge_orders` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `order_no` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `user_id` bigint unsigned NOT NULL,
+  `fiat_amount` decimal(10,2) NOT NULL,
+  `fiat_currency` varchar(8) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'CNY',
+  `ling_amount` bigint unsigned NOT NULL,
+  `exchange_rate` decimal(10,4) NOT NULL DEFAULT '1.0000',
+  `payment_channel` varchar(32) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `provider_ref` varchar(128) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `status` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'pending',
+  `paid_at` datetime(3) DEFAULT NULL,
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `order_no` (`order_no`),
+  KEY `idx_ro_user` (`user_id`,`status`),
+  KEY `idx_ro_status` (`status`,`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Dumping data for table `recharge_orders`
+--
+
+LOCK TABLES `recharge_orders` WRITE;
+/*!40000 ALTER TABLE `recharge_orders` DISABLE KEYS */;
+/*!40000 ALTER TABLE `recharge_orders` ENABLE KEYS */;
+UNLOCK TABLES;
+
+--
 -- Table structure for table `role_capabilities`
 --
 
@@ -1002,7 +1228,7 @@ CREATE TABLE `site_configs` (
   UNIQUE KEY `uk_site_configs_key` (`config_key`),
   KEY `fk_site_configs_updated_by` (`updated_by`),
   CONSTRAINT `fk_site_configs_updated_by` FOREIGN KEY (`updated_by`) REFERENCES `users` (`id`) ON DELETE SET NULL ON UPDATE CASCADE
-) ENGINE=InnoDB AUTO_INCREMENT=23 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=45 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -1011,7 +1237,7 @@ CREATE TABLE `site_configs` (
 
 LOCK TABLES `site_configs` WRITE;
 /*!40000 ALTER TABLE `site_configs` DISABLE KEYS */;
-INSERT INTO `site_configs` VALUES (1,'creator_promotion_enabled','true','bool','是否开启创作者自动晋升',1,'2026-04-06 23:59:23'),(2,'creator_promotion_mode','all','string','晋升条件模式: any=满足任一, all=满足所有',NULL,'2026-03-24 13:56:20'),(3,'creator_promotion_min_followers','0','int','最低粉丝数',1,'2026-04-06 23:59:44'),(4,'creator_promotion_min_likes','0','int','最低获赞数',1,'2026-04-06 23:59:53'),(5,'creator_promotion_min_posts','0','int','最低发帖数',1,'2026-04-06 23:59:59'),(6,'creator_promotion_min_account_age_days','0','int','最低账号天数',1,'2026-04-06 23:59:40'),(7,'creator_promotion_auto_approve','true','bool','满足条件后是否自动晋升(否则需审批)',1,'2026-03-25 13:06:55'),(8,'platform.content_moderation','false','bool','主站内容发布是否需要审核',NULL,'2026-04-04 08:58:02'),(9,'platform.comment_moderation','false','bool','主站评论是否需要审核',1,'2026-04-05 11:39:23'),(10,'creator.content_moderation_default','false','bool','创作者站点内容默认是否需要审核',1,'2026-04-04 09:29:00'),(11,'creator.comment_moderation_default','false','bool','创作者站点评论默认是否需要审核',NULL,'2026-04-04 08:58:02'),(12,'platform.registration_enabled','true','bool','是否允许新用户注册',NULL,'2026-04-04 08:58:02'),(13,'payment.provider','','string','å¹³å°é»˜è®¤æ”¯ä»˜ç½‘å…³ (stripe/paypal/x402)',NULL,'2026-04-06 18:17:37'),(14,'payment.stripe.secret_key','','string','Stripe Secret Key',NULL,'2026-04-06 18:17:37'),(15,'payment.stripe.publishable_key','','string','Stripe Publishable Key',NULL,'2026-04-06 18:17:37'),(16,'payment.stripe.webhook_secret','','string','Stripe Webhook Secret',NULL,'2026-04-06 18:17:37'),(17,'payment.paypal.client_id','','string','PayPal Client ID',NULL,'2026-04-06 18:17:37'),(18,'payment.paypal.client_secret','','string','PayPal Client Secret',NULL,'2026-04-06 18:17:37'),(19,'payment.paypal.sandbox','true','bool','PayPal æ²™ç®±æ¨¡å¼',NULL,'2026-04-06 18:17:37'),(20,'payment.x402.recipient_address','','string','x402 æ”¶æ¬¾é’±åŒ…åœ°å€',NULL,'2026-04-06 18:17:37'),(21,'payment.x402.chain','base','string','x402 åŒºå—é“¾ç½‘ç»œ (base/ethereum/base-sepolia)',NULL,'2026-04-06 18:17:37'),(22,'payment.x402.facilitator_url','','string','x402 Facilitator API URL',NULL,'2026-04-06 18:17:37');
+INSERT INTO `site_configs` VALUES (1,'creator_promotion_enabled','true','bool','是否开启创作者自动晋升',1,'2026-04-06 23:59:23'),(2,'creator_promotion_mode','all','string','晋升条件模式: any=满足任一, all=满足所有',NULL,'2026-03-24 13:56:20'),(3,'creator_promotion_min_followers','0','int','最低粉丝数',1,'2026-04-06 23:59:44'),(4,'creator_promotion_min_likes','0','int','最低获赞数',1,'2026-04-06 23:59:53'),(5,'creator_promotion_min_posts','0','int','最低发帖数',1,'2026-04-06 23:59:59'),(6,'creator_promotion_min_account_age_days','0','int','最低账号天数',1,'2026-04-06 23:59:40'),(7,'creator_promotion_auto_approve','true','bool','满足条件后是否自动晋升(否则需审批)',1,'2026-03-25 13:06:55'),(8,'platform.content_moderation','false','bool','主站内容发布是否需要审核',NULL,'2026-04-04 08:58:02'),(9,'platform.comment_moderation','false','bool','主站评论是否需要审核',1,'2026-04-05 11:39:23'),(10,'creator.content_moderation_default','false','bool','创作者站点内容默认是否需要审核',1,'2026-04-04 09:29:00'),(11,'creator.comment_moderation_default','false','bool','创作者站点评论默认是否需要审核',NULL,'2026-04-04 08:58:02'),(12,'platform.registration_enabled','true','bool','是否允许新用户注册',NULL,'2026-04-04 08:58:02'),(13,'payment.provider','','string','å¹³å°é»˜è®¤æ”¯ä»˜ç½‘å…³ (stripe/paypal/x402)',NULL,'2026-04-06 18:17:37'),(14,'payment.stripe.secret_key','','string','Stripe Secret Key',NULL,'2026-04-06 18:17:37'),(15,'payment.stripe.publishable_key','','string','Stripe Publishable Key',NULL,'2026-04-06 18:17:37'),(16,'payment.stripe.webhook_secret','','string','Stripe Webhook Secret',NULL,'2026-04-06 18:17:37'),(17,'payment.paypal.client_id','','string','PayPal Client ID',NULL,'2026-04-06 18:17:37'),(18,'payment.paypal.client_secret','','string','PayPal Client Secret',NULL,'2026-04-06 18:17:37'),(19,'payment.paypal.sandbox','true','bool','PayPal æ²™ç®±æ¨¡å¼',NULL,'2026-04-06 18:17:37'),(20,'payment.x402.recipient_address','','string','x402 æ”¶æ¬¾é’±åŒ…åœ°å€',NULL,'2026-04-06 18:17:37'),(21,'payment.x402.chain','base','string','x402 åŒºå—é“¾ç½‘ç»œ (base/ethereum/base-sepolia)',NULL,'2026-04-06 18:17:37'),(22,'payment.x402.facilitator_url','','string','x402 Facilitator API URL',NULL,'2026-04-06 18:17:37'),(23,'payment.paypal.webhook_id','','string','PayPal Webhook ID',NULL,'2026-04-17 10:29:30'),(34,'platform.ling.name','çµ','string','è™šæ‹Ÿè´§å¸æ˜¾ç¤ºåç§°',NULL,'2026-04-18 12:07:54'),(35,'platform.ling.symbol','âœ¦','string','è™šæ‹Ÿè´§å¸ç•Œé¢ç¬¦å·',NULL,'2026-04-18 12:07:54'),(36,'platform.ling.exchange_rate','1.0000','string','1 CNY = N çµ æ±‡çŽ‡',NULL,'2026-04-18 12:07:54'),(37,'platform.ling.min_recharge','10','int','å•æ¬¡æœ€ä½Žå……å€¼ï¼ˆçµï¼‰',NULL,'2026-04-18 12:07:54'),(38,'platform.ling.max_recharge','50000','int','å•æ¬¡æœ€é«˜å……å€¼ï¼ˆçµï¼‰',NULL,'2026-04-18 12:07:54'),(39,'platform.ling.creator_fee_rate','0.1000','string','å¹³å°æ‰‹ç»­è´¹çŽ‡ï¼ˆ0~1ï¼Œåˆ›ä½œè€…æ”¶å…¥æ‰£é™¤ï¼‰',NULL,'2026-04-18 12:07:54'),(40,'platform.ling.withdrawal_fee_rate','0.0100','string','æçŽ°ç¨ŽåŠ¡/æ‰‹ç»­è´¹çŽ‡ï¼ˆ0~1ï¼‰',NULL,'2026-04-18 12:07:54'),(41,'platform.ling.min_withdrawal','100','int','æœ€ä½Žå•æ¬¡æçŽ°é‡‘é¢ï¼ˆçµï¼‰',NULL,'2026-04-18 12:07:54'),(42,'platform.ling.withdrawal_require_approval','true','bool','æçŽ°æ˜¯å¦ä¸€å¾‹éœ€è¦ç®¡ç†å‘˜å®¡æ‰¹',NULL,'2026-04-18 12:07:54'),(43,'platform.ling.withdrawal_auto_threshold','0','int','è‡ªåŠ¨å®¡æ‰¹é˜ˆå€¼ï¼ˆçµï¼‰ï¼Œ<= æ­¤å€¼ä¸”éž require_approval æ—¶è‡ªåŠ¨æ‰“æ¬¾ï¼›0 è¡¨ç¤ºå…³é—­è‡ªåŠ¨å®¡æ‰¹',NULL,'2026-04-18 12:07:54'),(44,'platform.ling.visitor_pay_with_ling','true','bool','è®¿å®¢ä»˜è´¹æ˜¯å¦èµ°çµä½“ç³»ï¼ˆfalse å…¨å±€å›žé€€åˆ°æ—§é€»è¾‘ï¼‰',NULL,'2026-04-18 12:07:54');
 /*!40000 ALTER TABLE `site_configs` ENABLE KEYS */;
 UNLOCK TABLES;
 
@@ -1175,7 +1401,7 @@ CREATE TABLE `tenants` (
   `cover_url` varchar(512) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `accent_color` varchar(7) COLLATE utf8mb4_unicode_ci DEFAULT '#15803d',
   `theme_mode` enum('platform','marketplace','custom') COLLATE utf8mb4_unicode_ci DEFAULT 'platform',
-  `theme_engine` enum('go','handlebars') COLLATE utf8mb4_unicode_ci DEFAULT 'go',
+  `theme_engine` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'go',
   `theme_id` bigint unsigned DEFAULT NULL,
   `theme_name` varchar(128) COLLATE utf8mb4_unicode_ci DEFAULT 'default',
   `theme_params` json DEFAULT NULL,
@@ -1190,6 +1416,7 @@ CREATE TABLE `tenants` (
   `plan` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'free',
   `plan_id` int unsigned DEFAULT NULL,
   `plan_expires_at` timestamp NULL DEFAULT NULL,
+  `ling_disabled` tinyint(1) NOT NULL DEFAULT '0' COMMENT 'æ˜¯å¦ç¦ç”¨çµæ”¯ä»˜ï¼ˆè®¿å®¢æ”¯ä»˜å›žé€€ç›´è¿žç½‘å…³ï¼‰ï¼Œä»… admin å¯è®¾',
   `status` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'active',
   `language` varchar(10) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'zh',
   `timezone` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT 'Asia/Shanghai',
@@ -1220,7 +1447,7 @@ CREATE TABLE `tenants` (
 
 LOCK TABLES `tenants` WRITE;
 /*!40000 ALTER TABLE `tenants` DISABLE KEYS */;
-INSERT INTO `tenants` VALUES (1,'66352d3a-28cd-11f1-ba80-55d52a5428c9',1,'main','main','999991024','技术分享与思考','',NULL,NULL,NULL,'#2563eb','marketplace','go',2,'Magazine',NULL,NULL,NULL,'main',NULL,NULL,0,NULL,NULL,'pro',2,NULL,'active','zh','Asia/Shanghai','zh-CN',10,'inherit','inherit',NULL,NULL,'{\"seo\": {\"meta_title\": \"我的技术博客\", \"meta_description\": \"分享技术见解\"}, \"navigation\": [{\"url\": \"/\", \"label\": \"首页\"}, {\"url\": \"/about\", \"label\": \"关于\"}, {\"url\": \"/link\", \"label\": \"链接\"}]}','2026-03-26 12:36:47.336','2026-04-09 11:28:00.365',NULL),(2,'7ebcfb52-37ad-4c09-ab54-9ddb22b8f87a',8,'platform','platform','LookingGlass Platform','创作者计划与产品文档（中英双语）','平台创作者计划、编辑器能力、特色功能与迁移指南官方子站',NULL,NULL,NULL,'#15803d','platform','go',NULL,'platform-docs',NULL,NULL,NULL,'main',NULL,NULL,0,NULL,NULL,'business',3,NULL,'active','zh','Asia/Shanghai','zh-CN',10,'inherit','inherit',NULL,NULL,'{\"navigation\": [{\"url\": \"/u/platform/posts/home-zh\", \"label\": \"中文首页\"}, {\"url\": \"/u/platform/posts/plans-zh\", \"label\": \"计划介绍\"}, {\"url\": \"/u/platform/posts/editor-zh\", \"label\": \"编辑器\"}, {\"url\": \"/u/platform/posts/features-zh\", \"label\": \"特色功能\"}, {\"url\": \"/u/platform/posts/migration-zh\", \"label\": \"迁移指南\"}, {\"url\": \"/u/platform/posts/home-en\", \"label\": \"English Home\"}, {\"url\": \"/u/platform/posts/plans-en\", \"label\": \"Plans\"}, {\"url\": \"/u/platform/posts/editor-en\", \"label\": \"Editor\"}, {\"url\": \"/u/platform/posts/features-en\", \"label\": \"Features\"}, {\"url\": \"/u/platform/posts/migration-en\", \"label\": \"Migration\"}]}','2026-04-08 14:49:09.341','2026-04-09 11:28:00.365',NULL);
+INSERT INTO `tenants` VALUES (1,'66352d3a-28cd-11f1-ba80-55d52a5428c9',1,'main','main','999991024','技术分享与思考','',NULL,NULL,NULL,'#2563eb','marketplace','go',2,'Magazine',NULL,NULL,NULL,'main',NULL,NULL,0,NULL,NULL,'pro',2,NULL,0,'active','zh','Asia/Shanghai','zh-CN',10,'inherit','inherit',NULL,NULL,'{\"seo\": {\"meta_title\": \"我的技术博客\", \"meta_description\": \"分享技术见解\"}, \"navigation\": [{\"url\": \"/\", \"label\": \"首页\"}, {\"url\": \"/about\", \"label\": \"关于\"}, {\"url\": \"/link\", \"label\": \"链接\"}]}','2026-03-26 12:36:47.336','2026-04-09 11:28:00.365',NULL),(2,'7ebcfb52-37ad-4c09-ab54-9ddb22b8f87a',8,'platform','platform','LookingGlass Platform','创作者计划与产品文档（中英双语）','平台创作者计划、编辑器能力、特色功能与迁移指南官方子站',NULL,NULL,NULL,'#15803d','platform','go',NULL,'platform-docs',NULL,NULL,NULL,'main',NULL,NULL,0,NULL,NULL,'business',3,NULL,0,'active','zh','Asia/Shanghai','zh-CN',10,'inherit','inherit',NULL,NULL,'{\"navigation\": [{\"url\": \"/u/platform/posts/home-zh\", \"label\": \"中文首页\"}, {\"url\": \"/u/platform/posts/plans-zh\", \"label\": \"计划介绍\"}, {\"url\": \"/u/platform/posts/editor-zh\", \"label\": \"编辑器\"}, {\"url\": \"/u/platform/posts/features-zh\", \"label\": \"特色功能\"}, {\"url\": \"/u/platform/posts/migration-zh\", \"label\": \"迁移指南\"}, {\"url\": \"/u/platform/posts/home-en\", \"label\": \"English Home\"}, {\"url\": \"/u/platform/posts/plans-en\", \"label\": \"Plans\"}, {\"url\": \"/u/platform/posts/editor-en\", \"label\": \"Editor\"}, {\"url\": \"/u/platform/posts/features-en\", \"label\": \"Features\"}, {\"url\": \"/u/platform/posts/migration-en\", \"label\": \"Migration\"}]}','2026-04-08 14:49:09.341','2026-04-09 11:28:00.365',NULL);
 /*!40000 ALTER TABLE `tenants` ENABLE KEYS */;
 UNLOCK TABLES;
 
@@ -1275,7 +1502,7 @@ CREATE TABLE `theme_marketplace` (
   `author_name` varchar(128) COLLATE utf8mb4_unicode_ci NOT NULL,
   `version` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '1.0.0',
   `changelog` text COLLATE utf8mb4_unicode_ci,
-  `engine_type` enum('go','handlebars','dual') COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'go',
+  `engine_type` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'go',
   `source_format` enum('native','hugo','ghost') COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'native',
   `min_cms_version` varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `category` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT 'blog',
@@ -1436,6 +1663,37 @@ INSERT INTO `user_stats` VALUES (1,1,0,0,0,0,'2026-03-24 14:40:37'),(3,0,1,0,0,0
 UNLOCK TABLES;
 
 --
+-- Table structure for table `user_wallets`
+--
+
+DROP TABLE IF EXISTS `user_wallets`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `user_wallets` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `user_id` bigint unsigned NOT NULL,
+  `balance` bigint unsigned NOT NULL DEFAULT '0',
+  `frozen_balance` bigint unsigned NOT NULL DEFAULT '0',
+  `total_recharged` bigint unsigned NOT NULL DEFAULT '0',
+  `total_spent` bigint unsigned NOT NULL DEFAULT '0',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `user_id` (`user_id`),
+  KEY `idx_uw_user` (`user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Dumping data for table `user_wallets`
+--
+
+LOCK TABLES `user_wallets` WRITE;
+/*!40000 ALTER TABLE `user_wallets` DISABLE KEYS */;
+/*!40000 ALTER TABLE `user_wallets` ENABLE KEYS */;
+UNLOCK TABLES;
+
+--
 -- Table structure for table `users`
 --
 
@@ -1498,6 +1756,7 @@ CREATE TABLE `visitor_plans` (
   `trial_days` int unsigned NOT NULL DEFAULT '0',
   `access_scope` enum('all','tagged') NOT NULL DEFAULT 'all',
   `access_filter` json DEFAULT NULL,
+  `tier_level` int unsigned NOT NULL DEFAULT '0',
   `sort_order` int unsigned NOT NULL DEFAULT '0',
   `highlight` tinyint(1) NOT NULL DEFAULT '0',
   `status` enum('active','inactive','archived') NOT NULL DEFAULT 'active',
@@ -1516,7 +1775,7 @@ CREATE TABLE `visitor_plans` (
 
 LOCK TABLES `visitor_plans` WRITE;
 /*!40000 ALTER TABLE `visitor_plans` DISABLE KEYS */;
-INSERT INTO `visitor_plans` VALUES (1,1,'黄金会员','golden','11111',99.00,'CNY','monthly',7,'all',NULL,0,1,'active','2026-04-07 02:36:08','2026-04-07 02:36:08');
+INSERT INTO `visitor_plans` VALUES (1,1,'黄金会员','golden','11111',99.00,'CNY','monthly',7,'all',NULL,0,0,1,'active','2026-04-07 02:36:08','2026-04-07 02:36:08');
 /*!40000 ALTER TABLE `visitor_plans` ENABLE KEYS */;
 UNLOCK TABLES;
 
@@ -1558,6 +1817,82 @@ LOCK TABLES `visitor_subscriptions` WRITE;
 /*!40000 ALTER TABLE `visitor_subscriptions` DISABLE KEYS */;
 /*!40000 ALTER TABLE `visitor_subscriptions` ENABLE KEYS */;
 UNLOCK TABLES;
+
+--
+-- Table structure for table `wallet_transactions`
+--
+
+DROP TABLE IF EXISTS `wallet_transactions`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `wallet_transactions` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `user_id` bigint unsigned NOT NULL,
+  `type` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `amount` bigint NOT NULL,
+  `balance_after` bigint unsigned NOT NULL,
+  `ref_type` varchar(32) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `ref_id` bigint unsigned DEFAULT NULL,
+  `remark` varchar(256) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  KEY `idx_wt_user` (`user_id`,`created_at`),
+  KEY `idx_wt_ref` (`ref_type`,`ref_id`),
+  KEY `idx_wt_type` (`type`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Dumping data for table `wallet_transactions`
+--
+
+LOCK TABLES `wallet_transactions` WRITE;
+/*!40000 ALTER TABLE `wallet_transactions` DISABLE KEYS */;
+/*!40000 ALTER TABLE `wallet_transactions` ENABLE KEYS */;
+UNLOCK TABLES;
+
+--
+-- Table structure for table `withdrawal_requests`
+--
+
+DROP TABLE IF EXISTS `withdrawal_requests`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `withdrawal_requests` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `creator_id` bigint unsigned NOT NULL,
+  `tenant_id` bigint unsigned NOT NULL,
+  `ling_amount` bigint unsigned NOT NULL,
+  `exchange_rate` decimal(10,4) NOT NULL,
+  `fiat_amount_gross` decimal(10,2) NOT NULL,
+  `withdrawal_fee_rate` decimal(5,4) NOT NULL,
+  `withdrawal_fee_fiat` decimal(10,2) NOT NULL,
+  `fiat_amount_net` decimal(10,2) NOT NULL,
+  `fiat_currency` varchar(8) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'CNY',
+  `payment_channel` varchar(32) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `payment_account` varchar(512) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `status` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'pending',
+  `auto_approved` tinyint(1) NOT NULL DEFAULT '0',
+  `admin_note` varchar(512) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `processed_by` bigint unsigned DEFAULT NULL,
+  `processed_at` datetime(3) DEFAULT NULL,
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  KEY `idx_wr_creator` (`creator_id`,`status`),
+  KEY `idx_wr_tenant` (`tenant_id`),
+  KEY `idx_wr_status` (`status`,`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Dumping data for table `withdrawal_requests`
+--
+
+LOCK TABLES `withdrawal_requests` WRITE;
+/*!40000 ALTER TABLE `withdrawal_requests` DISABLE KEYS */;
+/*!40000 ALTER TABLE `withdrawal_requests` ENABLE KEYS */;
+UNLOCK TABLES;
 SET @@SESSION.SQL_LOG_BIN = @MYSQLDUMP_TEMP_LOG_BIN;
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 
@@ -1569,4 +1904,4 @@ SET @@SESSION.SQL_LOG_BIN = @MYSQLDUMP_TEMP_LOG_BIN;
 /*!40101 SET COLLATION_CONNECTION=@OLD_COLLATION_CONNECTION */;
 /*!40111 SET SQL_NOTES=@OLD_SQL_NOTES */;
 
--- Dump completed on 2026-04-09 12:26:54
+-- Dump completed on 2026-04-20 12:04:35

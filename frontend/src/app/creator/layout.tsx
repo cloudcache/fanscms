@@ -69,6 +69,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: '/creator/settings/billing', label: '套餐管理', icon: CreditCard, permissionCode: 'menu.creator.settings.billing' },
   { type: 'divider', label: '变现' },
   { href: '/creator/visitor-plans', label: '访客订阅', icon: Users, permissionCode: 'menu.creator.visitor_plans' },
+  { href: '/creator/earnings', label: '收益与提现', icon: TrendingUp },
   { href: '/creator/settings/payment', label: '支付设置', icon: Wallet, permissionCode: 'menu.creator.settings.payment' },
 ];
 

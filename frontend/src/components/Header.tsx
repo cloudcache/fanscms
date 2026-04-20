@@ -3,7 +3,7 @@
 import { useState, useRef, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Search, PenLine, Bell, Menu, X, LogOut, User, Settings, Shield, LayoutDashboard, Sparkles } from 'lucide-react';
+import { Search, PenLine, Bell, Menu, X, LogOut, User, Settings, Shield, LayoutDashboard, Sparkles, Wallet } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import Avatar from './Avatar';
 
@@ -134,6 +134,14 @@ export default function Header() {
                   >
                     <Settings className="w-4 h-4" />
                     设置
+                  </Link>
+                  <Link
+                    href="/wallet"
+                    onClick={() => setDropdownOpen(false)}
+                    className="flex items-center gap-2 px-4 py-2.5 text-sm text-text-secondary hover:bg-bg-secondary transition-colors"
+                  >
+                    <Wallet className="w-4 h-4" />
+                    我的钱包
                   </Link>
                   {isCreator && (
                     <Link
@@ -268,6 +276,14 @@ export default function Header() {
                 >
                   <Settings className="w-4 h-4" />
                   设置
+                </Link>
+                <Link
+                  href="/wallet"
+                  onClick={() => setMenuOpen(false)}
+                  className="flex items-center gap-2 py-2.5 text-sm text-text-secondary hover:text-text"
+                >
+                  <Wallet className="w-4 h-4" />
+                  我的钱包
                 </Link>
                 <button
                   onClick={async () => {

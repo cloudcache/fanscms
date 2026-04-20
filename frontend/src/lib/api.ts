@@ -41,6 +41,13 @@ import type {
   ImportJob,
   VisitorPlan,
   VisitorSubscription,
+  LingConfig,
+  WalletInfo,
+  WalletTransaction,
+  RechargeOrder,
+  CreatorEarnings,
+  EarningRecord,
+  WithdrawalRequest,
 } from '@/types';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE || '/api/v1';
@@ -808,7 +815,7 @@ class ApiClient {
     data: {
       theme_mode: 'platform' | 'marketplace' | 'custom';
       theme_name: string;
-      theme_engine?: 'go' | 'handlebars';
+      theme_engine?: 'go';
       theme_id?: number;
     },
   ) {
@@ -1425,6 +1432,10 @@ class ApiClient {
     return this.request<ApiResponse<VisitorPlan[]>>('/creator/visitor-plans');
   }
 
+  async adminGetTenantVisitorPlans(tenantId: number) {
+    return this.request<ApiResponse<VisitorPlan[]>>(`/admin/tenants/${tenantId}/visitor-plans`);
+  }
+
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   async creatorCreateVisitorPlan(data: Record<string, any>) {
     return this.request<ApiResponse<VisitorPlan>>('/creator/visitor-plans', {
@@ -1492,6 +1503,151 @@ class ApiClient {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   async creatorUpdatePaymentSettings(data: Record<string, any>) {
     return this.request<ApiResponse<Record<string, unknown>>>('/creator/payment-settings', {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  // ─────────────────────────── Creator: Content Pricing ───────────────────────────
+
+  async creatorUpdateContentPricing(contentId: string, singlePrice: number | null, currency = 'CNY') {
+    return this.request<ApiResponse<{ single_price: number | null; single_currency: string }>>(
+      `/creator/contents/${contentId}/pricing`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ single_price: singlePrice, single_currency: currency }),
+      },
+    );
+  }
+
+  // ─────────────────────────── Visitor: Content Purchase ───────────────────────────
+
+  async getContentPrice(slug: string, contentId: string) {
+    return this.request<ApiResponse<{ content_id: number; single_price: number | null; single_currency: string; purchasable: boolean }>>(
+      `/site/${slug}/content/${contentId}/price`,
+    );
+  }
+
+  async purchaseContent(slug: string, contentId: string) {
+    return this.request<ApiResponse<{ purchase_id: number; amount: number; currency: string; status: string; checkout_url: string }>>(
+      `/site/${slug}/content/${contentId}/purchase`,
+      { method: 'POST' },
+    );
+  }
+
+  async checkContentPurchased(slug: string, contentId: string) {
+    return this.request<ApiResponse<{ purchased: boolean; purchase_id?: number; purchased_at?: string }>>(
+      `/site/${slug}/content/${contentId}/purchased`,
+    );
+  }
+
+  // ─────────────────────────── Wallet (灵) ───────────────────────────
+
+  async getMyWallet() {
+    return this.request<ApiResponse<{ wallet: WalletInfo; config: LingConfig }>>('/wallet/me');
+  }
+
+  async getWalletConfig() {
+    return this.request<ApiResponse<LingConfig>>('/wallet/config');
+  }
+
+  async listMyWalletTransactions(params?: { page?: number; per_page?: number; type?: string }) {
+    const q = new URLSearchParams();
+    if (params?.page) q.set('page', String(params.page));
+    if (params?.per_page) q.set('per_page', String(params.per_page));
+    if (params?.type) q.set('type', params.type);
+    const qs = q.toString();
+    return this.request<ApiResponse<WalletTransaction[]>>(`/wallet/me/transactions${qs ? `?${qs}` : ''}`);
+  }
+
+  async createRecharge(data: { ling_amount: number; payment_channel: string; return_url?: string }) {
+    return this.request<ApiResponse<RechargeOrder>>('/wallet/recharge', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async getRechargeStatus(orderNo: string) {
+    return this.request<ApiResponse<RechargeOrder>>(`/wallet/recharge/${orderNo}`);
+  }
+
+  // ─────────────────────────── Creator: Earnings & Withdrawals ───────────────────────────
+
+  async creatorGetEarnings() {
+    return this.request<ApiResponse<{ earnings: CreatorEarnings; config: Record<string, unknown> }>>('/creator/earnings');
+  }
+
+  async creatorListEarningRecords(params?: { page?: number; per_page?: number; type?: string }) {
+    const q = new URLSearchParams();
+    if (params?.page) q.set('page', String(params.page));
+    if (params?.per_page) q.set('per_page', String(params.per_page));
+    if (params?.type) q.set('type', params.type);
+    const qs = q.toString();
+    return this.request<ApiResponse<EarningRecord[]>>(`/creator/earnings/records${qs ? `?${qs}` : ''}`);
+  }
+
+  async creatorCreateWithdrawal(data: { ling_amount: number; payment_channel?: string; payment_account?: string }) {
+    return this.request<ApiResponse<WithdrawalRequest>>('/creator/withdraw', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async creatorListWithdrawals(params?: { page?: number; per_page?: number; status?: string }) {
+    const q = new URLSearchParams();
+    if (params?.page) q.set('page', String(params.page));
+    if (params?.per_page) q.set('per_page', String(params.per_page));
+    if (params?.status) q.set('status', params.status);
+    const qs = q.toString();
+    return this.request<ApiResponse<WithdrawalRequest[]>>(`/creator/withdrawals${qs ? `?${qs}` : ''}`);
+  }
+
+  // ─────────────────────────── Admin: Wallets ───────────────────────────
+
+  async adminListWallets(params?: { page?: number; per_page?: number; search?: string }) {
+    const q = new URLSearchParams();
+    if (params?.page) q.set('page', String(params.page));
+    if (params?.per_page) q.set('per_page', String(params.per_page));
+    if (params?.search) q.set('search', params.search);
+    const qs = q.toString();
+    return this.request<ApiResponse<WalletInfo[]>>(`/admin/wallets${qs ? `?${qs}` : ''}`);
+  }
+
+  async adminListWithdrawals(params?: { page?: number; per_page?: number; status?: string }) {
+    const q = new URLSearchParams();
+    if (params?.page) q.set('page', String(params.page));
+    if (params?.per_page) q.set('per_page', String(params.per_page));
+    if (params?.status) q.set('status', params.status);
+    const qs = q.toString();
+    return this.request<ApiResponse<WithdrawalRequest[]>>(`/admin/withdrawals${qs ? `?${qs}` : ''}`);
+  }
+
+  async adminApproveWithdrawal(id: number) {
+    return this.request<ApiResponse<WithdrawalRequest>>(`/admin/withdrawals/${id}/approve`, { method: 'PUT' });
+  }
+
+  async adminRejectWithdrawal(id: number, adminNote?: string) {
+    return this.request<ApiResponse<WithdrawalRequest>>(`/admin/withdrawals/${id}/reject`, {
+      method: 'PUT',
+      body: JSON.stringify({ admin_note: adminNote || '' }),
+    });
+  }
+
+  async adminListRechargeOrders(params?: { page?: number; per_page?: number; status?: string }) {
+    const q = new URLSearchParams();
+    if (params?.page) q.set('page', String(params.page));
+    if (params?.per_page) q.set('per_page', String(params.per_page));
+    if (params?.status) q.set('status', params.status);
+    const qs = q.toString();
+    return this.request<ApiResponse<RechargeOrder[]>>(`/admin/recharge-orders${qs ? `?${qs}` : ''}`);
+  }
+
+  async adminGetLingConfig() {
+    return this.request<ApiResponse<LingConfig>>('/admin/ling-config');
+  }
+
+  async adminUpdateLingConfig(data: Partial<LingConfig>) {
+    return this.request<ApiResponse<LingConfig>>('/admin/ling-config', {
       method: 'PUT',
       body: JSON.stringify(data),
     });

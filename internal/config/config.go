@@ -23,38 +23,10 @@ type Config struct {
 	RabbitMQ    RabbitMQConfig    `yaml:"rabbitmq"`
 	Git         GitConfig         `yaml:"git"`
 	Caddy       CaddyConfig       `yaml:"caddy"`
-	Payment     PaymentConfig     `yaml:"payment"`
+	// Payment gateway configuration is managed by admin via /admin/configs (site_configs table).
+	// Do NOT configure payment credentials in config.yaml.
 }
 
-// PaymentConfig holds platform-level payment gateway configuration.
-type PaymentConfig struct {
-	Stripe StripeConfig `yaml:"stripe"`
-	PayPal PayPalConfig `yaml:"paypal"`
-	X402   X402Config   `yaml:"x402"`
-}
-
-// X402Config holds x402 payment protocol configuration.
-type X402Config struct {
-	RecipientAddress string `yaml:"recipient_address"` // wallet address to receive payments
-	Chain            string `yaml:"chain"`             // "base", "ethereum", "base-sepolia"
-	FacilitatorURL   string `yaml:"facilitator_url"`   // optional x402 facilitator endpoint
-	VerifyEndpoint   string `yaml:"verify_endpoint"`   // optional custom verification endpoint
-}
-
-// StripeConfig holds Stripe API credentials.
-type StripeConfig struct {
-	SecretKey      string `yaml:"secret_key"`
-	WebhookSecret  string `yaml:"webhook_secret"`
-	PublishableKey string `yaml:"publishable_key"` // for frontend
-}
-
-// PayPalConfig holds PayPal API credentials.
-type PayPalConfig struct {
-	ClientID     string `yaml:"client_id"`
-	ClientSecret string `yaml:"client_secret"`
-	Sandbox      bool   `yaml:"sandbox"`
-	WebhookID    string `yaml:"webhook_id"`
-}
 
 type CaddyConfig struct {
 	AdminAPI            string               `yaml:"admin_api"`              // Caddy admin API URL
@@ -86,7 +58,7 @@ type GitConfig struct {
 }
 
 type TemplateConfig struct {
-	Engine    string `yaml:"engine"`     // "go" or "handlebars"
+	Engine    string `yaml:"engine"`     // "go" (only Go html/template supported)
 	Theme     string `yaml:"theme"`      // active theme name
 	ThemesDir string `yaml:"themes_dir"` // default "./themes" (platform base themes)
 	OutputDir string `yaml:"output_dir"` // default "./public"

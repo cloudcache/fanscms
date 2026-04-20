@@ -24,14 +24,6 @@ func TestParseGoTemplateUndefinedFunc(t *testing.T) {
 	assert.Equal(t, "模板语法错误", fe.Title)
 }
 
-func TestParseHandlebarsError(t *testing.T) {
-	err := fmt.Errorf(`raymond: partials/header: Parse error on line 8: unexpected token`)
-	fe := ParseBuildError(err)
-	assert.Equal(t, "partials/header", fe.File)
-	assert.Equal(t, 8, fe.Line)
-	assert.Equal(t, "Handlebars 模板错误", fe.Title)
-}
-
 func TestParseMarkdownError(t *testing.T) {
 	err := fmt.Errorf("goldmark: invalid syntax at line 42")
 	fe := ParseBuildError(err)

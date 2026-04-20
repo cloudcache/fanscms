@@ -10,7 +10,7 @@ import (
 type Content struct {
 	ID            uint64         `gorm:"primaryKey;autoIncrement" json:"-"`
 	UUID          string         `gorm:"type:varchar(36);uniqueIndex" json:"id"`
-	TenantID      uint64         `gorm:"index;default:0;uniqueIndex:idx_contents_tenant_slug,priority:1" json:"-"`
+	TenantID      uint64         `gorm:"index;default:0;uniqueIndex:idx_contents_tenant_slug,priority:1" json:"tenant_id"`
 	Title         string         `gorm:"type:varchar(512)" json:"title"`
 	Slug          string         `gorm:"type:varchar(255);uniqueIndex:idx_contents_tenant_slug,priority:2" json:"slug"`
 	Excerpt       *string        `gorm:"type:text" json:"excerpt,omitempty"`
@@ -22,8 +22,10 @@ type Content struct {
 	Visibility    string         `gorm:"type:varchar(20);default:public" json:"visibility"`
 	AdminNote     *string        `gorm:"type:text" json:"admin_note,omitempty"`
 	AccessPolicy  *string        `gorm:"type:json" json:"access_policy,omitempty"`
-	PricingRule   *string        `gorm:"type:json" json:"pricing_rule,omitempty"`
-	BlockFilePath *string        `gorm:"type:varchar(512)" json:"-"`
+	PricingRule    *string        `gorm:"type:json" json:"pricing_rule,omitempty"`
+	SinglePrice    *float64      `gorm:"type:decimal(10,2)" json:"single_price,omitempty"`
+	SingleCurrency string        `gorm:"type:varchar(8);default:CNY" json:"single_currency"`
+	BlockFilePath  *string       `gorm:"type:varchar(512)" json:"-"`
 	ContentHash   *string        `gorm:"type:varchar(64)" json:"-"`
 	Language      string         `gorm:"type:varchar(16);default:zh" json:"language"`
 	Version       uint           `gorm:"default:1" json:"version"`

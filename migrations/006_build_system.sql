@@ -62,7 +62,7 @@ CREATE TABLE IF NOT EXISTS `build_notifications` (
     `id`          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `tenant_id`   BIGINT UNSIGNED NOT NULL,
     `build_id`    BIGINT UNSIGNED NOT NULL,
-    `type`        ENUM('success','failure','rollback','warning') NOT NULL,
+    `type`        VARCHAR(20) NOT NULL,
     `title`       VARCHAR(255) NOT NULL,
     `detail`      TEXT         NULL COMMENT '含文件名、行号、错误描述',
     `is_read`     TINYINT(1)   NOT NULL DEFAULT 0,

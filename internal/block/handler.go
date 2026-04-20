@@ -129,8 +129,10 @@ func (h *MarkdownHandler) UploadImage(c *gin.Context) {
 
 	url, err := h.svc.UploadImage(c.Request.Context(), contentID, file, header)
 	if err != nil {
-		if strings.HasPrefix(err.Error(), "unsupported image type") {
-			response.UnprocessableEntity(c, 42205, err.Error())
+		msg := err.Error()
+		if strings.HasPrefix(msg, "unsupported image type") ||
+			strings.HasPrefix(msg, "image exceeds") {
+			response.UnprocessableEntity(c, 42205, msg)
 			return
 		}
 		response.InternalError(c, "failed to upload image")

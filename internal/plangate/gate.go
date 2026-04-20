@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"gorm.io/gorm"
 )
@@ -238,6 +239,45 @@ func (g *Gate) getCurrentUsage(ctx context.Context, tenantID uint64, feature str
 	default:
 		return 0, nil
 	}
+}
+
+// ──────────────────── Upload-size helpers ────────────────────
+
+// ResolveMediaSizeBytes returns the effective per-file upload size limit (in bytes)
+// for media library and markdown-editor image uploads for a given tenant.
+//
+// Resolution order:
+//  1. creator_plans.features.max_media_size_mb  (-1 = unlimited → returns 0, N = explicit cap)
+//  2. site_configs key "platform.media.max_upload_size_mb"
+//  3. fallbackBytes (pass your config.Media.MaxImageSize or similar hardcoded default)
+//
+// Returns 0 when the plan grants unlimited uploads.
+func ResolveMediaSizeBytes(ctx context.Context, db *gorm.DB, tenantID uint64, fallbackBytes int64) int64 {
+	if tenantID > 0 {
+		gate := NewGate(db)
+		if plan, err := gate.GetTenantPlan(ctx, tenantID); err == nil {
+			if features, err := ParseFeatures(plan.Features); err == nil {
+				switch features.MaxMediaSizeMB {
+				case -1:
+					return 0 // unlimited
+				case 0:
+					// fall through to site_config
+				default:
+					return int64(features.MaxMediaSizeMB) * 1024 * 1024
+				}
+			}
+		}
+	}
+	// Fall back to global site_config.
+	var val string
+	db.WithContext(ctx).
+		Raw("SELECT config_value FROM site_configs WHERE config_key = 'platform.media.max_upload_size_mb' LIMIT 1").
+		Scan(&val)
+	if mb, err := strconv.Atoi(val); err == nil && mb > 0 {
+		return int64(mb) * 1024 * 1024
+	}
+	// Final fallback: caller's config value (e.g. cfg.Media.MaxImageSize).
+	return fallbackBytes
 }
 
 // ──────────────────── Helpers ────────────────────

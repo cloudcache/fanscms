@@ -40,3 +40,4 @@ config/config.local.yaml
 .env
 .env.local
 .env.*.local
+export/

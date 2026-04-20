@@ -3,6 +3,7 @@ package media
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	"cms/internal/tenant"
 	"cms/pkg/middleware"
@@ -228,8 +229,12 @@ func parseTenantIDQuery(c *gin.Context) (uint64, error) {
 	return 0, nil
 }
 
-// isUploadValidationError checks if the error is from upload validation.
+// isUploadValidationError checks if the error is a user-visible upload validation error
+// (unsupported type, or file-too-large). These are returned as 422; everything else is 500.
 func isUploadValidationError(err error) bool {
 	msg := err.Error()
-	return len(msg) > 11 && (msg[:11] == "unsupported" || msg[:5] == "image" || msg[:5] == "video")
+	return strings.HasPrefix(msg, "unsupported") ||
+		strings.HasPrefix(msg, "image") ||
+		strings.HasPrefix(msg, "video") ||
+		strings.HasPrefix(msg, "file exceeds")
 }
