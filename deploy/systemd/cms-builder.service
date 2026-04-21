@@ -1,0 +1,30 @@
+[Unit]
+Description=CMS Builder (SSG build worker)
+Documentation=https://github.com/cloudcache/fanscms
+After=network.target mysql.service rabbitmq-server.service
+Wants=mysql.service rabbitmq-server.service
+
+[Service]
+Type=simple
+User=cms
+Group=cms
+WorkingDirectory=/app
+ExecStart=/app/bin/builder
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=60s
+
+# Config
+Environment=CMS_BUILDER_CONFIG=/app/config/builder.yaml
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=cms-builder
+
+# Resource limits — builder runs SSG which can be CPU-intensive
+LimitNOFILE=65536
+LimitNPROC=8192
+
+[Install]
+WantedBy=multi-user.target

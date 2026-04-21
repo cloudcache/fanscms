@@ -1,0 +1,30 @@
+[Unit]
+Description=CMS Router (tenant routing / static file serving)
+Documentation=https://github.com/cloudcache/fanscms
+After=network.target mysql.service cms-server.service
+Wants=mysql.service
+
+[Service]
+Type=simple
+User=cms
+Group=cms
+WorkingDirectory=/app
+ExecStart=/app/bin/router
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=15s
+
+# Config
+Environment=CMS_ROUTER_CONFIG=/app/config/router.yaml
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=cms-router
+
+# Resource limits
+LimitNOFILE=65536
+LimitNPROC=4096
+
+[Install]
+WantedBy=multi-user.target

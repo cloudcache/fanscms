@@ -1,0 +1,33 @@
+[Unit]
+Description=CMS Frontend (Next.js)
+Documentation=https://github.com/cloudcache/fanscms
+After=network.target cms-server.service
+Wants=cms-server.service
+
+[Service]
+Type=simple
+User=cms
+Group=cms
+WorkingDirectory=/app/frontend
+ExecStart=/usr/bin/npm run start
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+# Next.js listens on 3000 by default; override here if needed
+Environment=PORT=3000
+Environment=NODE_ENV=production
+
+# Point to the API server
+Environment=NEXT_PUBLIC_API_BASE=http://localhost:8080
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=cms-frontend
+
+# Resource limits
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
