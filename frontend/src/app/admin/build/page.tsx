@@ -20,6 +20,7 @@ import {
   Check,
   Loader2,
   X,
+  Wrench,
 } from 'lucide-react';
 
 // ─────────────────────────── Types ───────────────────────────
@@ -508,6 +509,33 @@ export default function BuildPage() {
     });
   };
 
+  const handleFixStuck = () => {
+    setConfirmDialog({
+      open: true,
+      title: '修复卡住的构建任务',
+      message: '将把超过 10 分钟仍处于"排队中"或"构建中"的任务标记为"已取消"，然后可重新触发构建。',
+      onConfirm: async () => {
+        setConfirmLoading(true);
+        try {
+          const res = await api.adminFixStuckJobs(tenantId > 0 ? tenantId : undefined);
+          const cancelled = res.data?.cancelled ?? 0;
+          setToast({
+            message: cancelled > 0
+              ? `已取消 ${cancelled} 个卡住的任务，请重新触发构建`
+              : (res.data?.message || '没有发现卡住的任务'),
+            type: 'success',
+          });
+          await fetchBuilds();
+        } catch {
+          setToast({ message: '修复失败，请检查后端日志', type: 'error' });
+        } finally {
+          setConfirmLoading(false);
+          setConfirmDialog((prev) => ({ ...prev, open: false }));
+        }
+      },
+    });
+  };
+
   // ─── Pagination ───
 
   const totalPages = Math.ceil(total / perPage) || 1;
@@ -564,6 +592,14 @@ export default function BuildPage() {
             >
               <Trash2 size={16} />
               清除缓存
+            </button>
+            <button
+              onClick={handleFixStuck}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-orange-600 border border-orange-200 rounded-lg hover:bg-orange-50 transition-colors"
+              title="取消长时间卡住的排队/构建中任务"
+            >
+              <Wrench size={16} />
+              修复卡住
             </button>
           </div>
         </div>

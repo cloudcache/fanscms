@@ -938,6 +938,16 @@ class ApiClient {
     });
   }
 
+  async adminFixStuckJobs(tenantId?: number, staleMinutes?: number) {
+    const params: Record<string, string> = {};
+    if (tenantId && tenantId > 0) params.tenant_id = String(tenantId);
+    if (staleMinutes && staleMinutes > 0) params.stale_minutes = String(staleMinutes);
+    return this.request<ApiResponse<{ status: string; cancelled: number; message: string }>>(
+      `/admin/builds/fix-stuck${this.buildQs(params)}`,
+      { method: 'POST' },
+    );
+  }
+
   // ─────────────────────────── Admin Creator Applications ───────────────────────────
 
   async adminGetCreatorApplications(params?: Record<string, string>) {

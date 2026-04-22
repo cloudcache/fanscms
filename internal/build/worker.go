@@ -122,7 +122,9 @@ func (p *WorkerPool) Shutdown() {
 	log.Printf("[build] worker pool shut down")
 }
 
-// isSuperseded checks if the build job has been cancelled or replaced.
+// isSuperseded checks if the build job has been cancelled or already completed.
+// This guards against re-processing duplicate MQ messages that arise when the
+// publisher dedup merges two queued jobs and re-publishes the same job ID.
 func (p *WorkerPool) isSuperseded(msg *mq.BuildMessage) bool {
 	var status string
 	err := p.db.Table("build_jobs").
@@ -132,7 +134,20 @@ func (p *WorkerPool) isSuperseded(msg *mq.BuildMessage) bool {
 	if err != nil {
 		return false // can't determine, don't skip
 	}
-	return status == StatusCancelled
+	switch status {
+	case StatusCancelled:
+		log.Printf("[build] job %d is cancelled, skipping", msg.BuildJobID)
+		return true
+	case StatusSuccess:
+		log.Printf("[build] job %d already succeeded, skipping duplicate delivery", msg.BuildJobID)
+		return true
+	case StatusFailed:
+		// A previously failed job delivered again (DLX retry exhausted).
+		// Let it through so it can retry up to MaxRetry.
+		return false
+	default:
+		return false
+	}
 }
 
 func retryCount(delivery amqp.Delivery) int {

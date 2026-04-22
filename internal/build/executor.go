@@ -75,7 +75,7 @@ func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 	}
 
 	// Update DB status to running
-	e.db.Model(&BuildJob{}).Where("id = ?", msg.BuildJobID).Updates(map[string]interface{}{
+	dbRes := e.db.Model(&BuildJob{}).Where("id = ?", msg.BuildJobID).Updates(map[string]interface{}{
 		"status":     StatusRunning,
 		"worker_id":  e.workerID,
 		"started_at": time.Now(),
@@ -83,6 +83,11 @@ func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 		"error_file": nil,
 		"error_line": nil,
 	})
+	if dbRes.Error != nil {
+		log.Printf("[build] WARNING: failed to set job %d to running: %v", msg.BuildJobID, dbRes.Error)
+	} else if dbRes.RowsAffected == 0 {
+		log.Printf("[build] WARNING: job %d not found in DB (0 rows updated for running status)", msg.BuildJobID)
+	}
 	addLog("build started: tenant=%d reason=%s full_rebuild=%v content_ids=%d", msg.TenantID, msg.Reason, msg.FullRebuild, len(msg.ContentIDs))
 
 	// Load tenant config
@@ -131,7 +136,7 @@ func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 		pagesBuilt = result.PagesBuilt
 	}
 	addLog("build success: pages=%d duration_ms=%d", pagesBuilt, durationMs)
-	e.db.Model(&BuildJob{}).Where("id = ?", msg.BuildJobID).Updates(map[string]interface{}{
+	dbRes2 := e.db.Model(&BuildJob{}).Where("id = ?", msg.BuildJobID).Updates(map[string]interface{}{
 		"status":        StatusSuccess,
 		"pages_built":   pagesBuilt,
 		"output_commit": commitHash,
@@ -139,6 +144,11 @@ func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 		"finished_at":   now,
 		"error_log":     strings.Join(buildLogs, "\n"),
 	})
+	if dbRes2.Error != nil {
+		log.Printf("[build] WARNING: failed to mark job %d as success: %v", msg.BuildJobID, dbRes2.Error)
+	} else if dbRes2.RowsAffected == 0 {
+		log.Printf("[build] WARNING: job %d not found in DB (0 rows updated for success status)", msg.BuildJobID)
+	}
 
 	e.notifier.NotifySuccess(msg.TenantID, msg.BuildJobID, uint(pagesBuilt), durationMs)
 	log.Printf("[build] job %d tenant %d success: %d pages in %v", msg.BuildJobID, msg.TenantID, pagesBuilt, duration)
