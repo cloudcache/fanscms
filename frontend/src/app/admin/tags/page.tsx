@@ -320,79 +320,124 @@ export default function TagsPage() {
             <p className="text-text-muted text-sm">暂无标签</p>
           </div>
         ) : (
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-border bg-bg-secondary">
-                <th className="text-left px-4 py-3 w-10">
-                  <input
-                    type="checkbox"
-                    checked={selectedIds.size === tags.length && tags.length > 0}
-                    onChange={toggleSelectAll}
-                    className="w-4 h-4 rounded border-border-light text-primary accent-primary"
-                  />
-                </th>
-                <th className="text-left px-3 py-3 font-medium text-text-secondary">名称</th>
-                <th className="text-left px-3 py-3 font-medium text-text-secondary">Slug</th>
-                <th className="text-left px-3 py-3 font-medium text-text-secondary w-32">租户</th>
-                <th className="text-left px-3 py-3 font-medium text-text-secondary w-32">操作</th>
-              </tr>
-            </thead>
-            <tbody>
+          <>
+            {/* ── Mobile card list (< sm) ── */}
+            <div className="sm:hidden divide-y divide-border-light">
               {tags.map((tag) => (
-                <tr
-                  key={tag.id}
-                  className={`border-b border-border-light hover:bg-bg-secondary transition-colors ${
-                    selectedIds.has(tag.id) ? 'bg-primary/5' : ''
-                  }`}
+                <div
+                  key={`m-${tag.id}`}
+                  className={`p-4 ${selectedIds.has(tag.id) ? 'bg-primary/5' : ''}`}
                 >
-                  <td className="px-4 py-3">
+                  <div className="flex items-center gap-3">
                     <input
                       type="checkbox"
                       checked={selectedIds.has(tag.id)}
                       onChange={() => toggleSelect(tag.id)}
+                      className="w-4 h-4 rounded border-border-light accent-primary shrink-0"
+                    />
+                    <div className="flex-1 min-w-0">
+                      <p
+                        className="text-sm font-medium text-text cursor-pointer hover:text-primary"
+                        onClick={() => { setEditingTag(tag); setModalOpen(true); }}
+                      >
+                        {tag.name}
+                      </p>
+                      <p className="text-xs text-text-muted font-mono mt-0.5">{tag.slug}</p>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        onClick={() => { setEditingTag(tag); setModalOpen(true); }}
+                        className="p-1.5 text-primary hover:bg-primary/10 rounded-lg transition-colors"
+                      >
+                        <Pencil size={14} />
+                      </button>
+                      <button
+                        onClick={() => handleDelete(tag)}
+                        className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg transition-colors"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* ── Desktop table (≥ sm) ── */}
+            <table className="hidden sm:table w-full text-sm">
+              <thead>
+                <tr className="border-b border-border bg-bg-secondary">
+                  <th className="text-left px-4 py-3 w-10">
+                    <input
+                      type="checkbox"
+                      checked={selectedIds.size === tags.length && tags.length > 0}
+                      onChange={toggleSelectAll}
                       className="w-4 h-4 rounded border-border-light text-primary accent-primary"
                     />
-                  </td>
-                  <td className="px-3 py-3">
-                    <span
-                      className="text-sm font-medium text-text cursor-pointer hover:text-primary transition-colors"
-                      onClick={() => {
-                        setEditingTag(tag);
-                        setModalOpen(true);
-                      }}
-                    >
-                      {tag.name}
-                    </span>
-                  </td>
-                  <td className="px-3 py-3 font-mono text-xs text-text-muted">{tag.slug}</td>
-                  <td className="px-3 py-3 text-xs text-text-muted">
-                    {tag.tenant_slug || (tag.tenant_id ? `T${tag.tenant_id}` : '平台')}
-                  </td>
-                  <td className="px-3 py-3">
-                    <div className="flex items-center gap-2">
-                      <button
+                  </th>
+                  <th className="text-left px-3 py-3 font-medium text-text-secondary">名称</th>
+                  <th className="text-left px-3 py-3 font-medium text-text-secondary">Slug</th>
+                  <th className="text-left px-3 py-3 font-medium text-text-secondary w-32">租户</th>
+                  <th className="text-left px-3 py-3 font-medium text-text-secondary w-32">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {tags.map((tag) => (
+                  <tr
+                    key={tag.id}
+                    className={`border-b border-border-light hover:bg-bg-secondary transition-colors ${
+                      selectedIds.has(tag.id) ? 'bg-primary/5' : ''
+                    }`}
+                  >
+                    <td className="px-4 py-3">
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.has(tag.id)}
+                        onChange={() => toggleSelect(tag.id)}
+                        className="w-4 h-4 rounded border-border-light text-primary accent-primary"
+                      />
+                    </td>
+                    <td className="px-3 py-3">
+                      <span
+                        className="text-sm font-medium text-text cursor-pointer hover:text-primary transition-colors"
                         onClick={() => {
                           setEditingTag(tag);
                           setModalOpen(true);
                         }}
-                        className="inline-flex items-center gap-1 px-2 py-1 text-xs text-primary hover:bg-bg-secondary rounded transition-colors"
                       >
-                        <Pencil size={13} />
-                        编辑
-                      </button>
-                      <button
-                        onClick={() => handleDelete(tag)}
-                        className="inline-flex items-center gap-1 px-2 py-1 text-xs text-red-500 hover:bg-red-50 rounded transition-colors"
-                      >
-                        <Trash2 size={13} />
-                        删除
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                        {tag.name}
+                      </span>
+                    </td>
+                    <td className="px-3 py-3 font-mono text-xs text-text-muted">{tag.slug}</td>
+                    <td className="px-3 py-3 text-xs text-text-muted">
+                      {tag.tenant_slug || (tag.tenant_id ? `T${tag.tenant_id}` : '平台')}
+                    </td>
+                    <td className="px-3 py-3">
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() => {
+                            setEditingTag(tag);
+                            setModalOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-xs text-primary hover:bg-bg-secondary rounded transition-colors"
+                        >
+                          <Pencil size={13} />
+                          编辑
+                        </button>
+                        <button
+                          onClick={() => handleDelete(tag)}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-xs text-red-500 hover:bg-red-50 rounded transition-colors"
+                        >
+                          <Trash2 size={13} />
+                          删除
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </>
         )}
       </div>
 

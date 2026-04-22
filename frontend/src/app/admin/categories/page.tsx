@@ -208,11 +208,11 @@ function CategoryRow({
           />
         </div>
 
-        <div className="flex items-center gap-1 flex-1" style={{ paddingLeft: `${depth * 24}px` }}>
+        <div className="flex items-center gap-1 flex-1 min-w-0" style={{ paddingLeft: `${depth * 20}px` }}>
           {hasChildren ? (
             <button
               onClick={() => toggleExpand(category.id)}
-              className="p-0.5 rounded hover:bg-bg-tertiary transition-colors"
+              className="p-0.5 rounded hover:bg-bg-tertiary transition-colors shrink-0"
             >
               {isExpanded ? (
                 <ChevronDown size={16} className="text-text-muted" />
@@ -221,28 +221,28 @@ function CategoryRow({
               )}
             </button>
           ) : (
-            <span className="w-5" />
+            <span className="w-5 shrink-0" />
           )}
-          <span className="text-sm font-medium text-text">{category.name}</span>
-          <span className="text-xs text-text-muted font-mono ml-2">{category.slug}</span>
+          <span className="text-sm font-medium text-text truncate">{category.name}</span>
+          <span className="text-xs text-text-muted font-mono ml-2 hidden sm:inline truncate">{category.slug}</span>
         </div>
-        <div className="w-40 text-xs text-text-muted truncate">
-          {category.tenant_slug || (category.tenant_id ? `Tenant #${category.tenant_id}` : '平台')}
+        <div className="hidden sm:block w-32 text-xs text-text-muted truncate">
+          {category.tenant_slug || (category.tenant_id ? `T${category.tenant_id}` : '平台')}
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-1 shrink-0">
           <button
             onClick={() => onEdit(category)}
-            className="inline-flex items-center gap-1 px-2 py-1 text-xs text-primary hover:bg-bg-tertiary rounded transition-colors"
+            className="p-1.5 text-primary hover:bg-primary/10 rounded-lg transition-colors"
+            title="编辑"
           >
-            <Pencil size={13} />
-            编辑
+            <Pencil size={14} />
           </button>
           <button
             onClick={() => onDelete(category)}
-            className="inline-flex items-center gap-1 px-2 py-1 text-xs text-red-500 hover:bg-red-50 rounded transition-colors"
+            className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg transition-colors"
+            title="删除"
           >
-            <Trash2 size={13} />
-            删除
+            <Trash2 size={14} />
           </button>
         </div>
       </div>
@@ -395,7 +395,7 @@ export default function CategoriesPage() {
 
   return (
     <div className="max-w-4xl">
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex items-center justify-between flex-wrap gap-3 mb-6">
         <h1 className="text-2xl font-bold text-text">分类管理</h1>
         <button
           onClick={openCreate}
@@ -440,9 +440,9 @@ export default function CategoriesPage() {
               />
             )}
           </div>
-          <span className="flex-1 text-sm font-medium text-text-secondary">名称 / Slug</span>
-          <span className="w-40 text-sm font-medium text-text-secondary">租户</span>
-          <span className="text-sm font-medium text-text-secondary w-32 text-right">操作</span>
+          <span className="flex-1 text-sm font-medium text-text-secondary">名称</span>
+          <span className="hidden sm:block w-32 text-sm font-medium text-text-secondary">租户</span>
+          <span className="text-sm font-medium text-text-secondary w-16 text-right">操作</span>
         </div>
 
         {loading ? (

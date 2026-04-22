@@ -252,7 +252,7 @@ export default function AdminMediaPage() {
 
   return (
     <div className="max-w-6xl">
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex items-center justify-between flex-wrap gap-3 mb-6">
         <h1 className="text-2xl font-bold text-text">媒体库</h1>
         <button
           onClick={() => fileInputRef.current?.click()}
@@ -304,7 +304,7 @@ export default function AdminMediaPage() {
       </div>
 
       {/* Filter bar */}
-      <div className="flex items-center gap-3 mb-4">
+      <div className="flex flex-wrap items-center gap-3 mb-4">
         <div className="relative">
           <select
             value={mimeFilter}
@@ -380,7 +380,7 @@ export default function AdminMediaPage() {
         </div>
       )}
 
-      <div className="flex gap-4">
+      <div className="flex flex-col lg:flex-row gap-4">
         {/* Main content */}
         <div className="flex-1 min-w-0">
           {loading ? (
@@ -437,8 +437,8 @@ export default function AdminMediaPage() {
             </div>
           ) : (
             /* List view */
-            <div className="bg-white rounded-xl border border-border overflow-hidden">
-              <table className="w-full text-sm">
+            <div className="bg-white rounded-xl border border-border overflow-hidden overflow-x-auto">
+              <table className="w-full text-sm min-w-[540px]">
                 <thead>
                   <tr className="border-b border-border bg-bg-secondary">
                     <th className="px-4 py-3 text-left font-medium text-text-secondary w-10">选择</th>
@@ -549,9 +549,9 @@ export default function AdminMediaPage() {
           )}
         </div>
 
-        {/* Detail panel (slide-in from right) */}
+        {/* Detail panel */}
         {detailMedia && (
-          <div className="w-80 shrink-0 bg-white rounded-xl border border-border overflow-hidden self-start sticky top-20">
+          <div className="w-full lg:w-80 lg:shrink-0 bg-white rounded-xl border border-border overflow-hidden self-start lg:sticky lg:top-20">
             <div className="flex items-center justify-between px-4 py-3 border-b border-border">
               <h3 className="text-sm font-semibold text-text truncate">文件详情</h3>
               <button
