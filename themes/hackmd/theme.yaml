@@ -1,0 +1,12 @@
+name: "HackMD"
+version: "1.0.0"
+description: "A clean, note-taking-inspired theme for LookingGlass CMS — modelled on HackMD.io's collaborative-doc aesthetic."
+author: "LookingGlass"
+license: "MIT"
+min_version: "0.1.0"
+params:
+  accent_color: "#2d8cf0"
+  font_body: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif"
+  font_mono: "'JetBrains Mono', 'Fira Code', 'Cascadia Code', Menlo, Monaco, Consolas, monospace"
+  nav_bg: "#1a1a2e"
+  footer_text: "Powered by LookingGlass CMS"

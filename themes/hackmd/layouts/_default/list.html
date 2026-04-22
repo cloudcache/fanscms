@@ -1,0 +1,124 @@
+{{ template "partials/head.html" . }}
+<body class="hmd-body">
+{{ template "partials/header.html" . }}
+
+<main class="hmd-main">
+
+  {{/* ── Home page (page 1, no taxonomy filter) ── */}}
+  {{ if and (eq .Paginator.CurrentPage 1) (not .Term) }}
+
+  <section class="hmd-hero">
+    <div class="hmd-hero-inner">
+      {{ if .Site }}{{ if .Site.Cover }}
+      <div class="hmd-hero-bg" style="--hero-bg: url('{{ .Site.Cover }}');"></div>
+      {{ end }}{{ end }}
+      <div class="hmd-hero-content">
+        <h1 class="hmd-hero-title">{{ if .Site }}{{ .Site.Title }}{{ end }}</h1>
+        {{ if .Site }}{{ if .Site.Tagline }}<p class="hmd-hero-tagline">{{ .Site.Tagline }}</p>{{ end }}{{ end }}
+        {{ if .Site }}{{ if .Site.Description }}
+        <p class="hmd-hero-desc">{{ .Site.Description }}</p>
+        {{ end }}{{ end }}
+      </div>
+    </div>
+  </section>
+
+  {{ if .Pages }}
+
+  {{/* Featured first post */}}
+  {{ $first := index .Pages 0 }}
+  <section class="hmd-featured-wrap">
+    <div class="hmd-container">
+      <a href="/{{ $first.Slug }}/" class="hmd-featured-card">
+        {{ if $first.CoverImage }}
+        <div class="hmd-featured-cover">
+          <img src="{{ $first.CoverImage }}" alt="{{ $first.Title }}" loading="eager" />
+        </div>
+        {{ end }}
+        <div class="hmd-featured-body">
+          <div class="hmd-featured-meta">
+            <span class="hmd-tag hmd-tag--accent">Featured</span>
+            <time datetime="{{ dateISO $first.PublishedAt }}">{{ formatDate $first.PublishedAt "January 2, 2006" }}</time>
+            {{ if $first.ReadTime }}<span>&middot; {{ $first.ReadTime }} min read</span>{{ end }}
+          </div>
+          <h2 class="hmd-featured-title">{{ $first.Title }}</h2>
+          {{ if $first.Excerpt }}<p class="hmd-featured-excerpt">{{ truncate $first.Excerpt 200 }}</p>{{ end }}
+          <div class="hmd-featured-author">
+            {{ if $first.Author.AvatarURL }}
+            <img class="hmd-avatar hmd-avatar--sm" src="{{ $first.Author.AvatarURL }}" alt="{{ $first.Author.DisplayName }}" />
+            {{ else }}
+            <span class="hmd-avatar-placeholder hmd-avatar--sm">{{ if $first.Author.DisplayName }}{{ slice $first.Author.DisplayName 0 1 }}{{ else }}?{{ end }}</span>
+            {{ end }}
+            <span>{{ $first.Author.DisplayName }}</span>
+          </div>
+          <span class="hmd-btn hmd-btn--outline">Read more →</span>
+        </div>
+      </a>
+    </div>
+  </section>
+
+  {{/* Remaining posts grid */}}
+  {{ if gt (len .Pages) 1 }}
+  <section class="hmd-grid-wrap">
+    <div class="hmd-container">
+      <h2 class="hmd-section-title">Latest Notes</h2>
+      <div class="hmd-grid">
+        {{ range $i, $p := .Pages }}
+        {{ if gt $i 0 }}
+        {{ template "partials/post-card.html" $p }}
+        {{ end }}
+        {{ end }}
+      </div>
+    </div>
+  </section>
+  {{ end }}
+
+  {{ else }}
+  <div class="hmd-container hmd-empty">
+    <p>No posts yet. Check back soon!</p>
+  </div>
+  {{ end }}
+
+  {{ else }}
+
+  {{/* ── Regular list / taxonomy page ── */}}
+  <div class="hmd-container hmd-list-page">
+    <header class="hmd-list-header">
+      {{ if .Term }}
+      <div class="hmd-list-taxonomy-label">
+        {{ if eq .Taxonomy "category" }}
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+        Category
+        {{ else }}
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
+        Tag
+        {{ end }}
+      </div>
+      <h1 class="hmd-list-title">{{ .Term }}</h1>
+      {{ else }}
+      <h1 class="hmd-list-title">All Posts</h1>
+      {{ end }}
+      {{ if .Excerpt }}<p class="hmd-list-desc">{{ .Excerpt }}</p>{{ end }}
+    </header>
+
+    {{ if .Pages }}
+    <div class="hmd-grid">
+      {{ range .Pages }}
+      {{ template "partials/post-card.html" . }}
+      {{ end }}
+    </div>
+    {{ else }}
+    <div class="hmd-empty">
+      <p>No posts in this collection yet.</p>
+    </div>
+    {{ end }}
+
+    {{ template "partials/pagination.html" .Paginator }}
+  </div>
+
+  {{ end }}
+
+</main>
+
+{{ template "partials/footer.html" . }}
+</body>
+</html>

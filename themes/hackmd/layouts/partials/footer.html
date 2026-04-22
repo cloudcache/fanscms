@@ -1,0 +1,25 @@
+<footer class="hmd-footer">
+  <div class="hmd-footer-inner">
+    <div class="hmd-footer-brand">
+      {{ if .Site }}<strong>{{ .Site.Title }}</strong>{{ else }}<strong>LookingGlass</strong>{{ end }}
+      {{ if .Site }}{{ if .Site.Tagline }}<span class="footer-tagline">{{ .Site.Tagline }}</span>{{ end }}{{ end }}
+    </div>
+
+    <div class="hmd-footer-links">
+      {{ if .Site }}
+      {{ range .Site.Categories }}
+      <a href="/category/{{ .Slug }}/" class="footer-link">{{ .Name }}</a>
+      {{ end }}
+      {{ end }}
+      <a href="/feed.xml" class="footer-link">RSS</a>
+      <a href="/sitemap.xml" class="footer-link">Sitemap</a>
+    </div>
+
+    <p class="hmd-footer-copy">
+      &copy; {{ now.Year }}
+      {{ if .Site }}{{ .Site.Title }}{{ end }}
+      &nbsp;&middot;&nbsp; Powered by <a href="/" class="footer-link">LookingGlass CMS</a>
+    </p>
+  </div>
+</footer>
+<script src="/static/js/hackmd.js"></script>

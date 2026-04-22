@@ -1,0 +1,32 @@
+{{ template "partials/head.html" . }}
+<body class="hmd-body">
+{{ template "partials/header.html" . }}
+
+<main class="hmd-main">
+  <div class="hmd-container hmd-list-page">
+    <header class="hmd-list-header">
+      <div class="hmd-list-taxonomy-label">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
+        Tag
+      </div>
+      <h1 class="hmd-list-title">#{{ if .Term }}{{ .Term }}{{ else }}{{ .Title }}{{ end }}</h1>
+      {{ if .Excerpt }}<p class="hmd-list-desc">{{ .Excerpt }}</p>{{ end }}
+    </header>
+
+    {{ if .Pages }}
+    <div class="hmd-grid">
+      {{ range .Pages }}
+      {{ template "partials/post-card.html" . }}
+      {{ end }}
+    </div>
+    {{ else }}
+    <div class="hmd-empty"><p>No posts with this tag yet.</p></div>
+    {{ end }}
+
+    {{ template "partials/pagination.html" .Paginator }}
+  </div>
+</main>
+
+{{ template "partials/footer.html" . }}
+</body>
+</html>

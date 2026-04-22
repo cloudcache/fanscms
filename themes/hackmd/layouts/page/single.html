@@ -1,0 +1,40 @@
+{{ template "partials/head.html" . }}
+<body class="hmd-body hmd-body--page">
+{{ template "partials/header.html" . }}
+
+<main class="hmd-main">
+  <div class="hmd-container hmd-page-container">
+
+    <article class="hmd-page-article">
+      <header class="hmd-page-header">
+        <h1 class="hmd-page-title">{{ .Title }}</h1>
+        {{ if .Excerpt }}
+        <p class="hmd-page-subtitle">{{ .Excerpt }}</p>
+        {{ end }}
+        {{ if .UpdatedAt }}
+        <p class="hmd-page-updated">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+          Last updated <time datetime="{{ dateISO .UpdatedAt }}">{{ formatDate .UpdatedAt "January 2, 2006" }}</time>
+        </p>
+        {{ end }}
+      </header>
+
+      <div class="hmd-article-body hmd-page-body">
+        {{ .Content }}
+      </div>
+
+      {{ if .Tags }}
+      <div class="hmd-article-tags">
+        {{ range .Tags }}
+        <a href="/tag/{{ .Slug }}/" class="hmd-tag">{{ .Name }}</a>
+        {{ end }}
+      </div>
+      {{ end }}
+    </article>
+
+  </div>
+</main>
+
+{{ template "partials/footer.html" . }}
+</body>
+</html>

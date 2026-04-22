@@ -1,0 +1,37 @@
+{{ if gt .TotalPages 1 }}
+<nav class="hmd-pagination" aria-label="Pagination">
+  {{ if .HasPrev }}
+  <a href="{{ .PrevURL }}" class="hmd-page-btn hmd-page-btn--nav" rel="prev">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="15 18 9 12 15 6"/></svg>
+    Newer
+  </a>
+  {{ else }}
+  <span class="hmd-page-btn hmd-page-btn--nav hmd-page-btn--disabled">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="15 18 9 12 15 6"/></svg>
+    Newer
+  </span>
+  {{ end }}
+
+  <div class="hmd-page-numbers">
+    {{ range .Pages }}
+    {{ if .IsCurrent }}
+    <span class="hmd-page-num hmd-page-num--active" aria-current="page">{{ .Number }}</span>
+    {{ else }}
+    <a href="{{ .URL }}" class="hmd-page-num">{{ .Number }}</a>
+    {{ end }}
+    {{ end }}
+  </div>
+
+  {{ if .HasNext }}
+  <a href="{{ .NextURL }}" class="hmd-page-btn hmd-page-btn--nav" rel="next">
+    Older
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="9 18 15 12 9 6"/></svg>
+  </a>
+  {{ else }}
+  <span class="hmd-page-btn hmd-page-btn--nav hmd-page-btn--disabled">
+    Older
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="9 18 15 12 9 6"/></svg>
+  </span>
+  {{ end }}
+</nav>
+{{ end }}
