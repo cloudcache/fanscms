@@ -5,6 +5,7 @@ import (
 	"context"
 	"log"
 	"sync"
+	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
 	"gorm.io/gorm"
@@ -40,11 +41,12 @@ func NewWorkerPool(cfg WorkerPoolConfig) *WorkerPool {
 }
 
 // Start begins consuming and processing build messages.
-// Blocks until ctx is cancelled.
+// Blocks until ctx is cancelled. Automatically reconnects if the AMQP
+// channel is closed (e.g. after a RabbitMQ restart or network blip).
 func (p *WorkerPool) Start(ctx context.Context) {
 	log.Printf("[build] worker pool starting with %d workers", p.size)
 
-	p.consumer.Listen(func(msg *mq.BuildMessage, delivery amqp.Delivery) {
+	handler := func(msg *mq.BuildMessage, delivery amqp.Delivery) {
 		msg.RetryCount = retryCount(delivery)
 
 		// Check if this job is superseded
@@ -80,7 +82,37 @@ func (p *WorkerPool) Start(ctx context.Context) {
 				delivery.Ack(false)
 			}
 		}()
-	})
+	}
+
+	for {
+		// Listen blocks until the AMQP channel is closed.
+		p.consumer.Listen(handler)
+
+		// Listen returned — channel was closed (connection drop / RabbitMQ restart).
+		select {
+		case <-ctx.Done():
+			return // graceful shutdown, don't reconnect
+		default:
+		}
+
+		log.Printf("[build] consumer channel closed, reconnecting...")
+
+		// Retry reconnect with backoff until success or shutdown.
+		for attempt := 1; ; attempt++ {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Duration(min(attempt, 10)) * 2 * time.Second):
+			}
+
+			if err := p.consumer.Reconnect(); err != nil {
+				log.Printf("[build] reconnect attempt %d failed: %v", attempt, err)
+				continue
+			}
+			log.Printf("[build] consumer reconnected (attempt %d)", attempt)
+			break
+		}
+	}
 }
 
 // Shutdown waits for all in-flight builds to complete.

@@ -30,6 +30,7 @@ func (h *MediaHandler) RegisterRoutes(authGroup *gin.RouterGroup, publicGroup *g
 	// Authenticated routes (author+).
 	authGroup.POST("/media", h.UploadMedia)
 	authGroup.GET("/media", h.ListMedia)
+	authGroup.POST("/media/batch/delete", middleware.RequireRole("admin"), h.BatchDeleteMedia)
 	authGroup.GET("/media/:id", h.GetMedia)
 	authGroup.DELETE("/media/:id", h.DeleteMedia)
 
@@ -227,6 +228,57 @@ func parseTenantIDQuery(c *gin.Context) (uint64, error) {
 		return id, nil
 	}
 	return 0, nil
+}
+
+// BatchDeleteMedia handles POST /media/batch/delete [admin].
+// Accepts { "ids": []string } (UUIDs) and deletes each media item.
+// Returns { "total": N, "success": N, "failed": [{id, error}] }.
+func (h *MediaHandler) BatchDeleteMedia(c *gin.Context) {
+	var req struct {
+		IDs []string `json:"ids" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "invalid request body: ids is required")
+		return
+	}
+	if len(req.IDs) == 0 {
+		response.BadRequest(c, "ids must not be empty")
+		return
+	}
+	if len(req.IDs) > 200 {
+		response.BadRequest(c, "ids must not exceed 200")
+		return
+	}
+
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "user not authenticated")
+		return
+	}
+	userRole := middleware.GetRole(c)
+	tenantID, _ := h.resolveTenantIDForRead(c)
+
+	type failedItem struct {
+		ID    string `json:"id"`
+		Error string `json:"error"`
+	}
+
+	var failed []failedItem
+	successCount := 0
+
+	for _, id := range req.IDs {
+		if err := h.svc.Delete(c.Request.Context(), id, userID, userRole, tenantID); err != nil {
+			failed = append(failed, failedItem{ID: id, Error: err.Error()})
+		} else {
+			successCount++
+		}
+	}
+
+	response.Success(c, gin.H{
+		"total":   len(req.IDs),
+		"success": successCount,
+		"failed":  failed,
+	})
 }
 
 // isUploadValidationError checks if the error is a user-visible upload validation error

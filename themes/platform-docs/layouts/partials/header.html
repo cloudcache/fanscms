@@ -5,6 +5,7 @@
     </a>
 
     <nav class="docs-nav" aria-label="Primary Navigation">
+      {{/* ── configured menu items ── */}}
       {{ if .Site }}
       {{ $main := index .Site.Menus "main" }}
       {{ if $main }}
@@ -33,6 +34,12 @@
       {{ end }}
       {{ end }}
       {{ end }}
+
+      {{/* ── always-present docs list link ── */}}
+      <a href="/list/" class="docs-nav-link docs-nav-all">
+        <span class="i18n-zh">全部文档</span>
+        <span class="i18n-en">All Docs</span>
+      </a>
     </nav>
 
     <div class="lang-switch" role="group" aria-label="Language">

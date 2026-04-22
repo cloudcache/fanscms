@@ -40,13 +40,12 @@ function StatusBadge({ status }: { status: string }) {
 function formatDate(dateStr: string) {
   const d = new Date(dateStr);
   return d.toLocaleDateString('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit',
   });
 }
+
+type BatchResult = { total: number; success: number; failed: Array<{ id: string; error: string }> };
 
 export default function CreatorContentsPage() {
   const [contents, setContents] = useState<Content[]>([]);
@@ -58,6 +57,11 @@ export default function CreatorContentsPage() {
   const [keyword, setKeyword] = useState('');
   const [searchInput, setSearchInput] = useState('');
 
+  // bulk selection
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [batchMessage, setBatchMessage] = useState('');
+  const [batchWorking, setBatchWorking] = useState(false);
+
   const fetchContents = useCallback(async () => {
     setLoading(true);
     try {
@@ -67,7 +71,6 @@ export default function CreatorContentsPage() {
       };
       if (statusFilter) params.status = statusFilter;
       if (keyword) params.keyword = keyword;
-
       const res = (await api.creatorGetContents(params)) as ApiResponse<Content[]>;
       setContents(res.data || []);
       setTotal(res.meta?.total || 0);
@@ -78,17 +81,16 @@ export default function CreatorContentsPage() {
     }
   }, [page, perPage, statusFilter, keyword]);
 
-  useEffect(() => {
-    fetchContents();
-  }, [fetchContents]);
+  useEffect(() => { fetchContents(); }, [fetchContents]);
+
+  // clear selection on filter/page change
+  useEffect(() => { setSelectedIds(new Set()); }, [page, statusFilter, keyword]);
 
   const totalPages = Math.ceil(total / perPage);
 
-  const handleSearch = () => {
-    setPage(1);
-    setKeyword(searchInput);
-  };
+  const handleSearch = () => { setPage(1); setKeyword(searchInput); };
 
+  // single delete
   const handleDelete = async (id: string, title: string) => {
     if (!window.confirm(`确定要删除「${title}」吗？`)) return;
     try {
@@ -98,6 +100,54 @@ export default function CreatorContentsPage() {
       console.error('Failed to delete content:', err);
     }
   };
+
+  // selection helpers
+  const toggleSelect = (id: string) =>
+    setSelectedIds((prev) => { const s = new Set(prev); s.has(id) ? s.delete(id) : s.add(id); return s; });
+
+  const toggleSelectAll = () =>
+    setSelectedIds(selectedIds.size === contents.length ? new Set() : new Set(contents.map((c) => c.id)));
+
+  // batch helpers
+  const showBatchResult = (label: string, res: BatchResult) => {
+    const failed = res.failed?.length ?? 0;
+    setBatchMessage(`${label}完成：成功 ${res.success}，失败 ${failed}${failed > 0 ? `（${res.failed.map(f => f.error).join('；')}）` : ''}`);
+    setTimeout(() => setBatchMessage(''), 6000);
+  };
+
+  const handleBatchStatus = async (status: string, label: string) => {
+    if (selectedIds.size === 0 || batchWorking) return;
+    setBatchWorking(true);
+    try {
+      const res = (await api.creatorBatchUpdateContentStatus(Array.from(selectedIds), status)) as ApiResponse<BatchResult>;
+      showBatchResult(label, res.data);
+      setSelectedIds(new Set());
+      fetchContents();
+    } catch (err) {
+      setBatchMessage(`操作失败：${err instanceof Error ? err.message : '未知错误'}`);
+    } finally {
+      setBatchWorking(false);
+    }
+  };
+
+  const handleBatchDelete = async () => {
+    if (selectedIds.size === 0 || batchWorking) return;
+    if (!window.confirm(`确定要批量删除 ${selectedIds.size} 条内容吗？此操作不可撤销。`)) return;
+    setBatchWorking(true);
+    try {
+      const res = (await api.creatorBatchDeleteContents(Array.from(selectedIds))) as ApiResponse<BatchResult>;
+      showBatchResult('批量删除', res.data);
+      setSelectedIds(new Set());
+      fetchContents();
+    } catch (err) {
+      setBatchMessage(`操作失败：${err instanceof Error ? err.message : '未知错误'}`);
+    } finally {
+      setBatchWorking(false);
+    }
+  };
+
+  const allSelected = contents.length > 0 && selectedIds.size === contents.length;
+  const someSelected = selectedIds.size > 0;
 
   return (
     <div className="max-w-5xl">
@@ -145,50 +195,133 @@ export default function CreatorContentsPage() {
         </button>
       </div>
 
+      {/* Batch message */}
+      {batchMessage && (
+        <div className="mb-4 rounded-lg border border-border bg-white px-4 py-2 text-sm text-text-secondary">
+          {batchMessage}
+        </div>
+      )}
+
+      {/* Batch toolbar — appears when items are selected */}
+      {!loading && contents.length > 0 && (
+        <div className="mb-3 flex items-center justify-between rounded-lg border border-border bg-white px-4 py-2">
+          <label className="flex items-center gap-2 text-sm text-text-secondary cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={allSelected}
+              ref={(el) => { if (el) el.indeterminate = someSelected && !allSelected; }}
+              onChange={toggleSelectAll}
+              className="w-4 h-4 rounded border-border-light text-primary accent-primary"
+            />
+            全选当页（{selectedIds.size}/{contents.length}）
+          </label>
+
+          {someSelected && (
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => handleBatchStatus('published', '批量发布')}
+                disabled={batchWorking}
+                className="px-3 py-1.5 rounded text-xs font-medium bg-green-600 text-white hover:bg-green-700 disabled:opacity-50 transition-colors"
+              >
+                批量发布
+              </button>
+              <button
+                onClick={() => handleBatchStatus('hidden', '批量隐藏')}
+                disabled={batchWorking}
+                className="px-3 py-1.5 rounded text-xs font-medium bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-50 transition-colors"
+              >
+                批量隐藏
+              </button>
+              <button
+                onClick={() => handleBatchStatus('draft', '撤回草稿')}
+                disabled={batchWorking}
+                className="px-3 py-1.5 rounded text-xs font-medium bg-gray-500 text-white hover:bg-gray-600 disabled:opacity-50 transition-colors"
+              >
+                撤回草稿
+              </button>
+              <button
+                onClick={handleBatchDelete}
+                disabled={batchWorking}
+                className="px-3 py-1.5 rounded text-xs font-medium bg-red-600 text-white hover:bg-red-700 disabled:opacity-50 transition-colors"
+              >
+                批量删除
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Table */}
       <div className="bg-white rounded-xl border border-border overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-border bg-bg-secondary">
-                <th className="text-left px-5 py-3 font-medium text-text-secondary">标题</th>
+                <th className="text-left px-3 py-3 font-medium text-text-secondary w-10">
+                  <input
+                    type="checkbox"
+                    checked={allSelected}
+                    onChange={toggleSelectAll}
+                    className="w-4 h-4 rounded border-border-light text-primary accent-primary"
+                  />
+                </th>
+                <th className="text-left px-4 py-3 font-medium text-text-secondary">标题</th>
                 <th className="text-left px-3 py-3 font-medium text-text-secondary w-24">状态</th>
                 <th className="text-center px-3 py-3 font-medium text-text-secondary w-20">浏览</th>
                 <th className="text-center px-3 py-3 font-medium text-text-secondary w-16">赞</th>
                 <th className="text-center px-3 py-3 font-medium text-text-secondary w-16">评论</th>
                 <th className="text-left px-3 py-3 font-medium text-text-secondary w-40">更新时间</th>
-                <th className="text-left px-3 py-3 font-medium text-text-secondary w-28">操作</th>
+                <th className="text-left px-3 py-3 font-medium text-text-secondary w-24">操作</th>
               </tr>
             </thead>
             <tbody>
               {loading ? (
                 [...Array(5)].map((_, i) => (
                   <tr key={i} className="border-b border-border-light animate-pulse">
-                    <td className="px-5 py-4"><div className="h-4 w-48 bg-bg-tertiary rounded" /></td>
+                    <td className="px-3 py-4"><div className="h-4 w-4 bg-bg-tertiary rounded" /></td>
+                    <td className="px-4 py-4"><div className="h-4 w-48 bg-bg-tertiary rounded" /></td>
                     <td className="px-3 py-4"><div className="h-4 w-14 bg-bg-tertiary rounded" /></td>
                     <td className="px-3 py-4"><div className="h-4 w-10 bg-bg-tertiary rounded mx-auto" /></td>
                     <td className="px-3 py-4"><div className="h-4 w-8 bg-bg-tertiary rounded mx-auto" /></td>
                     <td className="px-3 py-4"><div className="h-4 w-8 bg-bg-tertiary rounded mx-auto" /></td>
                     <td className="px-3 py-4"><div className="h-4 w-28 bg-bg-tertiary rounded" /></td>
-                    <td className="px-3 py-4"><div className="h-4 w-20 bg-bg-tertiary rounded" /></td>
+                    <td className="px-3 py-4"><div className="h-4 w-16 bg-bg-tertiary rounded" /></td>
                   </tr>
                 ))
               ) : contents.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-5 py-12 text-center text-text-muted">
+                  <td colSpan={8} className="px-5 py-12 text-center text-text-muted">
                     暂无内容
                   </td>
                 </tr>
               ) : (
                 contents.map((content) => (
-                  <tr key={content.id} className="border-b border-border-light hover:bg-bg-secondary transition-colors">
-                    <td className="px-5 py-3">
-                      <Link
-                        href={`/creator/contents/${content.id}/edit`}
-                        className="text-text font-medium hover:text-primary transition-colors"
-                      >
-                        {content.title}
-                      </Link>
+                  <tr
+                    key={content.id}
+                    className={`border-b border-border-light transition-colors ${
+                      selectedIds.has(content.id) ? 'bg-primary/5' : 'hover:bg-bg-secondary'
+                    }`}
+                  >
+                    <td className="px-3 py-3">
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.has(content.id)}
+                        onChange={() => toggleSelect(content.id)}
+                        className="w-4 h-4 rounded border-border-light text-primary accent-primary"
+                      />
+                    </td>
+                    <td className="px-4 py-3">
+                      <div>
+                        <Link
+                          href={`/creator/contents/${content.id}/edit`}
+                          className="text-text font-medium hover:text-primary transition-colors"
+                        >
+                          {content.title}
+                        </Link>
+                        {content.slug && (
+                          <p className="text-xs text-text-muted mt-0.5">{content.slug}</p>
+                        )}
+                      </div>
                     </td>
                     <td className="px-3 py-3">
                       <StatusBadge status={content.status} />
@@ -215,7 +348,7 @@ export default function CreatorContentsPage() {
                       {formatDate(content.updated_at)}
                     </td>
                     <td className="px-3 py-3">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-1">
                         <Link
                           href={`/creator/contents/${content.id}/edit`}
                           className="inline-flex items-center gap-1 px-2 py-1 text-xs text-primary hover:bg-bg-secondary rounded transition-colors"
@@ -255,23 +388,16 @@ export default function CreatorContentsPage() {
               </button>
               {Array.from({ length: Math.min(totalPages, 7) }, (_, i) => {
                 let pageNum: number;
-                if (totalPages <= 7) {
-                  pageNum = i + 1;
-                } else if (page <= 4) {
-                  pageNum = i + 1;
-                } else if (page >= totalPages - 3) {
-                  pageNum = totalPages - 6 + i;
-                } else {
-                  pageNum = page - 3 + i;
-                }
+                if (totalPages <= 7) pageNum = i + 1;
+                else if (page <= 4) pageNum = i + 1;
+                else if (page >= totalPages - 3) pageNum = totalPages - 6 + i;
+                else pageNum = page - 3 + i;
                 return (
                   <button
                     key={pageNum}
                     onClick={() => setPage(pageNum)}
                     className={`w-8 h-8 rounded text-xs font-medium transition-colors ${
-                      page === pageNum
-                        ? 'bg-primary text-white'
-                        : 'text-text-secondary hover:bg-bg-secondary'
+                      page === pageNum ? 'bg-primary text-white' : 'text-text-secondary hover:bg-bg-secondary'
                     }`}
                   >
                     {pageNum}

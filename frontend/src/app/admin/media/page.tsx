@@ -110,6 +110,9 @@ export default function AdminMediaPage() {
   const [dragOver, setDragOver] = useState(false);
   const [copied, setCopied] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [batchMessage, setBatchMessage] = useState('');
+  const [batchWorking, setBatchWorking] = useState(false);
 
   const fetchMedia = useCallback(async () => {
     setLoading(true);
@@ -134,6 +137,10 @@ export default function AdminMediaPage() {
   useEffect(() => {
     fetchMedia();
   }, [fetchMedia]);
+
+  useEffect(() => {
+    setSelectedIds(new Set());
+  }, [page, mimeFilter, keyword]);
 
   const totalPages = Math.ceil(total / perPage);
 
@@ -183,6 +190,45 @@ export default function AdminMediaPage() {
     } catch (err) {
       console.error('Failed to delete media:', err);
       alert('删除失败，请重试');
+    }
+  };
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAll = () => {
+    if (selectedIds.size === media.length) {
+      setSelectedIds(new Set());
+      return;
+    }
+    setSelectedIds(new Set(media.map((m) => m.id)));
+  };
+
+  const handleBatchDelete = async () => {
+    if (selectedIds.size === 0) return;
+    if (!window.confirm(`确定要批量删除 ${selectedIds.size} 个文件吗？此操作不可撤销。`)) return;
+    setBatchWorking(true);
+    try {
+      const res = await api.adminBatchDeleteMedia(Array.from(selectedIds)) as ApiResponse<{
+        total: number;
+        success: number;
+        failed: Array<{ id: string; error: string }>;
+      }>;
+      const failed = res.data.failed?.length ?? 0;
+      setBatchMessage(`批量删除完成：成功 ${res.data.success}，失败 ${failed}`);
+      setSelectedIds(new Set());
+      fetchMedia();
+    } catch (err) {
+      setBatchMessage(`批量删除失败：${err instanceof Error ? err.message : '未知错误'}`);
+    } finally {
+      setBatchWorking(false);
+      setTimeout(() => setBatchMessage(''), 6000);
     }
   };
 
@@ -303,6 +349,37 @@ export default function AdminMediaPage() {
         </div>
       </div>
 
+      {batchMessage && (
+        <div className="mb-4 rounded-lg border border-border bg-white px-4 py-2 text-sm text-text-secondary">
+          {batchMessage}
+        </div>
+      )}
+
+      {!loading && media.length > 0 && (
+        <div className="mb-3 flex items-center justify-between rounded-lg border border-border bg-white px-4 py-2">
+          <label className="flex items-center gap-2 text-sm text-text-secondary cursor-pointer">
+            <input
+              type="checkbox"
+              checked={selectedIds.size === media.length && media.length > 0}
+              onChange={toggleSelectAll}
+              className="w-4 h-4 rounded border-border-light text-primary accent-primary"
+            />
+            全选当页（{selectedIds.size}/{media.length}）
+          </label>
+          {selectedIds.size > 0 && (
+            <div className="flex items-center gap-2">
+              <button
+                onClick={handleBatchDelete}
+                disabled={batchWorking}
+                className="px-3 py-1.5 rounded text-xs font-medium bg-red-600 text-white hover:bg-red-700 transition-colors disabled:opacity-60"
+              >
+                批量删除
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="flex gap-4">
         {/* Main content */}
         <div className="flex-1 min-w-0">
@@ -322,7 +399,7 @@ export default function AdminMediaPage() {
                   onClick={() => setDetailMedia(item)}
                   className={`group relative aspect-square bg-white rounded-xl border overflow-hidden cursor-pointer transition-all hover:shadow-md ${
                     detailMedia?.id === item.id ? 'border-primary ring-2 ring-primary/20' : 'border-border'
-                  }`}
+                  } ${selectedIds.has(item.id) ? 'ring-2 ring-primary/40' : ''}`}
                 >
                   {isImage(item.mime_type) ? (
                     <img
@@ -335,6 +412,18 @@ export default function AdminMediaPage() {
                       <FileTypeIcon mimeType={item.mime_type} size={40} />
                     </div>
                   )}
+                  {/* Checkbox overlay top-left */}
+                  <div
+                    className="absolute top-2 left-2 z-10"
+                    onClick={(e) => { e.stopPropagation(); toggleSelect(item.id); }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={selectedIds.has(item.id)}
+                      onChange={() => toggleSelect(item.id)}
+                      className="w-4 h-4 rounded border-white bg-white/80 text-primary accent-primary shadow"
+                    />
+                  </div>
                   {/* Hover overlay */}
                   <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col justify-end p-2.5">
                     <p className="text-xs text-white font-medium truncate">{item.filename}</p>
@@ -352,6 +441,7 @@ export default function AdminMediaPage() {
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-border bg-bg-secondary">
+                    <th className="px-4 py-3 text-left font-medium text-text-secondary w-10">选择</th>
                     <th className="px-4 py-3 text-left font-medium text-text-secondary">文件</th>
                     <th className="px-4 py-3 text-left font-medium text-text-secondary">类型</th>
                     <th className="px-4 py-3 text-left font-medium text-text-secondary">大小</th>
@@ -366,6 +456,14 @@ export default function AdminMediaPage() {
                       className="hover:bg-bg-secondary transition-colors cursor-pointer"
                       onClick={() => setDetailMedia(item)}
                     >
+                      <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.has(item.id)}
+                          onChange={() => toggleSelect(item.id)}
+                          className="w-4 h-4 rounded border-border-light text-primary accent-primary"
+                        />
+                      </td>
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-3">
                           {isImage(item.mime_type) ? (

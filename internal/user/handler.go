@@ -38,6 +38,7 @@ func (h *UserHandler) RegisterRoutes(authed *gin.RouterGroup, pub *gin.RouterGro
 	authed.GET("/users/:id", middleware.RequireRole("member"), h.GetUser)
 	authed.PUT("/users/:id", middleware.RequireRole("admin"), h.AdminUpdateUser)
 	authed.PUT("/users/:id/status", middleware.RequireRole("admin"), h.UpdateUserStatus)
+	authed.PUT("/users/batch/status", middleware.RequireRole("admin"), h.BatchUpdateUserStatus)
 	authed.PUT("/users/:id/roles", middleware.RequireRole("super_admin"), h.UpdateUserRoles)
 	authed.PUT("/users/:id/password", middleware.RequireRole("admin"), h.AdminResetPassword)
 
@@ -303,6 +304,50 @@ func (h *UserHandler) GetPublicProfile(c *gin.Context) {
 		return
 	}
 	response.Success(c, profile)
+}
+
+// BatchUpdateUserStatus handles PUT /users/batch/status [admin].
+// Accepts { "ids": []uint64, "status": "active"|"disabled"|"banned" } and updates each user.
+// Returns { "total": N, "success": N, "failed": [{id, error}] }.
+func (h *UserHandler) BatchUpdateUserStatus(c *gin.Context) {
+	var req struct {
+		IDs    []uint64 `json:"ids"    binding:"required"`
+		Status string   `json:"status" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "invalid request body: ids and status are required")
+		return
+	}
+	if len(req.IDs) == 0 {
+		response.BadRequest(c, "ids must not be empty")
+		return
+	}
+	if len(req.IDs) > 200 {
+		response.BadRequest(c, "ids must not exceed 200")
+		return
+	}
+
+	type failedItem struct {
+		ID    uint64 `json:"id"`
+		Error string `json:"error"`
+	}
+
+	var failed []failedItem
+	successCount := 0
+
+	for _, id := range req.IDs {
+		if err := h.svc.UpdateStatusByID(c.Request.Context(), id, req.Status); err != nil {
+			failed = append(failed, failedItem{ID: id, Error: err.Error()})
+		} else {
+			successCount++
+		}
+	}
+
+	response.Success(c, gin.H{
+		"total":   len(req.IDs),
+		"success": successCount,
+		"failed":  failed,
+	})
 }
 
 // GetPublicContents handles GET /users/profile/:username/contents [public].

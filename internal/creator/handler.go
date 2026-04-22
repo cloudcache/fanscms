@@ -64,6 +64,8 @@ func (h *CreatorHandler) RegisterRoutes(
 	creatorGroup.GET("/contents/:id/markdown", h.GetMyMarkdown)
 	creatorGroup.PUT("/contents/:id/markdown", h.SaveMyMarkdown)
 	creatorGroup.POST("/contents/:id/markdown/upload-image", h.UploadImage)
+	creatorGroup.PUT("/contents/batch/status", h.BatchUpdateMyContentStatus)
+	creatorGroup.POST("/contents/batch/delete", h.BatchDeleteMyContent)
 	creatorGroup.GET("/stats", h.GetMyStats)
 	creatorGroup.GET("/dashboard", h.GetCreatorDashboard)
 
@@ -392,6 +394,13 @@ func (h *CreatorHandler) UpdateMyContent(c *gin.Context) {
 		return
 	}
 
+	// Rebuild if the content is already published — meta changes (title, slug,
+	// visibility, etc.) must be reflected in the static output.
+	if ct.Status == "published" && h.buildPublisher != nil {
+		h.buildPublisher.PublishBuild(c.Request.Context(), ct.TenantID, "content_update",
+			build.WithContentIDs([]uint64{ct.ID}))
+	}
+
 	response.Success(c, ct)
 }
 
@@ -472,9 +481,17 @@ func (h *CreatorHandler) DeleteMyContent(c *gin.Context) {
 		return
 	}
 
+	wasPublished := ct.Status == "published"
+
 	if err := h.contentSvc.Delete(ct.ID); err != nil {
 		response.InternalError(c, "删除内容失败")
 		return
+	}
+
+	// Deleting a published page requires a full rebuild to remove the static file.
+	if wasPublished && h.buildPublisher != nil {
+		h.buildPublisher.PublishBuild(c.Request.Context(), ct.TenantID, "content_delete",
+			build.WithFullRebuild())
 	}
 
 	response.Success(c, nil)
@@ -548,6 +565,12 @@ func (h *CreatorHandler) RollbackMyContent(c *gin.Context) {
 		return
 	}
 
+	// Rebuild if published so the rolled-back content goes live immediately.
+	if ct.Status == "published" && h.buildPublisher != nil {
+		h.buildPublisher.PublishBuild(c.Request.Context(), ct.TenantID, "content_rollback",
+			build.WithContentIDs([]uint64{ct.ID}))
+	}
+
 	response.Success(c, ct)
 }
 
@@ -603,6 +626,13 @@ func (h *CreatorHandler) SaveMyMarkdown(c *gin.Context) {
 	if err := h.mdSvc.SaveMarkdown(c.Request.Context(), contentID, userID, req.Content, req.AutoSave); err != nil {
 		response.InternalError(c, "保存Markdown失败")
 		return
+	}
+
+	// Trigger incremental build on explicit save (not auto_save) when published.
+	// Auto-saves are too frequent to build on every keystroke.
+	if !req.AutoSave && ct.Status == "published" && h.buildPublisher != nil {
+		h.buildPublisher.PublishBuild(c.Request.Context(), ct.TenantID, "markdown_save",
+			build.WithContentIDs([]uint64{ct.ID}))
 	}
 
 	response.Success(c, nil)
@@ -879,6 +909,127 @@ func parsePagination(c *gin.Context) (int, int) {
 		}
 	}
 	return page, perPage
+}
+
+// BatchUpdateMyContentStatus handles PUT /creator/contents/batch/status.
+// Creators can only batch-update their own content within their tenant.
+func (h *CreatorHandler) BatchUpdateMyContentStatus(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	tenantID := h.getCreatorTenantID(c, userID)
+
+	var req struct {
+		IDs    []string `json:"ids" binding:"required,min=1"`
+		Status string   `json:"status" binding:"required,oneof=draft published hidden"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+	if len(req.IDs) > 100 {
+		response.BadRequest(c, "单次最多处理 100 条内容")
+		return
+	}
+
+	type failedItem struct {
+		ID    string `json:"id"`
+		Error string `json:"error"`
+	}
+	var failed []failedItem
+	success := 0
+	var publishedIDs []uint64
+
+	for _, id := range req.IDs {
+		ct, err := h.contentSvc.GetByUUIDForTenant(id, tenantID)
+		if err != nil {
+			failed = append(failed, failedItem{ID: id, Error: "内容不存在或无权限"})
+			continue
+		}
+		if !h.canAccessContent(c, ct, userID) {
+			failed = append(failed, failedItem{ID: id, Error: "无权限"})
+			continue
+		}
+		if err := h.contentSvc.UpdateStatus(ct, content.UpdateStatusRequest{Status: req.Status}, false); err != nil {
+			failed = append(failed, failedItem{ID: id, Error: err.Error()})
+			continue
+		}
+		success++
+		if req.Status == "published" {
+			publishedIDs = append(publishedIDs, ct.ID)
+		}
+	}
+
+	if h.buildPublisher != nil && len(publishedIDs) > 0 {
+		h.buildPublisher.PublishBuild(c.Request.Context(), tenantID, "batch_publish",
+			build.WithContentIDs(publishedIDs))
+	}
+	// Full rebuild when hiding in batch (pages must be removed from output)
+	if h.buildPublisher != nil && req.Status == "hidden" && success > 0 {
+		h.buildPublisher.PublishBuild(c.Request.Context(), tenantID, "batch_hide",
+			build.WithFullRebuild())
+	}
+
+	response.Success(c, gin.H{"total": len(req.IDs), "success": success, "failed": failed})
+}
+
+// BatchDeleteMyContent handles POST /creator/contents/batch/delete.
+func (h *CreatorHandler) BatchDeleteMyContent(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	tenantID := h.getCreatorTenantID(c, userID)
+
+	var req struct {
+		IDs []string `json:"ids" binding:"required,min=1"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+	if len(req.IDs) > 100 {
+		response.BadRequest(c, "单次最多处理 100 条内容")
+		return
+	}
+
+	type failedItem struct {
+		ID    string `json:"id"`
+		Error string `json:"error"`
+	}
+	var failed []failedItem
+	success := 0
+	hadPublished := false
+
+	for _, id := range req.IDs {
+		ct, err := h.contentSvc.GetByUUIDForTenant(id, tenantID)
+		if err != nil {
+			failed = append(failed, failedItem{ID: id, Error: "内容不存在或无权限"})
+			continue
+		}
+		if !h.canAccessContent(c, ct, userID) {
+			failed = append(failed, failedItem{ID: id, Error: "无权限"})
+			continue
+		}
+		if ct.Status == "published" {
+			hadPublished = true
+		}
+		if err := h.contentSvc.Delete(ct.ID); err != nil {
+			failed = append(failed, failedItem{ID: id, Error: "删除失败"})
+			continue
+		}
+		success++
+	}
+
+	if h.buildPublisher != nil && hadPublished && success > 0 {
+		h.buildPublisher.PublishBuild(c.Request.Context(), tenantID, "batch_delete",
+			build.WithFullRebuild())
+	}
+
+	response.Success(c, gin.H{"total": len(req.IDs), "success": success, "failed": failed})
 }
 
 // getCreatorTenantID resolves the tenant_id for the current creator user.

@@ -1056,6 +1056,12 @@ func (b *SSGBuilder) buildListPages(site *template.SiteContext, contents []Conte
 		var outPath string
 		if page == 1 {
 			outPath = filepath.Join(b.outputDir, "index.html")
+			// Always write a stable /list/ copy of page 1 so it remains
+			// accessible even when writeHomeEntryRedirect overwrites index.html
+			// with a language-aware redirect.
+			if err := writeFile(filepath.Join(b.outputDir, "list", "index.html"), out); err != nil {
+				return err
+			}
 		} else {
 			outPath = filepath.Join(b.outputDir, "page", fmt.Sprintf("%d", page), "index.html")
 		}

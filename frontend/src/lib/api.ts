@@ -721,6 +721,20 @@ class ApiClient {
     });
   }
 
+  async adminBatchUpdateUserStatus(ids: string[], status: string) {
+    return this.request<ApiResponse<{ total: number; success: number; failed: Array<{ id: string; error: string }> }>>(
+      '/admin/users/batch/status',
+      { method: 'PUT', body: JSON.stringify({ ids: ids.map(Number), status }) }
+    );
+  }
+
+  async adminBatchDeleteMedia(ids: string[]) {
+    return this.request<ApiResponse<{ total: number; success: number; failed: Array<{ id: string; error: string }> }>>(
+      '/media/batch/delete',
+      { method: 'POST', body: JSON.stringify({ ids }) }
+    );
+  }
+
   // ─────────────────────────── Admin Media ───────────────────────────
 
   async adminUploadMedia(file: File) {
@@ -1001,6 +1015,20 @@ class ApiClient {
 
   async creatorDeleteContent(id: string) {
     return this.request<ApiResponse<null>>(`/creator/contents/${id}`, { method: 'DELETE' });
+  }
+
+  async creatorBatchUpdateContentStatus(ids: string[], status: string) {
+    return this.request<ApiResponse<{ total: number; success: number; failed: Array<{ id: string; error: string }> }>>(
+      '/creator/contents/batch/status',
+      { method: 'PUT', body: JSON.stringify({ ids, status }) }
+    );
+  }
+
+  async creatorBatchDeleteContents(ids: string[]) {
+    return this.request<ApiResponse<{ total: number; success: number; failed: Array<{ id: string; error: string }> }>>(
+      '/creator/contents/batch/delete',
+      { method: 'POST', body: JSON.stringify({ ids }) }
+    );
   }
 
   async creatorGetMarkdown(id: string) {
