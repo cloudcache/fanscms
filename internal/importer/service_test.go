@@ -317,8 +317,7 @@ en body
 		t.Fatalf("seed job: %v", err)
 	}
 
-	svc := NewService(db, tenant.NewService(db), nil, filepath.Join(tmp, "imports"))
-	svc.contentDir = filepath.Join(tmp, "content")
+	svc := NewService(db, tenant.NewService(db), nil, filepath.Join(tmp, "imports"), filepath.Join(tmp, "content"))
 	ctx := context.Background()
 
 	pf, err := svc.Preflight(ctx, tenantID, job.ID, &PreflightRequest{

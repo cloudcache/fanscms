@@ -65,11 +65,16 @@ func (r *Router) resolveTenant(host string) *TenantInfo {
 
 // queryTenant performs the actual DB lookup.
 func (r *Router) queryTenant(host string) *TenantInfo {
-	// Try platform subdomain first (e.g. alice.263x.com)
+	// Try platform subdomain first (e.g. alice.263x.com).
+	// If the subdomain exists but doesn't match any tenant (e.g. a *.263x.com
+	// address that was bound as a custom domain instead of a platform subdomain),
+	// fall through to the custom-domain lookup so both cases are covered.
 	if sub := extractSubdomain(host, r.cfg.PlatformDomain); sub != "" {
-		return r.queryTenantBySubdomain(sub)
+		if info := r.queryTenantBySubdomain(sub); info != nil {
+			return info
+		}
 	}
-	// Try custom domain
+	// Try custom domain (tenant_domains table)
 	return r.queryTenantByDomain(host)
 }
 

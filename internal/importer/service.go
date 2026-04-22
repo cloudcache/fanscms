@@ -37,11 +37,15 @@ type Service struct {
 	contentDir     string
 }
 
-func NewService(db *gorm.DB, tenantService *tenant.Service, buildPublisher *build.BuildPublisher, uploadDir string) *Service {
+func NewService(db *gorm.DB, tenantService *tenant.Service, buildPublisher *build.BuildPublisher, uploadDir string, contentDir string) *Service {
 	if strings.TrimSpace(uploadDir) == "" {
 		uploadDir = "./storage/imports"
 	}
-	contentDir := "./storage/content"
+	// contentDir must match cfg.ContentFile.BasePath so imported files can be
+	// read by the editor and SSG without path mismatch.
+	if strings.TrimSpace(contentDir) == "" {
+		contentDir = "./content-files"
+	}
 	return &Service{
 		db:             db,
 		tenantService:  tenantService,

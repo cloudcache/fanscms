@@ -1416,7 +1416,7 @@ func normalizeLangCode(raw string) string {
 
 func (b *SSGBuilder) copyStaticAssets(themePath, outputDir string) error {
 	srcDir := filepath.Join(themePath, "static")
-	dstDir := filepath.Join(outputDir, "static")
+	dstDir := filepath.Join(outputDir, "public", "static")
 
 	if _, err := os.Stat(srcDir); os.IsNotExist(err) {
 		return nil // no static dir in theme, that's fine

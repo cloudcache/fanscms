@@ -1,0 +1,36 @@
+[Unit]
+Description=CMS API Server
+Documentation=https://github.com/cloudcache/fanscms
+After=network.target mysql.service
+Wants=mysql.service
+
+[Service]
+Type=simple
+User=cms
+Group=cms
+WorkingDirectory=/app
+ExecStart=/app/bin/server
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+# Config
+Environment=CMS_CONFIG=/app/config/config.yaml
+
+# Secrets (override yaml values at runtime)
+# EnvironmentFile=/app/config/secrets.env
+# Environment=JWT_SECRET=xxx
+# Environment=DB_DSN=cms:password@tcp(127.0.0.1:3306)/cms?charset=utf8mb4&parseTime=True&loc=Local
+# Environment=PAYMENT_WEBHOOK_SECRET=xxx
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=cms-server
+
+# Resource limits
+LimitNOFILE=65536
+LimitNPROC=4096
+
+[Install]
+WantedBy=multi-user.target
