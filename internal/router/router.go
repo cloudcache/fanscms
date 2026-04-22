@@ -90,8 +90,16 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 
 	// 5. Static assets (CSS/JS/images) → serve directly from public/
+	// Try public/{path} first (canonical); fall back to root {path} for
+	// compatibility with older builds that wrote static/ at the output root.
 	if m.IsAsset(p) {
-		r.serveFile(w, req, tenant.Slug, filepath.Join("public", p))
+		if r.tryServeRootFile(w, req, tenant.Slug, filepath.Join("public", p)) {
+			return
+		}
+		if r.tryServeRootFile(w, req, tenant.Slug, p) {
+			return
+		}
+		r.serve404Page(w, req, tenant.Slug)
 		return
 	}
 
