@@ -26,6 +26,7 @@ type Executor struct {
 	outputBase   string
 	contentBase  string
 	themesDir    string
+	baseURL      string // site root URL (e.g. "https://example.com"), appended with /@slug by builder
 	buildTimeout time.Duration
 	workerID     string
 	notifier     *Notifier
@@ -39,6 +40,7 @@ type ExecutorConfig struct {
 	OutputBase   string
 	ContentBase  string
 	ThemesDir    string
+	BaseURL      string // site root URL — passed through to SSG builder
 	BuildTimeout time.Duration
 	WorkerID     string
 	TenantFS     *tenantfs.Manager
@@ -57,6 +59,7 @@ func NewExecutor(cfg ExecutorConfig) *Executor {
 		outputBase:   cfg.OutputBase,
 		contentBase:  contentBase,
 		themesDir:    cfg.ThemesDir,
+		baseURL:      cfg.BaseURL,
 		buildTimeout: cfg.BuildTimeout,
 		workerID:     cfg.WorkerID,
 		notifier:     NewNotifier(cfg.DB),
@@ -156,7 +159,7 @@ func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 	return nil
 }
 
-func (e *Executor) runBuild(ctx context.Context, workDir string, msg mq.BuildMessage, tenantCfg *tenantConfig) (result *render.BuildResult, err error) {
+func (e *Executor) runBuild(ctx context.Context, workDir string, msg mq.BuildMessage, tenantCfg *render.TenantBuildConfig) (result *render.BuildResult, err error) {
 	type buildOut struct {
 		result *render.BuildResult
 		err    error
@@ -183,16 +186,21 @@ func (e *Executor) runBuild(ctx context.Context, workDir string, msg mq.BuildMes
 			return
 		}
 
+		// Pass the pre-loaded tenant config via SSGConfig so SSGBuilder does
+		// not need to re-query the database for tenant configuration.
+		// BaseURL is the site root (e.g. "https://example.com"); SSGBuilder
+		// appends "/@<slug>" to produce the final tenant-scoped URL.
 		ssgCfg := &render.SSGConfig{
 			ThemesDir:   templatesDir,
 			ActiveTheme: tenantCfg.ThemeName,
 			OutputDir:   outputDir,
-			BaseURL:     tenantCfg.BaseURL,
+			BaseURL:     e.baseURL,
 			ContentDir:  e.contentBase,
 			PerPage:     tenantCfg.PerPage,
 			TenantID:    msg.TenantID,
 			TenantSlug:  tenantCfg.Slug,
 			TenantFS:    e.tenantFS,
+			TenantCfg:   tenantCfg,
 		}
 
 		builder := render.NewSSGBuilder(e.db, ssgCfg)
@@ -363,45 +371,11 @@ func (e *Executor) fail(msg mq.BuildMessage, start time.Time, buildErr error, lo
 	return buildErr
 }
 
-type tenantConfig struct {
-	Slug      string
-	ThemeName string
-	BaseURL   string
-	PerPage   int
-}
-
-func (e *Executor) loadTenantConfig(tenantID uint64) (*tenantConfig, error) {
-	var result struct {
-		Slug      string
-		ThemeName string `gorm:"column:theme_name"`
-		PerPage   int    `gorm:"column:per_page"`
-	}
-	err := e.db.Table("tenants").
-		Select("slug, theme_name, per_page").
-		Where("id = ? AND deleted_at IS NULL", tenantID).
-		Scan(&result).Error
-	if err != nil {
-		return nil, err
-	}
-	if result.Slug == "" {
-		return nil, fmt.Errorf("tenant %d not found", tenantID)
-	}
-
-	themeName := result.ThemeName
-	if themeName == "" {
-		themeName = "default"
-	}
-	perPage := result.PerPage
-	if perPage == 0 {
-		perPage = 10
-	}
-
-	return &tenantConfig{
-		Slug:      result.Slug,
-		ThemeName: themeName,
-		BaseURL:   fmt.Sprintf("/@%s", result.Slug),
-		PerPage:   perPage,
-	}, nil
+// loadTenantConfig delegates to render.LoadTenantBuildConfig which queries
+// the full tenant + tenant_theme_config JOIN. The result is passed into
+// SSGConfig.TenantCfg so SSGBuilder does not query the DB again.
+func (e *Executor) loadTenantConfig(tenantID uint64) (*render.TenantBuildConfig, error) {
+	return render.LoadTenantBuildConfig(e.db, tenantID)
 }
 
 func copyDir(src string, dst string) error {

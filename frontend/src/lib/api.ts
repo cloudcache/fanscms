@@ -29,6 +29,7 @@ import type {
   UserProfile,
   Tenant,
   TenantDomain,
+  PlatformTheme,
   MarketplaceTheme,
   ThemeReview,
   ThemeInstallation,
@@ -1212,6 +1213,10 @@ class ApiClient {
   }
 
   // ─────────────────────────── Creator: Theme Management ───────────────────────────
+
+  async creatorGetPlatformThemes() {
+    return this.request<ApiResponse<PlatformTheme[]>>('/creator/themes/platform');
+  }
 
   async creatorGetInstalledThemes() {
     return this.request<ApiResponse<ThemeInstallation[]>>('/creator/themes/installed');

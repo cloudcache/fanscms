@@ -9,6 +9,9 @@ import (
 )
 
 // Tenant represents a creator's sub-site (one creator = one tenant).
+// Theme and git integration fields live in dedicated 1:1 tables;
+// the virtual fields below are populated by the AfterFind hook after
+// ThemeConfig is preloaded by the service layer.
 type Tenant struct {
 	ID        uint64 `json:"id" gorm:"primaryKey;autoIncrement"`
 	UUID      string `json:"uuid" gorm:"type:varchar(36);uniqueIndex"`
@@ -25,23 +28,6 @@ type Tenant struct {
 	FaviconURL  *string `json:"favicon_url" gorm:"type:varchar(512)"`
 	CoverURL    *string `json:"cover_url" gorm:"type:varchar(512)"`
 	AccentColor string  `json:"accent_color" gorm:"type:varchar(7);default:'#15803d'"`
-
-	// Theme
-	ThemeMode   string  `json:"theme_mode" gorm:"type:enum('platform','marketplace','custom');default:'platform'"`
-	ThemeEngine string  `json:"theme_engine" gorm:"type:varchar(20);default:'go'"`
-	ThemeID     *uint64 `json:"theme_id"`
-	ThemeName   string  `json:"theme_name" gorm:"type:varchar(128);default:'default'"`
-	ThemeParams *string `json:"theme_params" gorm:"type:json"`
-	CustomCSS   *string `json:"custom_css" gorm:"type:text"`
-
-	// Git (reserved)
-	GitRepoURL       *string    `json:"git_repo_url" gorm:"type:varchar(512)"`
-	GitBranch        string     `json:"git_branch" gorm:"type:varchar(128);default:'main'"`
-	GitDeployKeyEnc  *string    `json:"-" gorm:"type:text"`
-	GitWebhookSecret *string    `json:"-" gorm:"type:varchar(128)"`
-	GitSyncEnabled   bool       `json:"git_sync_enabled" gorm:"default:false"`
-	GitLastSyncedAt  *time.Time `json:"git_last_synced_at"`
-	GitLastCommit    *string    `json:"git_last_commit" gorm:"type:varchar(40)"`
 
 	// Config
 	Plan     string `json:"plan" gorm:"type:varchar(20);default:'free'"`
@@ -64,17 +50,103 @@ type Tenant struct {
 	UpdatedAt time.Time      `json:"updated_at"`
 	DeletedAt gorm.DeletedAt `json:"-" gorm:"index"`
 
-	// Associations
-	Creator *User          `json:"creator,omitempty" gorm:"foreignKey:CreatorID"`
-	Domains []TenantDomain `json:"domains,omitempty" gorm:"foreignKey:TenantID"`
+	// ── Associations ──────────────────────────────────────────────────────────
+	Creator     *User              `json:"creator,omitempty"      gorm:"foreignKey:CreatorID"`
+	Domains     []TenantDomain     `json:"domains,omitempty"      gorm:"foreignKey:TenantID"`
+	ThemeConfig *TenantThemeConfig `json:"theme_config,omitempty" gorm:"foreignKey:TenantID"`
 
-	// Runtime-only quick access fields (not persisted).
-	DefaultDomain     string `json:"default_domain,omitempty" gorm:"-"`
-	DefaultSiteURL    string `json:"default_site_url,omitempty" gorm:"-"`
+	// ── Virtual theme fields — NOT stored in tenants table ────────────────────
+	// Populated by AfterFind after ThemeConfig is preloaded.
+	// Kept for API backward-compatibility and handler convenience.
+	ThemeMode   string  `json:"theme_mode"   gorm:"-"`
+	ThemeEngine string  `json:"theme_engine" gorm:"-"`
+	ThemeID     *uint64 `json:"theme_id"     gorm:"-"`
+	ThemeName   string  `json:"theme_name"   gorm:"-"`
+	ThemeParams *string `json:"theme_params" gorm:"-"`
+	CustomCSS   *string `json:"custom_css"   gorm:"-"`
+
+	// ── Runtime-only quick access fields (not persisted) ──────────────────────
+	DefaultDomain     string `json:"default_domain,omitempty"      gorm:"-"`
+	DefaultSiteURL    string `json:"default_site_url,omitempty"    gorm:"-"`
 	CreatorProfileURL string `json:"creator_profile_url,omitempty" gorm:"-"`
 }
 
 func (Tenant) TableName() string { return "tenants" }
+
+// AfterFind flattens the ThemeConfig association into virtual fields so that
+// all existing handler code can continue using tenant.ThemeName etc. directly.
+// GORM v2 fires this hook after all Preloads have been applied.
+func (t *Tenant) AfterFind(_ *gorm.DB) error {
+	if t.ThemeConfig != nil {
+		t.ThemeMode   = t.ThemeConfig.ThemeMode
+		t.ThemeEngine = t.ThemeConfig.ThemeEngine
+		t.ThemeID     = t.ThemeConfig.ThemeID
+		t.ThemeName   = t.ThemeConfig.ThemeName
+		t.ThemeParams = t.ThemeConfig.ThemeParams
+		t.CustomCSS   = t.ThemeConfig.CustomCSS
+	} else {
+		// Safe defaults when ThemeConfig was not preloaded.
+		if t.ThemeMode == "" {
+			t.ThemeMode = "platform"
+		}
+		if t.ThemeEngine == "" {
+			t.ThemeEngine = "go"
+		}
+		if t.ThemeName == "" {
+			t.ThemeName = "default"
+		}
+	}
+	return nil
+}
+
+// AfterCreate inserts a default TenantThemeConfig row whenever a Tenant is created.
+func (t *Tenant) AfterCreate(tx *gorm.DB) error {
+	return tx.Create(&TenantThemeConfig{
+		TenantID:    t.ID,
+		ThemeMode:   "platform",
+		ThemeEngine: "go",
+		ThemeName:   "default",
+	}).Error
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+
+// TenantThemeConfig holds the active theme selection for a tenant.
+// 1:1 with tenants (tenant_id is PK).
+type TenantThemeConfig struct {
+	TenantID    uint64  `json:"tenant_id"    gorm:"primaryKey"`
+	ThemeMode   string  `json:"theme_mode"   gorm:"type:enum('platform','marketplace','custom');default:'platform'"`
+	ThemeEngine string  `json:"theme_engine" gorm:"type:varchar(20);default:'go'"`
+	ThemeID     *uint64 `json:"theme_id"`
+	ThemeName   string  `json:"theme_name"   gorm:"type:varchar(128);default:'default'"`
+	ThemeParams *string `json:"theme_params" gorm:"type:json"`
+	CustomCSS   *string `json:"custom_css"   gorm:"type:text"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+func (TenantThemeConfig) TableName() string { return "tenant_theme_config" }
+
+// ─────────────────────────────────────────────────────────────────────────────
+
+// TenantGitConfig holds git-sync integration settings for a tenant.
+// 1:1 with tenants (tenant_id is PK), sparse — most tenants won't have a row.
+// Reserved for future git-sync feature; no service code reads/writes this yet.
+type TenantGitConfig struct {
+	TenantID       uint64     `json:"tenant_id"      gorm:"primaryKey"`
+	RepoURL        *string    `json:"repo_url"       gorm:"type:varchar(512)"`
+	Branch         string     `json:"branch"         gorm:"type:varchar(128);default:'main'"`
+	DeployKeyEnc   *string    `json:"-"              gorm:"type:text"`         // AES-encrypted private key
+	WebhookSecret  *string    `json:"-"              gorm:"type:varchar(128)"`
+	SyncEnabled    bool       `json:"sync_enabled"   gorm:"default:false"`
+	LastSyncedAt   *time.Time `json:"last_synced_at"`
+	LastCommit     *string    `json:"last_commit"    gorm:"type:varchar(40)"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
+}
+
+func (TenantGitConfig) TableName() string { return "tenant_git_config" }
+
+// ─────────────────────────────────────────────────────────────────────────────
 
 // TenantDomain represents a custom domain bound to a tenant.
 type TenantDomain struct {
@@ -90,12 +162,14 @@ type TenantDomain struct {
 	UpdatedAt   time.Time  `json:"updated_at"`
 
 	// DNS verification hints (derived, not persisted).
-	VerifyRecordType  string `json:"verify_record_type,omitempty" gorm:"-"`
-	VerifyRecordName  string `json:"verify_record_name,omitempty" gorm:"-"`
+	VerifyRecordType  string `json:"verify_record_type,omitempty"  gorm:"-"`
+	VerifyRecordName  string `json:"verify_record_name,omitempty"  gorm:"-"`
 	VerifyRecordValue string `json:"verify_record_value,omitempty" gorm:"-"`
 }
 
 func (TenantDomain) TableName() string { return "tenant_domains" }
+
+// ─────────────────────────────────────────────────────────────────────────────
 
 // ThemeMarketplace represents a theme available in the marketplace.
 type ThemeMarketplace struct {
@@ -159,7 +233,7 @@ type ThemeReview struct {
 	CreatedAt time.Time `json:"created_at"`
 
 	User  *User             `json:"user,omitempty" gorm:"foreignKey:UserID"`
-	Theme *ThemeMarketplace `json:"-" gorm:"foreignKey:ThemeID"`
+	Theme *ThemeMarketplace `json:"-"              gorm:"foreignKey:ThemeID"`
 }
 
 func (ThemeReview) TableName() string { return "theme_reviews" }
@@ -225,9 +299,9 @@ type UpdateSiteRequest struct {
 
 // UpdateDesignRequest is the body for PUT /creator/site/design
 type UpdateDesignRequest struct {
-	ThemeMode   *string `json:"theme_mode" binding:"omitempty,oneof=platform marketplace custom"`
+	ThemeMode   *string `json:"theme_mode"   binding:"omitempty,oneof=platform marketplace custom"`
 	ThemeEngine *string `json:"theme_engine" binding:"omitempty,oneof=go"`
-	ThemeName   *string `json:"theme_name" binding:"omitempty,max=128"`
+	ThemeName   *string `json:"theme_name"   binding:"omitempty,max=128"`
 	ThemeParams *string `json:"theme_params"`
 	CustomCSS   *string `json:"custom_css"`
 }
@@ -239,12 +313,10 @@ type UpdateNavigationRequest struct {
 
 type NavigationItem struct {
 	Label string `json:"label" binding:"required,max=64"`
-	URL   string `json:"url" binding:"required,max=512,nav_url"`
+	URL   string `json:"url"   binding:"required,max=512,nav_url"`
 }
 
 // NavURLValidator is a custom validator that rejects javascript: and data: URLs.
-// Accepts any interface with Field() returning reflect.Value (compatible with
-// go-playground/validator.FieldLevel).
 func NavURLValidator(fl interface{ Field() reflect.Value }) bool {
 	url := strings.ToLower(strings.TrimSpace(fl.Field().String()))
 	return !strings.HasPrefix(url, "javascript:") &&
@@ -254,9 +326,9 @@ func NavURLValidator(fl interface{ Field() reflect.Value }) bool {
 
 // UpdateSEORequest is the body for PUT /creator/site/seo
 type UpdateSEORequest struct {
-	MetaTitle       *string `json:"meta_title" binding:"omitempty,max=128"`
-	MetaDescription *string `json:"meta_description" binding:"omitempty,max=320"`
-	OGImage         *string `json:"og_image" binding:"omitempty,url"`
+	MetaTitle       *string `json:"meta_title"        binding:"omitempty,max=128"`
+	MetaDescription *string `json:"meta_description"  binding:"omitempty,max=320"`
+	OGImage         *string `json:"og_image"          binding:"omitempty,url"`
 }
 
 // LocalizationSettings represents tenant-level language entry configuration.
@@ -290,15 +362,15 @@ type UpdateModerationRequest struct {
 
 // UpdateTenantThemeRequest is the body for PUT /admin/tenants/:id/theme
 type UpdateTenantThemeRequest struct {
-	ThemeMode   string  `json:"theme_mode" binding:"required,oneof=platform marketplace custom"`
+	ThemeMode   string  `json:"theme_mode"   binding:"required,oneof=platform marketplace custom"`
 	ThemeEngine *string `json:"theme_engine" binding:"omitempty,oneof=go"`
-	ThemeName   string  `json:"theme_name" binding:"required,max=128"`
+	ThemeName   string  `json:"theme_name"   binding:"required,max=128"`
 	ThemeID     *uint64 `json:"theme_id"`
 }
 
 // SuspendTenantRequest is the body for POST /admin/tenants/:id/suspend
 type SuspendTenantRequest struct {
-	Reason  string `json:"reason" binding:"required,max=1000"`
+	Reason  string `json:"reason"  binding:"required,max=1000"`
 	Message string `json:"message" binding:"required,max=2000"`
 }
 

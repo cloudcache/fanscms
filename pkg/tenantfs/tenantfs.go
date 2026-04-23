@@ -96,16 +96,24 @@ func (m *Manager) HasTenantTheme(slug, themeName string) bool {
 	return err == nil && info.IsDir()
 }
 
-// InstallTheme copies a platform theme into the tenant's directory.
-// If the tenant already has a copy, it's a no-op (returns nil).
-// Force=true overwrites existing.
-func (m *Manager) InstallTheme(slug, themeName string, force bool) error {
-	src := filepath.Join(m.platformThemes, themeName)
-	if _, err := os.Stat(src); err != nil {
-		return fmt.Errorf("tenantfs: platform theme %q not found: %w", themeName, err)
+// PlatformThemeDir returns the path to a platform theme's source directory.
+func (m *Manager) PlatformThemeDir(themeDirName string) string {
+	return filepath.Join(m.platformThemes, themeDirName)
+}
+
+// InstallTheme copies a theme from srcDir into the tenant's isolated directory.
+// srcDir is provided by the caller — it may be a platform theme dir, a marketplace
+// extracted package dir, or any other location. The destination is always
+// {dataRoot}/{tenantSlug}/themes/{themeDirName}.
+//
+// If the tenant already has a copy and force=false, this is a no-op (returns nil).
+// force=true removes the existing copy before copying.
+func (m *Manager) InstallTheme(tenantSlug, themeDirName, srcDir string, force bool) error {
+	if _, err := os.Stat(srcDir); err != nil {
+		return fmt.Errorf("tenantfs: theme source %q not found: %w", srcDir, err)
 	}
 
-	dst := filepath.Join(m.dataRoot, slug, "themes", themeName)
+	dst := filepath.Join(m.dataRoot, tenantSlug, "themes", themeDirName)
 
 	if !force {
 		if _, err := os.Stat(dst); err == nil {
@@ -113,17 +121,17 @@ func (m *Manager) InstallTheme(slug, themeName string, force bool) error {
 		}
 	}
 
-	// Ensure parent
+	// Ensure parent dir exists
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
 
-	// Remove old if force
+	// Remove old copy if force
 	if force {
 		os.RemoveAll(dst)
 	}
 
-	return copyDir(src, dst)
+	return copyDir(srcDir, dst)
 }
 
 // LayoutsPath returns the layouts directory for a tenant's theme,

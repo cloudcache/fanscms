@@ -38,7 +38,7 @@ const MODERATION_STYLES: Record<string, string> = {
 
 export default function TenantsPage() {
   const [tenants, setTenants] = useState<Tenant[]>([]);
-  const [themeOptions, setThemeOptions] = useState<Array<{ name: string; description?: string }>>([]);
+  const [themeOptions, setThemeOptions] = useState<Array<{ dir_name: string; name: string; description?: string; source?: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState('');
   const [page, setPage] = useState(1);
@@ -86,7 +86,12 @@ export default function TenantsPage() {
     try {
       const res = await api.adminGetThemes();
       const list = Array.isArray(res.data)
-        ? (res.data as Array<{ name: string; description?: string }>)
+        ? (res.data as Array<{ dir_name?: string; name: string; description?: string; source?: string }>).map((t) => ({
+            dir_name: t.dir_name || t.name, // fallback: if dir_name missing, use name (should not happen)
+            name: t.name,
+            description: t.description,
+            source: t.source,
+          }))
         : [];
       setThemeOptions(list);
     } catch (err) {
@@ -468,17 +473,20 @@ export default function TenantsPage() {
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-text mb-2">主题名称</label>
-                    {themeOptions.length > 0 && (themeMode === 'platform' || themeMode === 'custom') ? (
+                    {themeOptions.filter((t) => t.source === 'platform' || !t.source).length > 0 && (themeMode === 'platform' || themeMode === 'custom') ? (
                       <select
                         value={themeName}
                         onChange={(e) => setThemeName(e.target.value)}
                         className="w-full h-10 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
                       >
-                        {themeOptions.map((item) => (
-                          <option key={item.name} value={item.name}>
-                            {item.name}{item.description ? ` - ${item.description}` : ''}
-                          </option>
-                        ))}
+                        {themeOptions
+                          .filter((t) => t.source === 'platform' || !t.source)
+                          .map((item) => (
+                            // value = dir_name (filesystem slug), label = display name
+                            <option key={item.dir_name} value={item.dir_name}>
+                              {item.name}{item.dir_name !== item.name ? ` (${item.dir_name})` : ''}{item.description ? ` — ${item.description}` : ''}
+                            </option>
+                          ))}
                       </select>
                     ) : (
                       <input
@@ -489,7 +497,7 @@ export default function TenantsPage() {
                       />
                     )}
                     <p className="text-xs text-text-muted mt-1.5">
-                      保存后会自动触发该租户全量构建。
+                      主题名称使用目录 slug（如 platform-docs），保存后会自动触发该租户全量构建。
                     </p>
                   </div>
                   {feedback && (

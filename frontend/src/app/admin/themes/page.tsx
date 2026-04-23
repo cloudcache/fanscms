@@ -16,7 +16,8 @@ import {
 
 // ─── Local theme type ───────────────────────────────────────────────
 interface Theme {
-  name: string;
+  dir_name: string;   // filesystem directory name — use for API calls
+  name: string;       // display name from theme.yaml
   version: string;
   author: string;
   description: string;
@@ -28,7 +29,6 @@ interface Theme {
   market_id?: number;
   status?: string;
   pricing?: string;
-  engine_type?: string;
   installs?: number;
 }
 
@@ -465,7 +465,7 @@ export default function AdminThemesPage() {
     if (!activateTarget) return;
     setActivating(true);
     try {
-      await api.adminSetActiveTheme(activateTarget.name);
+      await api.adminSetActiveTheme(activateTarget.dir_name);
       setActivateTarget(null);
       await fetchThemes();
       // Show build prompt after successful activation
@@ -494,7 +494,7 @@ export default function AdminThemesPage() {
     if (!deleteTarget) return;
     setDeleting(true);
     try {
-      await api.adminDeleteTheme(deleteTarget.name);
+      await api.adminDeleteTheme(deleteTarget.dir_name);
       setDeleteTarget(null);
       fetchThemes();
     } catch (err) {
@@ -507,13 +507,10 @@ export default function AdminThemesPage() {
 
   // ── Preview / Customize (placeholder) ─────────────────────────────
   const handlePreview = (theme: Theme) => {
-    console.log('Preview theme:', theme.name);
-    // TODO: open preview in new tab or modal
-    window.open(`/?theme_preview=${encodeURIComponent(theme.name)}`, '_blank');
+    window.open(`/?theme_preview=${encodeURIComponent(theme.dir_name || theme.name)}`, '_blank');
   };
 
   const handleCustomize = (theme: Theme) => {
-    console.log('Customize theme:', theme.name);
     // TODO: navigate to theme customization page
     alert(`主题 "${theme.name}" 的自定义功能即将上线`);
   };
@@ -561,7 +558,7 @@ export default function AdminThemesPage() {
             .sort((a, b) => (a.is_active === b.is_active ? 0 : a.is_active ? -1 : 1))
             .map((theme) => (
               <ThemeCard
-                key={theme.name}
+                key={theme.dir_name || theme.name}
                 theme={theme}
                 onActivate={setActivateTarget}
                 onPreview={handlePreview}

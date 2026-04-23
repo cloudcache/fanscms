@@ -1,6 +1,8 @@
 package template
 
 import (
+	"archive/zip"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -11,30 +13,37 @@ import (
 	"cms/pkg/tenantfs"
 
 	"github.com/gin-gonic/gin"
+	"gopkg.in/yaml.v3"
 	"gorm.io/gorm"
 )
 
 // ThemeHandler exposes admin API endpoints for theme management.
 type ThemeHandler struct {
-	manager  *ThemeManager
-	db       *gorm.DB // for querying marketplace themes
-	tenantFS *tenantfs.Manager
+	manager   *ThemeManager
+	themesDir string // platform themes root directory (same as manager.themesDir)
+	db        *gorm.DB // for querying marketplace themes
+	tenantFS  *tenantfs.Manager
 }
 
 // NewThemeHandler creates a ThemeHandler backed by the given ThemeManager.
-func NewThemeHandler(manager *ThemeManager, db *gorm.DB, tfs *tenantfs.Manager) *ThemeHandler {
-	return &ThemeHandler{manager: manager, db: db, tenantFS: tfs}
+// themesDir is the platform themes root (e.g. ./themes).
+func NewThemeHandler(manager *ThemeManager, themesDir string, db *gorm.DB, tfs *tenantfs.Manager) *ThemeHandler {
+	return &ThemeHandler{manager: manager, themesDir: themesDir, db: db, tenantFS: tfs}
 }
 
 // RegisterRoutes mounts theme/template endpoints on the supplied admin router group.
 //
-//	GET  /themes          — list all themes
-//	PUT  /themes/active   — switch active theme
-//	GET  /templates/*path — read a template file
-//	PUT  /templates/*path — save a template file
+//	GET    /themes              — list all themes
+//	PUT    /themes/active       — switch active theme
+//	POST   /themes/upload       — upload a new theme zip
+//	DELETE /themes/:dir_name    — delete a platform theme by directory name
+//	GET    /templates/*path     — read a template file
+//	PUT    /templates/*path     — save a template file
 func (h *ThemeHandler) RegisterRoutes(admin *gin.RouterGroup) {
 	admin.GET("/themes", h.ListThemes)
 	admin.PUT("/themes/active", h.SetActiveTheme)
+	admin.POST("/themes/upload", h.UploadTheme)
+	admin.DELETE("/themes/:dir_name", h.DeleteTheme)
 	admin.GET("/templates/*path", h.ReadTemplate)
 	admin.PUT("/templates/*path", h.WriteTemplate)
 
@@ -57,20 +66,19 @@ func (h *ThemeHandler) ListThemes(c *gin.Context) {
 
 	type themeItem struct {
 		ThemeConfig
-		Active     bool    `json:"active"`
-		Source     string  `json:"source"`      // "platform" or "marketplace"
-		MarketID   *uint64 `json:"market_id,omitempty"`
-		Status     string  `json:"status,omitempty"`
-		Pricing    string  `json:"pricing,omitempty"`
-		EngineType string  `json:"engine_type,omitempty"`
-		Installs   int64   `json:"installs"`
+		Active   bool    `json:"active"`
+		Source   string  `json:"source"`             // "platform" or "marketplace"
+		MarketID *uint64 `json:"market_id,omitempty"`
+		Status   string  `json:"status,omitempty"`
+		Pricing  string  `json:"pricing,omitempty"`
+		Installs int64   `json:"installs"`
 	}
 
 	items := make([]themeItem, 0, len(fsThemes)+10)
 	for _, t := range fsThemes {
 		items = append(items, themeItem{
 			ThemeConfig: t,
-			Active:      strings.EqualFold(t.Name, active) || strings.EqualFold(t.Name, filepath.Base(h.manager.GetThemePath())),
+			Active:      t.DirName == active, // compare dir name, not display name
 			Source:      "platform",
 		})
 	}
@@ -84,31 +92,30 @@ func (h *ThemeHandler) ListThemes(c *gin.Context) {
 			Version     string `json:"version"`
 			Description string `json:"description"`
 			Author      string `json:"author"`
-			EngineType  string `json:"engine_type"`
 			Pricing     string `json:"pricing"`
 			Status      string `json:"status"`
 			Installs    int64  `json:"install_count"`
 		}
 		var mpThemes []mpRow
 		h.db.Raw(`SELECT id, name, slug, version, COALESCE(description,'') AS description,
-			COALESCE(author,'') AS author, engine_type, pricing, status,
+			COALESCE(author_name,'') AS author, pricing, status,
 			(SELECT COUNT(*) FROM theme_installations ti WHERE ti.theme_id = tm.id AND ti.uninstalled_at IS NULL) AS install_count
 			FROM theme_marketplace tm ORDER BY name`).Scan(&mpThemes)
 
 		for _, mp := range mpThemes {
 			items = append(items, themeItem{
 				ThemeConfig: ThemeConfig{
+					DirName:     mp.Slug, // marketplace themes use slug as dir_name
 					Name:        mp.Name,
 					Version:     mp.Version,
 					Description: mp.Description,
 					Author:      mp.Author,
 				},
-				Source:     "marketplace",
-				MarketID:   &mp.ID,
-				Status:     mp.Status,
-				Pricing:    mp.Pricing,
-				EngineType: mp.EngineType,
-				Installs:   mp.Installs,
+				Source:   "marketplace",
+				MarketID: &mp.ID,
+				Status:   mp.Status,
+				Pricing:  mp.Pricing,
+				Installs: mp.Installs,
 			})
 		}
 	}
@@ -133,6 +140,199 @@ func (h *ThemeHandler) SetActiveTheme(c *gin.Context) {
 
 	cfg, _ := h.manager.GetActiveTheme()
 	response.Success(c, cfg)
+}
+
+// UploadTheme handles POST /admin/themes/upload
+// Accepts a multipart zip file. The dir_name is derived from the zip filename
+// (strip the .zip extension). The zip must contain a top-level theme.yaml.
+func (h *ThemeHandler) UploadTheme(c *gin.Context) {
+	if h.themesDir == "" {
+		response.InternalError(c, "themes directory not configured")
+		return
+	}
+
+	file, header, err := c.Request.FormFile("file")
+	if err != nil {
+		response.BadRequest(c, "上传文件缺失或格式错误: "+err.Error())
+		return
+	}
+	defer file.Close()
+
+	if !strings.HasSuffix(strings.ToLower(header.Filename), ".zip") {
+		response.BadRequest(c, "仅支持 .zip 格式的主题包")
+		return
+	}
+
+	// Derive dir_name from filename: strip .zip, sanitize
+	rawName := strings.TrimSuffix(header.Filename, filepath.Ext(header.Filename))
+	dirName := sanitizeThemeDirName(rawName)
+	if dirName == "" {
+		response.BadRequest(c, "无法从文件名推导主题目录名称，请重命名 zip 文件后重试")
+		return
+	}
+
+	// Save zip to a temp file so we can use archive/zip
+	tmp, err := os.CreateTemp("", "theme-upload-*.zip")
+	if err != nil {
+		response.InternalError(c, "创建临时文件失败")
+		return
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+
+	if _, err := io.Copy(tmp, file); err != nil {
+		response.InternalError(c, "保存上传文件失败")
+		return
+	}
+	tmp.Close()
+
+	// Extract and validate
+	if err := extractThemeZip(tmp.Name(), dirName, h.themesDir); err != nil {
+		response.BadRequest(c, "主题包解压失败: "+err.Error())
+		return
+	}
+
+	// Reload theme config to return it
+	cfgPath := filepath.Join(h.themesDir, dirName, "theme.yaml")
+	data, _ := os.ReadFile(cfgPath)
+	var tc ThemeConfig
+	_ = yaml.Unmarshal(data, &tc)
+	tc.DirName = dirName
+	if tc.Name == "" {
+		tc.Name = dirName
+	}
+
+	response.Success(c, tc)
+}
+
+// DeleteTheme handles DELETE /admin/themes/:dir_name
+// Removes a platform theme directory. Refuses if it is the currently active theme.
+func (h *ThemeHandler) DeleteTheme(c *gin.Context) {
+	dirName := c.Param("dir_name")
+	if dirName == "" || strings.Contains(dirName, "..") || strings.ContainsAny(dirName, "/\\") {
+		response.BadRequest(c, "无效的主题目录名称")
+		return
+	}
+
+	// Prevent deleting the active theme
+	if dirName == h.manager.active {
+		response.BadRequest(c, "无法删除当前激活的主题，请先切换到其他主题")
+		return
+	}
+
+	themePath := filepath.Join(h.themesDir, dirName)
+	// Verify it's actually a theme directory (must contain theme.yaml)
+	if _, err := os.Stat(filepath.Join(themePath, "theme.yaml")); err != nil {
+		response.NotFound(c, "主题不存在: "+dirName)
+		return
+	}
+
+	if err := os.RemoveAll(themePath); err != nil {
+		response.InternalError(c, "删除主题失败: "+err.Error())
+		return
+	}
+
+	response.Success(c, gin.H{"dir_name": dirName, "deleted": true})
+}
+
+// extractThemeZip extracts a theme zip into {themesDir}/{dirName}/.
+// Validates that the zip root contains theme.yaml before extracting.
+func extractThemeZip(zipPath, dirName, themesDir string) error {
+	r, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return fmt.Errorf("无法打开 zip 文件: %w", err)
+	}
+	defer r.Close()
+
+	// Detect optional top-level directory prefix in the zip (some tools wrap in a folder)
+	prefix := ""
+	for _, f := range r.File {
+		parts := strings.SplitN(filepath.ToSlash(f.Name), "/", 2)
+		if len(parts) == 2 && parts[1] == "theme.yaml" {
+			prefix = parts[0] + "/"
+			break
+		}
+		if f.Name == "theme.yaml" {
+			break // no prefix
+		}
+	}
+
+	// Confirm theme.yaml exists
+	hasThemeYAML := false
+	for _, f := range r.File {
+		name := strings.TrimPrefix(filepath.ToSlash(f.Name), prefix)
+		if name == "theme.yaml" {
+			hasThemeYAML = true
+			break
+		}
+	}
+	if !hasThemeYAML {
+		return fmt.Errorf("zip 包中未找到 theme.yaml，请确认这是一个有效的主题包")
+	}
+
+	dst := filepath.Join(themesDir, dirName)
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return err
+	}
+
+	for _, f := range r.File {
+		rel := strings.TrimPrefix(filepath.ToSlash(f.Name), prefix)
+		if rel == "" || strings.Contains(rel, "..") {
+			continue
+		}
+
+		target := filepath.Join(dst, filepath.FromSlash(rel))
+		// Security: ensure target stays within dst
+		if !strings.HasPrefix(filepath.Clean(target)+string(os.PathSeparator), filepath.Clean(dst)+string(os.PathSeparator)) {
+			continue
+		}
+
+		if f.FileInfo().IsDir() {
+			os.MkdirAll(target, f.Mode())
+			continue
+		}
+
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, f.Mode())
+		if err != nil {
+			return err
+		}
+		rc, err := f.Open()
+		if err != nil {
+			out.Close()
+			return err
+		}
+		_, copyErr := io.Copy(out, rc)
+		rc.Close()
+		out.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+	}
+	return nil
+}
+
+// sanitizeThemeDirName converts a raw filename stem into a safe directory name:
+// lowercase, spaces→hyphens, only alphanumeric and hyphens.
+func sanitizeThemeDirName(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	var b strings.Builder
+	prevHyphen := false
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+			prevHyphen = false
+		case r == '-' || r == '_' || r == ' ':
+			if !prevHyphen {
+				b.WriteRune('-')
+				prevHyphen = true
+			}
+		}
+	}
+	return strings.Trim(b.String(), "-")
 }
 
 // ReadTemplate reads a template file from the active theme. The path is relative
@@ -223,7 +423,11 @@ func (h *ThemeHandler) resolveTenantThemeDir(c *gin.Context) (layoutsDir string,
 		ThemeName string
 		Slug      string
 	}
-	err := h.db.Raw("SELECT theme_name, slug FROM tenants WHERE id = ? AND deleted_at IS NULL", tenantID).Scan(&result).Error
+	err := h.db.Raw(`
+		SELECT t.slug, COALESCE(tc.theme_name, 'default') AS theme_name
+		FROM tenants t
+		LEFT JOIN tenant_theme_config tc ON tc.tenant_id = t.id
+		WHERE t.id = ? AND t.deleted_at IS NULL`, tenantID).Scan(&result).Error
 	if err != nil || result.Slug == "" {
 		response.NotFound(c, "tenant not found")
 		return "", false
@@ -342,5 +546,3 @@ func (h *ThemeHandler) AdminWriteTenantTemplate(c *gin.Context) {
 	response.Success(c, gin.H{"path": relPath})
 }
 
-// suppress unused import
-var _ = io.Discard

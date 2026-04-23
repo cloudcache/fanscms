@@ -49,6 +49,10 @@ type SSGConfig struct {
 	TenantID    uint64             // 0 = global build, >0 = per-tenant build
 	TenantSlug  string             // e.g. "alice" → output to public/@alice/
 	TenantFS    *tenantfs.Manager  // per-tenant filesystem manager (nil = legacy mode)
+	// TenantCfg is pre-loaded by the caller (Executor / BuildScheduler).
+	// When set, SSGBuilder.Build() skips the DB query for tenant configuration.
+	// When nil and TenantID > 0, Build() falls back to loading from DB.
+	TenantCfg   *TenantBuildConfig
 }
 
 // TenantBuildConfig holds tenant-specific overrides loaded from the tenants table.
@@ -68,6 +72,7 @@ type TenantBuildConfig struct {
 	ThemeEngine string
 	ThemeName   string
 	ThemeID     *uint64
+	ThemeParams string // JSON: per-tenant theme parameter overrides
 	CustomCSS   string
 	Settings    string // JSON
 }
@@ -122,7 +127,8 @@ type SSGBuilder struct {
 	perPage         int
 	tenantID        uint64
 	tenantSlug      string
-	tenantCfg       *TenantBuildConfig // nil for main site
+	tenantCfg       *TenantBuildConfig  // nil for main site
+	activeThemeCfg  *template.ThemeConfig // loaded in Build(), used for param defaults
 	md              goldmark.Markdown
 	tenantFS        *tenantfs.Manager
 	manifestBuilder *manifest.Builder
@@ -159,6 +165,7 @@ func NewSSGBuilder(db *gorm.DB, cfg *SSGConfig) *SSGBuilder {
 		perPage:      cfg.PerPage,
 		tenantID:     cfg.TenantID,
 		tenantSlug:   cfg.TenantSlug,
+		tenantCfg:    cfg.TenantCfg, // pre-loaded by caller; nil = load in Build()
 		md:           md,
 		tenantFS:     cfg.TenantFS,
 	}
@@ -180,21 +187,33 @@ func (b *SSGBuilder) Build(req BuildRequest) (*BuildResult, error) {
 		OutputDir: b.outputDir,
 	}
 
-	// 0. Load tenant config if building for a specific tenant
+	// 0. Resolve tenant config for a per-tenant build.
+	//
+	// Preferred path: caller (Executor / BuildScheduler) pre-loads config and
+	// passes it via SSGConfig.TenantCfg — no DB query needed here.
+	//
+	// Fallback path: if TenantCfg was not provided (e.g. direct HTTP trigger
+	// without pre-loading), load from DB now.
 	if tenantID > 0 {
-		tcfg, err := b.loadTenantConfig(tenantID)
-		if err != nil {
-			return nil, fmt.Errorf("load tenant config: %w", err)
+		if b.tenantCfg == nil {
+			tcfg, err := LoadTenantBuildConfig(b.db, tenantID)
+			if err != nil {
+				return nil, fmt.Errorf("load tenant config: %w", err)
+			}
+			b.tenantCfg = tcfg
 		}
-		b.tenantCfg = tcfg
+		tcfg := b.tenantCfg
 		b.tenantID = tenantID
 		b.tenantSlug = tcfg.Slug
 
-		// Override output dir and base URL from tenant
+		// Adjust output dir and base URL to be tenant-scoped.
+		// The caller sets outputDir to the build workspace root and baseURL to
+		// the site's root URL (e.g. "https://example.com" or "").
+		// SSGBuilder appends the tenant path so all generated URLs/paths are correct.
 		b.outputDir = filepath.Join(b.outputDir, "@"+tcfg.Slug)
 		b.baseURL = strings.TrimRight(b.baseURL, "/") + "/@" + tcfg.Slug
 
-		// Override theme if tenant has a custom one
+		// Override theme from tenant config
 		themeName := tcfg.ThemeName
 		if themeName == "" {
 			themeName = "default"
@@ -228,7 +247,7 @@ func (b *SSGBuilder) Build(req BuildRequest) (*BuildResult, error) {
 		return nil, fmt.Errorf("init engine: %w", err)
 	}
 	b.engine = engine
-	_ = themeCfg
+	b.activeThemeCfg = themeCfg
 
 	// 3. Build SiteContext
 	site, err := b.buildSiteContext()
@@ -558,21 +577,37 @@ func urlize(s string) string {
 // Site context
 // ---------------------------------------------------------------------------
 
-// loadTenantConfig fetches tenant-specific configuration from the database.
-func (b *SSGBuilder) loadTenantConfig(tenantID uint64) (*TenantBuildConfig, error) {
+// LoadTenantBuildConfig fetches the full tenant build configuration from the
+// database, joining tenants with tenant_theme_config.
+//
+// This is a package-level function so that callers (Executor, BuildScheduler)
+// can pre-load the config and pass it via SSGConfig.TenantCfg, keeping
+// SSGBuilder.Build() free of tenant-config DB queries.
+func LoadTenantBuildConfig(db *gorm.DB, tenantID uint64) (*TenantBuildConfig, error) {
 	var cfg TenantBuildConfig
-	err := b.db.Raw(`
-		SELECT id AS tenant_id, slug, name,
-		       COALESCE(tagline, '') AS tagline,
-		       COALESCE(description, '') AS description,
-		       COALESCE(logo_url, '') AS logo_url,
-		       COALESCE(favicon_url, '') AS favicon_url,
-		       COALESCE(cover_url, '') AS cover_url,
-		       accent_color, language, per_page,
-		       theme_mode, theme_engine, theme_name, theme_id,
-		       COALESCE(custom_css, '') AS custom_css,
-		       COALESCE(settings, '{}') AS settings
-		FROM tenants WHERE id = ? AND deleted_at IS NULL
+	err := db.Raw(`
+		SELECT
+		    t.id          AS tenant_id,
+		    t.slug,
+		    t.name,
+		    COALESCE(t.tagline,     '')     AS tagline,
+		    COALESCE(t.description, '')     AS description,
+		    COALESCE(t.logo_url,    '')     AS logo_url,
+		    COALESCE(t.favicon_url, '')     AS favicon_url,
+		    COALESCE(t.cover_url,   '')     AS cover_url,
+		    t.accent_color,
+		    t.language,
+		    t.per_page,
+		    COALESCE(tc.theme_mode,   'platform') AS theme_mode,
+		    COALESCE(tc.theme_engine, 'go')        AS theme_engine,
+		    COALESCE(tc.theme_name,   'default')   AS theme_name,
+		    tc.theme_id,
+		    COALESCE(tc.theme_params, '')          AS theme_params,
+		    COALESCE(tc.custom_css,   '')          AS custom_css,
+		    COALESCE(t.settings,      '{}')        AS settings
+		FROM tenants t
+		LEFT JOIN tenant_theme_config tc ON tc.tenant_id = t.id
+		WHERE t.id = ? AND t.deleted_at IS NULL
 	`, tenantID).Scan(&cfg).Error
 	if err != nil {
 		return nil, err
@@ -583,11 +618,35 @@ func (b *SSGBuilder) loadTenantConfig(tenantID uint64) (*TenantBuildConfig, erro
 	return &cfg, nil
 }
 
+// mergeThemeParams merges theme.yaml default params with per-tenant DB overrides.
+// Priority: tenant DB overrides > theme.yaml defaults.
+func (b *SSGBuilder) mergeThemeParams() map[string]interface{} {
+	merged := make(map[string]interface{})
+	// Base layer: theme.yaml [params] section
+	if b.activeThemeCfg != nil {
+		for k, v := range b.activeThemeCfg.Params {
+			merged[k] = v
+		}
+	}
+	// Override layer: per-tenant JSON stored in tenant_theme_config.theme_params
+	if b.tenantCfg != nil && b.tenantCfg.ThemeParams != "" && b.tenantCfg.ThemeParams != "{}" {
+		var overrides map[string]interface{}
+		if err := json.Unmarshal([]byte(b.tenantCfg.ThemeParams), &overrides); err == nil {
+			for k, v := range overrides {
+				merged[k] = v
+			}
+		} else {
+			log.Printf("[ssg] warn: failed to parse tenant theme_params JSON: %v", err)
+		}
+	}
+	return merged
+}
+
 func (b *SSGBuilder) buildSiteContext() (*template.SiteContext, error) {
 	site := &template.SiteContext{
 		BaseURL:   b.baseURL,
 		BuildTime: time.Now(),
-		Params:    make(map[string]interface{}),
+		Params:    b.mergeThemeParams(),
 		Menus:     make(map[string][]template.MenuItem),
 	}
 
