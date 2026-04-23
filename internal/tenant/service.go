@@ -36,10 +36,12 @@ func (s *Service) GetByCreatorID(ctx context.Context, creatorID uint64) (*Tenant
 	var t Tenant
 	err := s.db.WithContext(ctx).
 		Preload("Domains").
+		Preload("ThemeConfig").
 		Where("creator_id = ?", creatorID).
 		First(&t).Error
 	if isMissingTenantDomainsTableErr(err) {
 		err = s.db.WithContext(ctx).
+			Preload("ThemeConfig").
 			Where("creator_id = ?", creatorID).
 			First(&t).Error
 	}
@@ -52,7 +54,10 @@ func (s *Service) GetByCreatorID(ctx context.Context, creatorID uint64) (*Tenant
 // GetBySlug returns a tenant by its slug.
 func (s *Service) GetBySlug(ctx context.Context, slug string) (*Tenant, error) {
 	var t Tenant
-	tx := s.db.WithContext(ctx).Where("slug = ?", slug).Limit(1).Find(&t)
+	tx := s.db.WithContext(ctx).
+		Preload("ThemeConfig").
+		Where("slug = ?", slug).
+		Limit(1).Find(&t)
 	if tx.Error != nil {
 		return nil, tx.Error
 	}
@@ -74,6 +79,7 @@ func (s *Service) GetByPlatformSubdomain(ctx context.Context, subdomain string) 
 
 	var t Tenant
 	tx := s.db.WithContext(ctx).
+		Preload("ThemeConfig").
 		Where("(platform_subdomain = ?) OR ((platform_subdomain IS NULL OR platform_subdomain = '') AND slug = ?)", subdomain, subdomain).
 		Limit(1).
 		Find(&t)
@@ -97,7 +103,7 @@ func (s *Service) GetByDomain(ctx context.Context, domain string) (*Tenant, erro
 		return nil, err
 	}
 	var t Tenant
-	err = s.db.WithContext(ctx).First(&t, td.TenantID).Error
+	err = s.db.WithContext(ctx).Preload("ThemeConfig").First(&t, td.TenantID).Error
 	if err == nil && strings.TrimSpace(t.PlatformSubdomain) == "" {
 		t.PlatformSubdomain = strings.TrimSpace(t.Slug)
 	}
@@ -107,9 +113,14 @@ func (s *Service) GetByDomain(ctx context.Context, domain string) (*Tenant, erro
 // GetByID returns a tenant by its numeric ID.
 func (s *Service) GetByID(ctx context.Context, id uint64) (*Tenant, error) {
 	var t Tenant
-	err := s.db.WithContext(ctx).Preload("Domains").First(&t, id).Error
+	err := s.db.WithContext(ctx).
+		Preload("Domains").
+		Preload("ThemeConfig").
+		First(&t, id).Error
 	if isMissingTenantDomainsTableErr(err) {
-		err = s.db.WithContext(ctx).First(&t, id).Error
+		err = s.db.WithContext(ctx).
+			Preload("ThemeConfig").
+			First(&t, id).Error
 	}
 	if err == nil && strings.TrimSpace(t.PlatformSubdomain) == "" {
 		t.PlatformSubdomain = strings.TrimSpace(t.Slug)
@@ -233,8 +244,7 @@ func (s *Service) UpdateDesign(ctx context.Context, tenantID uint64, req *Update
 		return s.GetByID(ctx, tenantID)
 	}
 
-	err := s.db.WithContext(ctx).Model(&Tenant{}).Where("id = ?", tenantID).Updates(updates).Error
-	if err != nil {
+	if err := s.upsertThemeConfig(ctx, tenantID, updates); err != nil {
 		return nil, err
 	}
 	return s.GetByID(ctx, tenantID)
@@ -882,13 +892,9 @@ func (s *Service) ActivateTheme(ctx context.Context, tenantID uint64, themeMode,
 	updates := map[string]interface{}{
 		"theme_mode": themeMode,
 		"theme_name": themeName,
+		"theme_id":   themeID, // nil-safe: sets to NULL when themeID is nil
 	}
-	if themeID != nil {
-		updates["theme_id"] = *themeID
-	}
-
-	err := s.db.WithContext(ctx).Model(&Tenant{}).Where("id = ?", tenantID).Updates(updates).Error
-	if err != nil {
+	if err := s.upsertThemeConfig(ctx, tenantID, updates); err != nil {
 		return nil, err
 	}
 	return s.GetByID(ctx, tenantID)
@@ -899,20 +905,30 @@ func (s *Service) AdminUpdateTenantTheme(ctx context.Context, tenantID uint64, r
 	updates := map[string]interface{}{
 		"theme_mode": req.ThemeMode,
 		"theme_name": req.ThemeName,
+		"theme_id":   req.ThemeID, // nil-safe
 	}
 	if req.ThemeEngine != nil {
 		updates["theme_engine"] = *req.ThemeEngine
 	}
-	if req.ThemeID != nil {
-		updates["theme_id"] = *req.ThemeID
-	} else {
-		updates["theme_id"] = nil
-	}
-
-	if err := s.db.WithContext(ctx).Model(&Tenant{}).Where("id = ?", tenantID).Updates(updates).Error; err != nil {
+	if err := s.upsertThemeConfig(ctx, tenantID, updates); err != nil {
 		return nil, err
 	}
 	return s.GetByID(ctx, tenantID)
+}
+
+// upsertThemeConfig writes partial updates to tenant_theme_config.
+// Creates the row with defaults if it doesn't exist yet.
+func (s *Service) upsertThemeConfig(ctx context.Context, tenantID uint64, updates map[string]interface{}) error {
+	// Ensure a base row exists (idempotent).
+	s.db.WithContext(ctx).Exec(
+		`INSERT IGNORE INTO tenant_theme_config (tenant_id, theme_mode, theme_engine, theme_name)
+		 VALUES (?, 'platform', 'go', 'default')`,
+		tenantID,
+	)
+	return s.db.WithContext(ctx).
+		Model(&TenantThemeConfig{}).
+		Where("tenant_id = ?", tenantID).
+		Updates(updates).Error
 }
 
 func (s *Service) getThemeByID(ctx context.Context, id uint64) (*ThemeMarketplace, error) {
@@ -933,7 +949,10 @@ func (s *Service) ResolveTenant(ctx context.Context, slug, domain string) (*Tena
 	}
 	// Default tenant (main site)
 	var t Tenant
-	err := s.db.WithContext(ctx).Where("slug = 'main'").First(&t).Error
+	err := s.db.WithContext(ctx).
+		Preload("ThemeConfig").
+		Where("slug = 'main'").
+		First(&t).Error
 	return &t, err
 }
 

@@ -135,6 +135,15 @@ func (s *UserService) UpdateStatus(_ context.Context, uuid string, status string
 	return s.repo.UpdateStatus(uuid, status)
 }
 
+// UpdateStatusByID changes a user's account status by internal numeric ID.
+func (s *UserService) UpdateStatusByID(_ context.Context, id uint64, status string) error {
+	validStatuses := map[string]bool{"active": true, "disabled": true, "banned": true}
+	if !validStatuses[status] {
+		return errors.New("invalid status: must be active, disabled, or banned")
+	}
+	return s.db.Model(&auth.User{}).Where("id = ?", id).Update("status", status).Error
+}
+
 // UpdateRoles replaces all roles for a user identified by UUID.
 func (s *UserService) UpdateRoles(_ context.Context, uuid string, roleIDs []uint) error {
 	user, err := s.repo.FindByUUID(uuid)

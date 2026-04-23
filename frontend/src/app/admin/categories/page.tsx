@@ -175,6 +175,8 @@ function CategoryRow({
   onDelete,
   expandedIds,
   toggleExpand,
+  selectedIds,
+  toggleSelect,
 }: {
   category: Category;
   depth: number;
@@ -182,18 +184,35 @@ function CategoryRow({
   onDelete: (cat: Category) => void;
   expandedIds: Set<number>;
   toggleExpand: (id: number) => void;
+  selectedIds: Set<number>;
+  toggleSelect: (id: number) => void;
 }) {
   const hasChildren = category.children && category.children.length > 0;
   const isExpanded = expandedIds.has(category.id);
+  const isSelected = selectedIds.has(category.id);
 
   return (
     <>
-      <div className="flex items-center px-5 py-3 border-b border-border-light hover:bg-bg-secondary transition-colors">
-        <div className="flex items-center gap-1 flex-1" style={{ paddingLeft: `${depth * 24}px` }}>
+      <div
+        className={`flex items-center px-5 py-3 border-b border-border-light hover:bg-bg-secondary transition-colors ${
+          isSelected ? 'bg-primary/5' : ''
+        }`}
+      >
+        {/* Checkbox */}
+        <div className="w-10 flex-shrink-0">
+          <input
+            type="checkbox"
+            checked={isSelected}
+            onChange={() => toggleSelect(category.id)}
+            className="w-4 h-4 rounded border-border-light text-primary accent-primary"
+          />
+        </div>
+
+        <div className="flex items-center gap-1 flex-1 min-w-0" style={{ paddingLeft: `${depth * 20}px` }}>
           {hasChildren ? (
             <button
               onClick={() => toggleExpand(category.id)}
-              className="p-0.5 rounded hover:bg-bg-tertiary transition-colors"
+              className="p-0.5 rounded hover:bg-bg-tertiary transition-colors shrink-0"
             >
               {isExpanded ? (
                 <ChevronDown size={16} className="text-text-muted" />
@@ -202,28 +221,28 @@ function CategoryRow({
               )}
             </button>
           ) : (
-            <span className="w-5" />
+            <span className="w-5 shrink-0" />
           )}
-          <span className="text-sm font-medium text-text">{category.name}</span>
-          <span className="text-xs text-text-muted font-mono ml-2">{category.slug}</span>
+          <span className="text-sm font-medium text-text truncate">{category.name}</span>
+          <span className="text-xs text-text-muted font-mono ml-2 hidden sm:inline truncate">{category.slug}</span>
         </div>
-        <div className="w-40 text-xs text-text-muted truncate">
-          {category.tenant_slug || (category.tenant_id ? `Tenant #${category.tenant_id}` : '平台')}
+        <div className="hidden sm:block w-32 text-xs text-text-muted truncate">
+          {category.tenant_slug || (category.tenant_id ? `T${category.tenant_id}` : '平台')}
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-1 shrink-0">
           <button
             onClick={() => onEdit(category)}
-            className="inline-flex items-center gap-1 px-2 py-1 text-xs text-primary hover:bg-bg-tertiary rounded transition-colors"
+            className="p-1.5 text-primary hover:bg-primary/10 rounded-lg transition-colors"
+            title="编辑"
           >
-            <Pencil size={13} />
-            编辑
+            <Pencil size={14} />
           </button>
           <button
             onClick={() => onDelete(category)}
-            className="inline-flex items-center gap-1 px-2 py-1 text-xs text-red-500 hover:bg-red-50 rounded transition-colors"
+            className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg transition-colors"
+            title="删除"
           >
-            <Trash2 size={13} />
-            删除
+            <Trash2 size={14} />
           </button>
         </div>
       </div>
@@ -237,6 +256,8 @@ function CategoryRow({
             onDelete={onDelete}
             expandedIds={expandedIds}
             toggleExpand={toggleExpand}
+            selectedIds={selectedIds}
+            toggleSelect={toggleSelect}
           />
         ))}
     </>
@@ -249,6 +270,11 @@ export default function CategoriesPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingCategory, setEditingCategory] = useState<Category | null>(null);
   const [expandedIds, setExpandedIds] = useState<Set<number>>(new Set());
+
+  // Bulk select
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [batchMessage, setBatchMessage] = useState('');
+  const [batchWorking, setBatchWorking] = useState(false);
 
   const fetchCategories = useCallback(async () => {
     setLoading(true);
@@ -287,6 +313,50 @@ export default function CategoriesPage() {
     });
   };
 
+  const toggleSelect = (id: number) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAll = () => {
+    const allFlat = flattenCategories(categories);
+    if (selectedIds.size === allFlat.length && allFlat.length > 0) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(allFlat.map((c) => c.id)));
+    }
+  };
+
+  const handleBatchDelete = async () => {
+    if (selectedIds.size === 0) return;
+    if (
+      !window.confirm(
+        `确定要批量删除 ${selectedIds.size} 个分类吗？批量删除将同时删除选中分类，子分类将变为顶级分类。`
+      )
+    )
+      return;
+    setBatchWorking(true);
+    setBatchMessage('');
+    let success = 0;
+    let failed = 0;
+    for (const id of Array.from(selectedIds)) {
+      try {
+        await api.adminDeleteCategory(id);
+        success++;
+      } catch {
+        failed++;
+      }
+    }
+    setBatchMessage(`批量删除完成：成功 ${success}，失败 ${failed}`);
+    setBatchWorking(false);
+    setSelectedIds(new Set());
+    fetchCategories();
+  };
+
   const handleSave = async (data: CategoryFormData, id?: number) => {
     if (id) {
       await api.adminUpdateCategory(id, { name: data.name, slug: data.slug });
@@ -320,9 +390,12 @@ export default function CategoriesPage() {
     setModalOpen(true);
   };
 
+  const allFlat = flattenCategories(categories);
+  const allSelected = allFlat.length > 0 && selectedIds.size === allFlat.length;
+
   return (
     <div className="max-w-4xl">
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex items-center justify-between flex-wrap gap-3 mb-6">
         <h1 className="text-2xl font-bold text-text">分类管理</h1>
         <button
           onClick={openCreate}
@@ -333,11 +406,43 @@ export default function CategoriesPage() {
         </button>
       </div>
 
+      {/* Batch message */}
+      {batchMessage && (
+        <div className="mb-4 rounded-lg border border-border bg-white px-4 py-2 text-sm text-text-secondary">
+          {batchMessage}
+        </div>
+      )}
+
+      {/* Batch toolbar */}
+      {!loading && categories.length > 0 && selectedIds.size > 0 && (
+        <div className="mb-3 flex items-center justify-between rounded-lg border border-border bg-white px-4 py-2">
+          <span className="text-sm text-text-secondary">已选 {selectedIds.size} 项</span>
+          <button
+            onClick={handleBatchDelete}
+            disabled={batchWorking}
+            className="px-3 py-1.5 rounded text-xs font-medium bg-red-600 text-white hover:bg-red-700 transition-colors disabled:opacity-50"
+          >
+            {batchWorking ? '删除中...' : '批量删除'}
+          </button>
+        </div>
+      )}
+
       <div className="bg-white rounded-xl border border-border overflow-hidden">
         <div className="px-5 py-3 border-b border-border bg-bg-secondary flex items-center">
-          <span className="flex-1 text-sm font-medium text-text-secondary">名称 / Slug</span>
-          <span className="w-40 text-sm font-medium text-text-secondary">租户</span>
-          <span className="text-sm font-medium text-text-secondary w-32 text-right">操作</span>
+          {/* Select-all checkbox in header */}
+          <div className="w-10 flex-shrink-0">
+            {!loading && allFlat.length > 0 && (
+              <input
+                type="checkbox"
+                checked={allSelected}
+                onChange={toggleSelectAll}
+                className="w-4 h-4 rounded border-border-light text-primary accent-primary"
+              />
+            )}
+          </div>
+          <span className="flex-1 text-sm font-medium text-text-secondary">名称</span>
+          <span className="hidden sm:block w-32 text-sm font-medium text-text-secondary">租户</span>
+          <span className="text-sm font-medium text-text-secondary w-16 text-right">操作</span>
         </div>
 
         {loading ? (
@@ -361,6 +466,8 @@ export default function CategoriesPage() {
               onDelete={handleDelete}
               expandedIds={expandedIds}
               toggleExpand={toggleExpand}
+              selectedIds={selectedIds}
+              toggleSelect={toggleSelect}
             />
           ))
         )}

@@ -1,0 +1,131 @@
+{{ template "partials/head.html" . }}
+<body class="hmd-body hmd-body--article">
+{{ template "partials/header.html" . }}
+
+<div id="hmd-read-progress" class="hmd-read-progress" aria-hidden="true"></div>
+
+<main class="hmd-main hmd-article-layout">
+  <div class="hmd-container hmd-article-container">
+
+    {{/* ── Left: Article ── */}}
+    <article class="hmd-article" id="hmd-article">
+
+      {{/* Cover image */}}
+      {{ if .CoverImage }}
+      <div class="hmd-article-cover">
+        <img src="{{ .CoverImage }}" alt="{{ .Title }}" />
+      </div>
+      {{ end }}
+
+      {{/* Header */}}
+      <header class="hmd-article-header">
+        {{/* Breadcrumb / categories */}}
+        {{ if .Categories }}
+        <div class="hmd-article-cats">
+          {{ range .Categories }}
+          <a href="/category/{{ .Slug }}/" class="hmd-cat-link">{{ .Name }}</a>
+          {{ end }}
+        </div>
+        {{ end }}
+
+        <h1 class="hmd-article-title">{{ .Title }}</h1>
+
+        {{ if .Excerpt }}
+        <p class="hmd-article-subtitle">{{ .Excerpt }}</p>
+        {{ end }}
+
+        <div class="hmd-article-meta">
+          <div class="hmd-article-author-block">
+            {{ if .Author.AvatarURL }}
+            <img class="hmd-avatar hmd-avatar--md" src="{{ .Author.AvatarURL }}" alt="{{ .Author.DisplayName }}" />
+            {{ else }}
+            <span class="hmd-avatar-placeholder hmd-avatar--md">{{ if .Author.DisplayName }}{{ slice .Author.DisplayName 0 1 }}{{ else }}?{{ end }}</span>
+            {{ end }}
+            <div class="hmd-article-author-info">
+              <span class="hmd-article-author-name">{{ .Author.DisplayName }}</span>
+              <div class="hmd-article-meta-row">
+                <time datetime="{{ dateISO .PublishedAt }}">{{ formatDate .PublishedAt "January 2, 2006" }}</time>
+                {{ if .ReadTime }}
+                <span class="hmd-meta-sep">&middot;</span>
+                <span>{{ .ReadTime }} min read</span>
+                {{ end }}
+                {{ if .Version }}
+                <span class="hmd-meta-sep">&middot;</span>
+                <span class="hmd-version-badge">v{{ .Version }}</span>
+                {{ end }}
+              </div>
+            </div>
+          </div>
+
+          {{/* Share / actions row */}}
+          <div class="hmd-article-actions">
+            <span class="hmd-reaction-count">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg>
+              {{ .Reactions.Like }}
+            </span>
+            <span class="hmd-reaction-count">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+              {{ .CommentCount }}
+            </span>
+          </div>
+        </div>
+      </header>
+
+      {{/* Article body */}}
+      <div class="hmd-article-body" id="hmd-article-body">
+        {{ .Content }}
+      </div>
+
+      {{/* Tags */}}
+      {{ if .Tags }}
+      <div class="hmd-article-tags">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
+        {{ range .Tags }}
+        <a href="/tag/{{ .Slug }}/" class="hmd-tag">{{ .Name }}</a>
+        {{ end }}
+      </div>
+      {{ end }}
+
+      {{/* Prev / Next navigation */}}
+      {{ if or .PrevPost .NextPost }}
+      <nav class="hmd-article-nav" aria-label="Article navigation">
+        {{ if .PrevPost }}
+        <a class="hmd-nav-card hmd-nav-card--prev" href="/{{ .PrevPost.Slug }}/">
+          <span class="hmd-nav-card-label">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="15 18 9 12 15 6"/></svg>
+            Previous
+          </span>
+          <span class="hmd-nav-card-title">{{ .PrevPost.Title }}</span>
+        </a>
+        {{ else }}<span></span>{{ end }}
+        {{ if .NextPost }}
+        <a class="hmd-nav-card hmd-nav-card--next" href="/{{ .NextPost.Slug }}/">
+          <span class="hmd-nav-card-label">
+            Next
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="9 18 15 12 9 6"/></svg>
+          </span>
+          <span class="hmd-nav-card-title">{{ .NextPost.Title }}</span>
+        </a>
+        {{ else }}<span></span>{{ end }}
+      </nav>
+      {{ end }}
+
+    </article>
+
+    {{/* ── Right: Table of Contents (built by JS) ── */}}
+    <aside class="hmd-toc" id="hmd-toc" aria-label="Table of contents">
+      <div class="hmd-toc-inner">
+        <h3 class="hmd-toc-title">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+          Contents
+        </h3>
+        <nav id="hmd-toc-nav" class="hmd-toc-nav"></nav>
+      </div>
+    </aside>
+
+  </div>
+</main>
+
+{{ template "partials/footer.html" . }}
+</body>
+</html>

@@ -2,6 +2,7 @@ package build
 
 import (
 	"errors"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -42,6 +43,7 @@ func (h *Handler) RegisterRoutes(creatorGroup *gin.RouterGroup, adminGroup ...*g
 		ag.GET("/builds", h.AdminListBuilds)
 		ag.POST("/builds/trigger", h.AdminTriggerBuild)
 		ag.POST("/builds/cache-purge", h.AdminPurgeCache)
+		ag.POST("/builds/fix-stuck", h.AdminFixStuckJobs)
 	}
 }
 
@@ -367,6 +369,56 @@ func (h *Handler) AdminPurgeCache(c *gin.Context) {
 	response.Success(c, gin.H{
 		"status": "purged",
 		"keys":   purged,
+	})
+}
+
+// AdminFixStuckJobs handles POST /admin/builds/fix-stuck
+// Cancels build jobs that have been stuck in "queued" or "running" state for too long.
+// Accepts optional tenant_id and stale_minutes (default: 10) query params.
+func (h *Handler) AdminFixStuckJobs(c *gin.Context) {
+	tenantID, _ := strconv.ParseUint(c.Query("tenant_id"), 10, 64)
+	staleMinutes, _ := strconv.Atoi(c.DefaultQuery("stale_minutes", "10"))
+	if staleMinutes < 1 {
+		staleMinutes = 10
+	}
+
+	cutoff := time.Now().Add(-time.Duration(staleMinutes) * time.Minute)
+
+	query := h.db.Model(&BuildJob{}).
+		Where("status IN ? AND created_at < ?", []string{StatusQueued, StatusRunning}, cutoff)
+	if tenantID > 0 {
+		query = query.Where("tenant_id = ?", tenantID)
+	}
+
+	var affected int64
+	res := query.Count(&affected)
+	if res.Error != nil {
+		response.InternalError(c, "查询卡住任务失败: "+res.Error.Error())
+		return
+	}
+
+	if affected == 0 {
+		response.Success(c, gin.H{"status": "ok", "cancelled": 0, "message": "没有发现卡住的构建任务"})
+		return
+	}
+
+	// Re-apply the same WHERE conditions for the update
+	updateQuery := h.db.Model(&BuildJob{}).
+		Where("status IN ? AND created_at < ?", []string{StatusQueued, StatusRunning}, cutoff)
+	if tenantID > 0 {
+		updateQuery = updateQuery.Where("tenant_id = ?", tenantID)
+	}
+	if err := updateQuery.Update("status", StatusCancelled).Error; err != nil {
+		response.InternalError(c, "取消卡住任务失败: "+err.Error())
+		return
+	}
+
+	log.Printf("[build] admin fix-stuck: cancelled %d stale jobs (stale_minutes=%d tenant_id=%d)",
+		affected, staleMinutes, tenantID)
+	response.Success(c, gin.H{
+		"status":    "ok",
+		"cancelled": affected,
+		"message":   "已取消卡住的构建任务，可重新触发构建",
 	})
 }
 

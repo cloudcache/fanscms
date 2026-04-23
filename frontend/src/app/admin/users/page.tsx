@@ -84,6 +84,7 @@ function formatDate(dateStr?: string) {
 function SkeletonRow() {
   return (
     <tr className="animate-pulse">
+      <td className="px-4 py-3"><div className="h-4 w-4 bg-bg-tertiary rounded" /></td>
       <td className="px-4 py-3"><div className="flex items-center gap-3"><div className="w-8 h-8 rounded-full bg-bg-tertiary" /><div className="h-4 w-20 bg-bg-tertiary rounded" /></div></td>
       <td className="px-4 py-3"><div className="h-4 w-32 bg-bg-tertiary rounded" /></td>
       <td className="px-4 py-3"><div className="h-5 w-14 bg-bg-tertiary rounded-full" /></td>
@@ -110,6 +111,9 @@ export default function AdminUsersPage() {
   const [selectedRoles, setSelectedRoles] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const actionMenuRef = useRef<HTMLDivElement>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [batchMessage, setBatchMessage] = useState('');
+  const [batchWorking, setBatchWorking] = useState(false);
 
   // Edit user modal state
   const [editModalUser, setEditModalUser] = useState<AdminUser | null>(null);
@@ -145,6 +149,10 @@ export default function AdminUsersPage() {
   useEffect(() => {
     fetchUsers();
   }, [fetchUsers]);
+
+  useEffect(() => {
+    setSelectedIds(new Set());
+  }, [page, statusFilter, roleFilter, keyword]);
 
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
@@ -234,6 +242,44 @@ export default function AdminUsersPage() {
     }
   };
 
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAll = () => {
+    if (selectedIds.size === users.length) {
+      setSelectedIds(new Set());
+      return;
+    }
+    setSelectedIds(new Set(users.map((u) => String(u.id))));
+  };
+
+  const handleBatchUpdateStatus = async (status: string) => {
+    if (selectedIds.size === 0) return;
+    setBatchWorking(true);
+    try {
+      const res = await api.adminBatchUpdateUserStatus(Array.from(selectedIds), status) as ApiResponse<{
+        total: number;
+        success: number;
+        failed: Array<{ id: string; error: string }>;
+      }>;
+      const failed = res.data.failed?.length ?? 0;
+      setBatchMessage(`批量更新完成：成功 ${res.data.success}，失败 ${failed}`);
+      setSelectedIds(new Set());
+      fetchUsers();
+    } catch (err) {
+      setBatchMessage(`批量更新失败：${err instanceof Error ? err.message : '未知错误'}`);
+    } finally {
+      setBatchWorking(false);
+      setTimeout(() => setBatchMessage(''), 6000);
+    }
+  };
+
   const toggleRole = (role: string) => {
     setSelectedRoles((prev) =>
       prev.includes(role) ? prev.filter((r) => r !== role) : [...prev, role]
@@ -299,12 +345,132 @@ export default function AdminUsersPage() {
         </form>
       </div>
 
+      {batchMessage && (
+        <div className="mb-4 rounded-lg border border-border bg-white px-4 py-2 text-sm text-text-secondary">
+          {batchMessage}
+        </div>
+      )}
+
+      {!loading && users.length > 0 && (
+        <div className="mb-3 flex items-center justify-between rounded-lg border border-border bg-white px-4 py-2">
+          <label className="flex items-center gap-2 text-sm text-text-secondary cursor-pointer">
+            <input
+              type="checkbox"
+              checked={selectedIds.size === users.length && users.length > 0}
+              onChange={toggleSelectAll}
+              className="w-4 h-4 rounded border-border-light text-primary accent-primary"
+            />
+            全选当页（{selectedIds.size}/{users.length}）
+          </label>
+          {selectedIds.size > 0 && (
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => handleBatchUpdateStatus('disabled')}
+                disabled={batchWorking}
+                className="px-3 py-1.5 rounded text-xs font-medium bg-amber-600 text-white hover:bg-amber-700 transition-colors disabled:opacity-60"
+              >
+                批量禁用
+              </button>
+              <button
+                onClick={() => handleBatchUpdateStatus('active')}
+                disabled={batchWorking}
+                className="px-3 py-1.5 rounded text-xs font-medium bg-green-600 text-white hover:bg-green-700 transition-colors disabled:opacity-60"
+              >
+                批量解禁
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Table */}
       <div className="bg-white rounded-xl border border-border overflow-hidden">
-        <div className="overflow-x-auto">
+
+        {/* ── Mobile card list (< sm) ── */}
+        <div className="sm:hidden divide-y divide-border-light">
+          {loading ? (
+            [...Array(4)].map((_, i) => (
+              <div key={i} className="p-4 animate-pulse space-y-2">
+                <div className="flex items-center gap-3">
+                  <div className="w-9 h-9 rounded-full bg-bg-tertiary shrink-0" />
+                  <div className="flex-1 space-y-1.5">
+                    <div className="h-4 w-32 bg-bg-tertiary rounded" />
+                    <div className="h-3 w-24 bg-bg-tertiary rounded" />
+                  </div>
+                </div>
+              </div>
+            ))
+          ) : users.length === 0 ? (
+            <p className="p-10 text-center text-text-muted text-sm">暂无用户数据</p>
+          ) : (
+            users.map((user) => (
+              <div key={`m-${user.id}`} className="p-4">
+                <div className="flex items-start gap-3">
+                  <input
+                    type="checkbox"
+                    checked={selectedIds.has(String(user.id))}
+                    onChange={() => toggleSelect(String(user.id))}
+                    className="mt-1 w-4 h-4 rounded border-border-light accent-primary shrink-0"
+                  />
+                  <Avatar src={user.avatar_url} name={user.display_name || user.username} size="sm" />
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <p className="font-medium text-sm text-text">{user.display_name || user.username}</p>
+                      <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-medium ${STATUS_COLOR[user.status] || 'bg-gray-100 text-gray-600'}`}>
+                        {STATUS_LABEL[user.status] || user.status}
+                      </span>
+                    </div>
+                    <p className="text-xs text-text-muted mt-0.5">@{user.username} · {user.email}</p>
+                    <div className="flex flex-wrap gap-1 mt-1.5">
+                      {user.roles.map((role) => (
+                        <span key={role} className={`inline-block px-2 py-0.5 rounded-full text-xs font-medium ${ROLE_COLORS[role] || 'bg-gray-100 text-gray-600'}`}>
+                          {ROLE_LABEL[role] || role}
+                        </span>
+                      ))}
+                    </div>
+                    <p className="text-xs text-text-muted mt-1">注册于 {formatDate(user.created_at)}</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 mt-2 ml-[3.5rem]">
+                  <button
+                    onClick={() => openEditModal(user)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-primary bg-primary/5 hover:bg-primary/10 rounded-lg transition-colors"
+                  >
+                    <Pencil size={12} />编辑
+                  </button>
+                  <button
+                    onClick={() => openRoleModal(user)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-text-secondary bg-bg-secondary hover:bg-bg-tertiary rounded-lg transition-colors"
+                  >
+                    <Shield size={12} />角色
+                  </button>
+                  {user.status === 'active' ? (
+                    <button
+                      onClick={() => handleStatusChange(user, 'disabled')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-amber-600 bg-amber-50 hover:bg-amber-100 rounded-lg transition-colors"
+                    >
+                      禁用
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => handleStatusChange(user, 'active')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-green-600 bg-green-50 hover:bg-green-100 rounded-lg transition-colors"
+                    >
+                      启用
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        {/* ── Desktop table (≥ sm) ── */}
+        <div className="hidden sm:block overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-border bg-bg-secondary">
+                <th className="px-4 py-3 text-left font-medium text-text-secondary w-10">选择</th>
                 <th className="px-4 py-3 text-left font-medium text-text-secondary">用户名</th>
                 <th className="px-4 py-3 text-left font-medium text-text-secondary">邮箱</th>
                 <th className="px-4 py-3 text-left font-medium text-text-secondary">角色</th>
@@ -319,13 +485,21 @@ export default function AdminUsersPage() {
                 [...Array(8)].map((_, i) => <SkeletonRow key={i} />)
               ) : users.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-16 text-center text-text-muted">
+                  <td colSpan={8} className="px-4 py-16 text-center text-text-muted">
                     暂无用户数据
                   </td>
                 </tr>
               ) : (
                 users.map((user) => (
                   <tr key={user.id} className="hover:bg-bg-secondary transition-colors">
+                    <td className="px-4 py-3">
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.has(String(user.id))}
+                        onChange={() => toggleSelect(String(user.id))}
+                        className="w-4 h-4 rounded border-border-light text-primary accent-primary"
+                      />
+                    </td>
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-3">
                         <Avatar src={user.avatar_url} name={user.display_name || user.username} size="sm" />
@@ -421,7 +595,7 @@ export default function AdminUsersPage() {
               )}
             </tbody>
           </table>
-        </div>
+        </div>{/* end desktop table */}
 
         {/* Pagination */}
         {!loading && totalPages > 1 && (

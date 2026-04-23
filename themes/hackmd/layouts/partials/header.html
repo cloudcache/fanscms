@@ -1,0 +1,34 @@
+<header class="hmd-nav">
+  <div class="hmd-nav-inner">
+    <a href="/" class="hmd-nav-logo">
+      {{ if .Site }}{{ if .Site.Logo }}<img src="{{ .Site.Logo }}" alt="{{ .Site.Title }}" class="nav-logo-img" />{{ else }}<span class="nav-logo-text">{{ .Site.Title }}</span>{{ end }}{{ else }}<span class="nav-logo-text">HackMD</span>{{ end }}
+    </a>
+
+    <nav class="hmd-nav-links" aria-label="Main navigation">
+      {{ if .Site }}
+      {{ range .Site.Categories }}
+      <a href="/category/{{ .Slug }}/" class="hmd-nav-link">{{ .Name }}</a>
+      {{ end }}
+      {{ end }}
+    </nav>
+
+    <div class="hmd-nav-actions">
+      <a href="/feed.xml" class="hmd-nav-icon-btn" title="RSS Feed" aria-label="RSS">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/></svg>
+      </a>
+    </div>
+
+    <button class="hmd-nav-mobile-toggle" id="hmd-mobile-toggle" aria-label="Toggle navigation" aria-expanded="false">
+      <span></span><span></span><span></span>
+    </button>
+  </div>
+
+  <nav class="hmd-nav-mobile" id="hmd-mobile-nav" aria-hidden="true">
+    {{ if .Site }}
+    {{ range .Site.Categories }}
+    <a href="/category/{{ .Slug }}/" class="hmd-mobile-link">{{ .Name }}</a>
+    {{ end }}
+    {{ end }}
+    <a href="/feed.xml" class="hmd-mobile-link">RSS Feed</a>
+  </nav>
+</header>

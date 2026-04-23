@@ -194,7 +194,7 @@ export default function ContentsPage() {
   return (
     <div className="max-w-6xl">
       {/* Header */}
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex items-center justify-between flex-wrap gap-3 mb-6">
         <h1 className="text-2xl font-bold text-text">内容管理</h1>
         <Link
           href="/admin/contents/new"
@@ -210,7 +210,7 @@ export default function ContentsPage() {
         <select
           value={statusFilter}
           onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
-          className="h-9 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary"
+          className="w-full sm:w-auto h-9 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary"
         >
           {STATUS_OPTIONS.map((opt) => (
             <option key={opt.value} value={opt.value}>{opt.label}</option>
@@ -220,7 +220,7 @@ export default function ContentsPage() {
         <select
           value={typeFilter}
           onChange={(e) => { setTypeFilter(e.target.value); setPage(1); }}
-          className="h-9 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary"
+          className="w-full sm:w-auto h-9 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary"
         >
           {TYPE_OPTIONS.map((opt) => (
             <option key={opt.value} value={opt.value}>{opt.label}</option>
@@ -265,7 +265,7 @@ export default function ContentsPage() {
             全选当页（{selectedIds.size}/{contents.length}）
           </label>
           {selectedIds.size > 0 && (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap gap-2">
               <button
                 onClick={() => handleBatchStatusChange('published')}
                 className="px-3 py-1.5 rounded text-xs font-medium bg-green-600 text-white hover:bg-green-700 transition-colors"
@@ -291,7 +291,91 @@ export default function ContentsPage() {
 
       {/* Table */}
       <div className="bg-white rounded-xl border border-border overflow-hidden">
-        <div className="overflow-x-auto">
+        {/* Mobile card list */}
+        <div className="sm:hidden divide-y divide-border">
+          {loading ? (
+            [...Array(3)].map((_, i) => (
+              <div key={i} className="p-4 animate-pulse space-y-2">
+                <div className="h-4 w-3/4 bg-bg-tertiary rounded" />
+                <div className="h-3 w-1/2 bg-bg-tertiary rounded" />
+              </div>
+            ))
+          ) : contents.length === 0 ? (
+            <p className="p-8 text-center text-text-muted text-sm">暂无内容</p>
+          ) : (
+            contents.map((content) => (
+              <div key={content.id} className={`p-4 ${selectedIds.has(content.id) ? 'bg-primary/5' : ''}`}>
+                <div className="flex items-start gap-3">
+                  <input
+                    type="checkbox"
+                    checked={selectedIds.has(content.id)}
+                    onChange={() => toggleSelect(content.id)}
+                    className="mt-1 w-4 h-4 rounded border-border-light accent-primary"
+                  />
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <Link
+                        href={`/admin/contents/${content.id}/edit`}
+                        className="text-sm font-medium text-text hover:text-primary truncate"
+                      >
+                        {content.title}
+                      </Link>
+                      <StatusBadge status={content.status} />
+                      <TypeBadge type={content.type} />
+                    </div>
+                    <p className="text-xs text-text-muted mt-0.5">{content.slug}</p>
+                    <p className="text-xs text-text-muted mt-1">
+                      {content.author?.display_name || content.author?.username || '-'} · {formatDate(content.updated_at)}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 mt-3 ml-7">
+                  <Link
+                    href={`/admin/contents/${content.id}/edit`}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-xs text-primary hover:bg-bg-secondary rounded transition-colors"
+                  >
+                    <Pencil size={13} />
+                    编辑
+                  </Link>
+                  <div className="relative">
+                    <button
+                      onClick={() => setStatusDropdownId(statusDropdownId === content.id ? null : content.id)}
+                      className="px-2 py-1 text-xs text-text-secondary hover:bg-bg-secondary rounded transition-colors"
+                    >
+                      状态 ▾
+                    </button>
+                    {statusDropdownId === content.id && (
+                      <div className="absolute left-0 top-full mt-1 w-28 bg-white rounded-lg shadow-lg border border-border py-1 z-50">
+                        {['draft', 'review', 'published', 'hidden'].map((s) => (
+                          <button
+                            key={s}
+                            onClick={() => handleStatusChange(content.id, s)}
+                            disabled={content.status === s}
+                            className={`block w-full text-left px-3 py-1.5 text-xs hover:bg-bg-secondary transition-colors ${
+                              content.status === s ? 'text-text-muted' : 'text-text'
+                            }`}
+                          >
+                            {STATUS_LABELS[s]}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    onClick={() => handleDelete(content.id, content.title)}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-xs text-red-500 hover:bg-red-50 rounded transition-colors"
+                  >
+                    <Trash2 size={13} />
+                    删除
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        {/* Desktop table */}
+        <div className="hidden sm:block overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-border bg-bg-secondary">

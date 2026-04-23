@@ -1,0 +1,11 @@
+<div class="hmd-paid-gate">
+  <div class="hmd-paid-gate-icon">
+    <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+  </div>
+  <h3 class="hmd-paid-gate-title">Members Only Content</h3>
+  <p class="hmd-paid-gate-desc">
+    {{ if .tier }}Subscribe to the <strong>{{ .tier }}</strong> tier{{ else }}Subscribe{{ end }}
+    to unlock this content and support the creator.
+  </p>
+  <a href="#subscribe" class="hmd-btn hmd-btn--primary">Become a Member</a>
+</div>

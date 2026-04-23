@@ -19,6 +19,7 @@ import (
 	"cms/pkg/tenantfs"
 
 	"github.com/gin-gonic/gin"
+	"gopkg.in/yaml.v3"
 	"gorm.io/gorm"
 )
 
@@ -97,6 +98,7 @@ func (h *Handler) RegisterRoutes(
 	creatorGroup.POST("/domains/:id/verify", h.RequireCapability("action.domain.verify"), h.VerifyDomain)
 
 	// --- Creator: Theme Management ---
+	creatorGroup.GET("/themes/platform", h.ListPlatformThemes)
 	creatorGroup.GET("/themes/installed", h.ListInstalledThemes)
 	creatorGroup.POST("/themes/install/:id", h.InstallTheme)
 	creatorGroup.DELETE("/themes/uninstall/:id", h.UninstallTheme)
@@ -610,6 +612,63 @@ func (h *Handler) VerifyDomain(c *gin.Context) {
 
 // ─────────────────────────── Theme Management (Creator) ───────────────────────────
 
+// platformThemeInfo is a lightweight description of a filesystem platform theme.
+type platformThemeInfo struct {
+	DirName     string `json:"dir_name"`    // filesystem directory slug – use this as theme_name
+	Name        string `json:"name"`        // display name from theme.yaml
+	Description string `json:"description"` // human-readable description
+	Author      string `json:"author"`
+	Version     string `json:"version"`
+}
+
+// ListPlatformThemes handles GET /creator/themes/platform
+// Returns all platform themes with their dir_name (the value that must be stored as theme_name).
+func (h *Handler) ListPlatformThemes(c *gin.Context) {
+	if h.themesDir == "" {
+		response.Success(c, []platformThemeInfo{})
+		return
+	}
+
+	entries, err := os.ReadDir(h.themesDir)
+	if err != nil {
+		response.InternalError(c, "读取主题目录失败")
+		return
+	}
+
+	type yamlMeta struct {
+		Name        string `yaml:"name"`
+		Description string `yaml:"description"`
+		Author      string `yaml:"author"`
+		Version     string `yaml:"version"`
+	}
+
+	var themes []platformThemeInfo
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		cfgPath := filepath.Join(h.themesDir, entry.Name(), "theme.yaml")
+		data, err := os.ReadFile(cfgPath)
+		if err != nil {
+			continue // not a valid theme dir
+		}
+		var meta yamlMeta
+		_ = yaml.Unmarshal(data, &meta) // best-effort; use defaults on parse error
+		displayName := meta.Name
+		if displayName == "" {
+			displayName = entry.Name()
+		}
+		themes = append(themes, platformThemeInfo{
+			DirName:     entry.Name(),
+			Name:        displayName,
+			Description: meta.Description,
+			Author:      meta.Author,
+			Version:     meta.Version,
+		})
+	}
+	response.Success(c, themes)
+}
+
 // ListInstalledThemes handles GET /creator/themes/installed
 func (h *Handler) ListInstalledThemes(c *gin.Context) {
 	tenant, ok := h.getTenant(c)
@@ -641,7 +700,7 @@ func (h *Handler) InstallTheme(c *gin.Context) {
 
 	// Only paid/freemium themes require paid_themes capability.
 	var theme ThemeMarketplace
-	if err := h.db.Select("id", "pricing", "slug").First(&theme, themeID).Error; err != nil {
+	if err := h.db.Select("id", "pricing", "slug", "package_path").First(&theme, themeID).Error; err != nil {
 		response.NotFound(c, "主题不存在")
 		return
 	}
@@ -657,9 +716,17 @@ func (h *Handler) InstallTheme(c *gin.Context) {
 		return
 	}
 
-	// Copy theme files into tenant's isolated directory
+	// Copy theme files into tenant's isolated directory (CoW)
 	if h.tenantFS != nil && theme.Slug != "" {
-		if fsErr := h.tenantFS.InstallTheme(tenant.Slug, theme.Slug, false); fsErr != nil {
+		// Resolve source dir: prefer marketplace PackagePath (extracted dir) if it is a
+		// valid directory; otherwise fall back to the platform themes directory.
+		srcDir := h.tenantFS.PlatformThemeDir(theme.Slug)
+		if theme.PackagePath != "" {
+			if info, statErr := os.Stat(theme.PackagePath); statErr == nil && info.IsDir() {
+				srcDir = theme.PackagePath
+			}
+		}
+		if fsErr := h.tenantFS.InstallTheme(tenant.Slug, theme.Slug, srcDir, false); fsErr != nil {
 			// Log but don't fail — DB record is already created
 			log.Printf("WARNING: failed to copy theme files for tenant %s theme %s: %v", tenant.Slug, theme.Slug, fsErr)
 		}
@@ -703,6 +770,32 @@ func (h *Handler) ActivateTheme(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "请求参数无效: "+err.Error())
 		return
+	}
+
+	// For platform/custom themes, validate the theme directory exists and
+	// ensure we store the filesystem slug, not a display name.
+	if req.ThemeMode == "platform" || req.ThemeMode == "custom" {
+		cfgPath := filepath.Join(h.themesDir, req.ThemeName, "theme.yaml")
+		if _, err := os.Stat(cfgPath); err != nil {
+			response.BadRequest(c, "主题不存在或路径无效，请使用主题目录名称（如 platform-docs）而非显示名称: "+req.ThemeName)
+			return
+		}
+	}
+
+	// For marketplace themes, validate the installation belongs to this tenant.
+	if req.ThemeMode == "marketplace" {
+		if req.ThemeID == nil {
+			response.BadRequest(c, "marketplace 主题必须提供 theme_id")
+			return
+		}
+		var count int64
+		h.db.Table("theme_installations").
+			Where("tenant_id = ? AND theme_id = ? AND uninstalled_at IS NULL", tenant.ID, *req.ThemeID).
+			Count(&count)
+		if count == 0 {
+			response.BadRequest(c, "该主题未安装，请先安装后再激活")
+			return
+		}
 	}
 
 	updated, err := h.service.ActivateTheme(c.Request.Context(), tenant.ID, req.ThemeMode, req.ThemeName, req.ThemeID)
@@ -938,10 +1031,12 @@ func (h *Handler) WriteCreatorTemplate(c *gin.Context) {
 		themeName = "default"
 	}
 
-	// Ensure tenant has their own copy of the theme before writing
+	// Ensure tenant has their own copy of the theme before writing (CoW).
+	// Source is always the platform themes directory.
 	if h.tenantFS != nil {
 		if !h.tenantFS.HasTenantTheme(tenant.Slug, themeName) {
-			if err := h.tenantFS.InstallTheme(tenant.Slug, themeName, false); err != nil {
+			srcDir := h.tenantFS.PlatformThemeDir(themeName)
+			if err := h.tenantFS.InstallTheme(tenant.Slug, themeName, srcDir, false); err != nil {
 				response.InternalError(c, "初始化租户主题目录失败: "+err.Error())
 				return
 			}

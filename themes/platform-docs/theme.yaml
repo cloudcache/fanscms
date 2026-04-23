@@ -1,12 +1,9 @@
-name: "platform-docs"
+name: "Platform Docs"
 version: "1.0.0"
 description: "Official-style bilingual documentation theme for creator sub-sites"
 author: "LookingGlass"
 license: "MIT"
 min_version: "0.1.0"
-source_format: "platform"
-engine_type: "go"
-category: "docs"
 params:
   accent_color: "#0f766e"
   font_family: "'Noto Sans SC', 'Segoe UI', 'PingFang SC', sans-serif"

@@ -11,6 +11,7 @@ import (
 // ThemeConfig represents theme.yaml
 type ThemeConfig struct {
 	Name        string                 `yaml:"name"        json:"name"`
+	DirName     string                 `yaml:"-"           json:"dir_name"` // filesystem directory slug (never from yaml)
 	Version     string                 `yaml:"version"     json:"version"`
 	Description string                 `yaml:"description" json:"description"`
 	Author      string                 `yaml:"author"      json:"author"`
@@ -57,7 +58,9 @@ func (m *ThemeManager) ListThemes() ([]ThemeConfig, error) {
 		if err := yaml.Unmarshal(data, &tc); err != nil {
 			continue
 		}
-		// Ensure name matches directory name if not set
+		// DirName is always the filesystem directory slug, never overridden from yaml
+		tc.DirName = entry.Name()
+		// Ensure display name falls back to dir name when not set in yaml
 		if tc.Name == "" {
 			tc.Name = entry.Name()
 		}
@@ -82,6 +85,7 @@ func (m *ThemeManager) GetActiveTheme() (*ThemeConfig, error) {
 	if err := yaml.Unmarshal(data, &tc); err != nil {
 		return nil, fmt.Errorf("parse theme.yaml for %q: %w", m.active, err)
 	}
+	tc.DirName = m.active
 	if tc.Name == "" {
 		tc.Name = m.active
 	}

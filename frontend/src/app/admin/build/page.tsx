@@ -20,6 +20,7 @@ import {
   Check,
   Loader2,
   X,
+  Wrench,
 } from 'lucide-react';
 
 // ─────────────────────────── Types ───────────────────────────
@@ -508,6 +509,33 @@ export default function BuildPage() {
     });
   };
 
+  const handleFixStuck = () => {
+    setConfirmDialog({
+      open: true,
+      title: '修复卡住的构建任务',
+      message: '将把超过 10 分钟仍处于"排队中"或"构建中"的任务标记为"已取消"，然后可重新触发构建。',
+      onConfirm: async () => {
+        setConfirmLoading(true);
+        try {
+          const res = await api.adminFixStuckJobs(tenantId > 0 ? tenantId : undefined);
+          const cancelled = res.data?.cancelled ?? 0;
+          setToast({
+            message: cancelled > 0
+              ? `已取消 ${cancelled} 个卡住的任务，请重新触发构建`
+              : (res.data?.message || '没有发现卡住的任务'),
+            type: 'success',
+          });
+          await fetchBuilds();
+        } catch {
+          setToast({ message: '修复失败，请检查后端日志', type: 'error' });
+        } finally {
+          setConfirmLoading(false);
+          setConfirmDialog((prev) => ({ ...prev, open: false }));
+        }
+      },
+    });
+  };
+
   // ─── Pagination ───
 
   const totalPages = Math.ceil(total / perPage) || 1;
@@ -543,10 +571,10 @@ export default function BuildPage() {
             <h1 className="text-2xl font-bold text-text">静态构建</h1>
             <GlobalStatusIndicator status={globalStatus} />
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={handleFullBuild}
-              className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-primary rounded-lg hover:bg-primary/90 transition-colors"
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-primary rounded-lg hover:bg-primary/90 transition-colors"
             >
               <Hammer size={16} />
               全量构建
@@ -564,6 +592,14 @@ export default function BuildPage() {
             >
               <Trash2 size={16} />
               清除缓存
+            </button>
+            <button
+              onClick={handleFixStuck}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-orange-600 border border-orange-200 rounded-lg hover:bg-orange-50 transition-colors"
+              title="取消长时间卡住的排队/构建中任务"
+            >
+              <Wrench size={16} />
+              修复卡住
             </button>
           </div>
         </div>
@@ -621,7 +657,59 @@ export default function BuildPage() {
 
       {/* Build History Table */}
       <div className="bg-white rounded-xl border border-border overflow-hidden">
-        <div className="overflow-x-auto">
+
+        {/* ── Mobile card list (< sm) ── */}
+        <div className="sm:hidden divide-y divide-border-light">
+          {loading ? (
+            [...Array(3)].map((_, i) => (
+              <div key={i} className="p-4 animate-pulse space-y-2">
+                <div className="h-4 w-24 bg-bg-tertiary rounded" />
+                <div className="h-3 w-40 bg-bg-tertiary rounded" />
+              </div>
+            ))
+          ) : paginatedBuilds.length === 0 ? (
+            <div className="p-10 text-center text-text-muted">
+              <Hammer size={36} className="mx-auto mb-2 opacity-30" />
+              <p className="text-sm">暂无构建记录</p>
+            </div>
+          ) : (
+            paginatedBuilds.map((build) => (
+              <div key={`m-${build.id}`}>
+                <button
+                  className="w-full text-left p-4"
+                  onClick={() => setExpandedId(expandedId === build.id ? null : build.id)}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-mono text-xs text-text-muted">#{build.id}</span>
+                        <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-medium ${
+                          build.type === 'full' ? 'bg-indigo-100 text-indigo-700' : 'bg-teal-100 text-teal-700'
+                        }`}>
+                          {build.type === 'full' ? '全量' : '增量'}
+                        </span>
+                        <StatusBadge status={build.status} />
+                      </div>
+                      <p className="text-xs text-text-secondary mt-1">{build.reason}</p>
+                      <p className="text-xs text-text-muted mt-0.5">
+                        {formatDate(build.created_at)}
+                        {build.page_count > 0 && ` · ${build.page_count} 页`}
+                        {build.duration_ms > 0 && ` · ${formatDuration(build.duration_ms)}`}
+                      </p>
+                    </div>
+                    {expandedId === build.id ? <ChevronUp size={16} className="text-text-muted shrink-0 mt-1" /> : <ChevronDown size={16} className="text-text-muted shrink-0 mt-1" />}
+                  </div>
+                </button>
+                {expandedId === build.id && (
+                  <BuildLogPanel lines={build.log_lines.length > 0 ? build.log_lines : ['暂无详细日志，建议查看 build_jobs.error_log']} />
+                )}
+              </div>
+            ))
+          )}
+        </div>
+
+        {/* ── Desktop table (≥ sm) ── */}
+        <div className="hidden sm:block overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-border bg-bg-secondary">
@@ -708,7 +796,7 @@ export default function BuildPage() {
               )}
             </tbody>
           </table>
-        </div>
+        </div>{/* end desktop table */}
 
         {/* Pagination */}
         {!loading && totalPages > 1 && (

@@ -2,13 +2,14 @@
 
 import { useEffect, useState } from 'react';
 import { api } from '@/lib/api';
-import type { Tenant, ThemeInstallation, ApiResponse } from '@/types';
+import type { Tenant, ThemeInstallation, PlatformTheme, ApiResponse } from '@/types';
 import { Loader2, Palette, Check, Trash2, Store } from 'lucide-react';
 import Link from 'next/link';
 
 export default function CreatorThemesPage() {
   const [site, setSite] = useState<Tenant | null>(null);
   const [installs, setInstalls] = useState<ThemeInstallation[]>([]);
+  const [platformThemes, setPlatformThemes] = useState<PlatformTheme[]>([]);
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState('');
 
@@ -18,12 +19,14 @@ export default function CreatorThemesPage() {
 
   async function loadData() {
     try {
-      const [siteRes, installsRes] = await Promise.all([
+      const [siteRes, installsRes, platformRes] = await Promise.all([
         api.creatorGetSite() as Promise<ApiResponse<Tenant>>,
         api.creatorGetInstalledThemes() as Promise<ApiResponse<ThemeInstallation[]>>,
+        api.creatorGetPlatformThemes() as Promise<ApiResponse<PlatformTheme[]>>,
       ]);
       setSite(siteRes.data);
       setInstalls(installsRes.data || []);
+      setPlatformThemes(platformRes.data || []);
     } catch {
       setMessage('加载失败');
     } finally {
@@ -60,11 +63,9 @@ export default function CreatorThemesPage() {
     );
   }
 
-  const platformThemes = [
-    { name: 'default', label: '默认主题', desc: '简洁大方的博客主题' },
-    { name: 'minimal', label: '极简主题', desc: '注重内容阅读体验' },
-    { name: 'magazine', label: '杂志主题', desc: '适合新闻和资讯类站点' },
-  ];
+  // Current active platform theme dir_name (or empty string)
+  const activeDirName =
+    site?.theme_mode === 'platform' ? (site?.theme_name || '') : '';
 
   return (
     <div className="max-w-4xl">
@@ -97,53 +98,68 @@ export default function CreatorThemesPage() {
             <Palette className="w-8 h-8 text-primary" />
           </div>
           <div>
-            <div className="font-medium text-text">{site?.theme_name || 'default'}</div>
+            {/* Show display name if we can resolve it, otherwise show raw theme_name */}
+            <div className="font-medium text-text">
+              {site?.theme_mode === 'platform'
+                ? (platformThemes.find((t) => t.dir_name === site?.theme_name)?.name ?? site?.theme_name ?? 'default')
+                : (site?.theme_name || 'default')}
+            </div>
             <div className="text-sm text-text-muted">
-              模式: {site?.theme_mode} | 引擎: Go Template
+              模式: {site?.theme_mode || 'platform'} | 路径: {site?.theme_name || 'default'}
             </div>
           </div>
         </div>
       </div>
 
-      {/* Platform themes */}
+      {/* Platform themes — fetched dynamically from server */}
       <h2 className="text-sm font-semibold text-text-muted uppercase tracking-wider mb-3">平台内置主题</h2>
-      <div className="grid grid-cols-3 gap-4 mb-8">
-        {platformThemes.map((theme) => {
-          const isActive = site?.theme_mode === 'platform' && site?.theme_name === theme.name;
-          return (
-            <div
-              key={theme.name}
-              className={`bg-white rounded-xl border p-4 transition-colors ${
-                isActive ? 'border-primary ring-1 ring-primary' : 'border-border hover:border-text-muted'
-              }`}
-            >
-              <div className="w-full h-32 bg-bg-secondary rounded-lg mb-3 flex items-center justify-center">
-                <Palette className="w-10 h-10 text-text-muted" />
+      {platformThemes.length === 0 ? (
+        <p className="text-sm text-text-muted mb-8">暂无可用的平台主题</p>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-8">
+          {platformThemes.map((theme) => {
+            // Active check uses dir_name to compare with stored theme_name
+            const isActive = site?.theme_mode === 'platform' && activeDirName === theme.dir_name;
+            return (
+              <div
+                key={theme.dir_name}
+                className={`bg-white rounded-xl border p-4 transition-colors ${
+                  isActive ? 'border-primary ring-1 ring-primary' : 'border-border hover:border-text-muted'
+                }`}
+              >
+                <div className="w-full h-32 bg-bg-secondary rounded-lg mb-3 flex items-center justify-center">
+                  <Palette className="w-10 h-10 text-text-muted" />
+                </div>
+                <div className="font-medium text-text text-sm">{theme.name}</div>
+                {theme.description && (
+                  <div className="text-xs text-text-muted mb-1">{theme.description}</div>
+                )}
+                <div className="text-xs text-text-muted/60 mb-3">
+                  {theme.dir_name}{theme.version ? ` · v${theme.version}` : ''}
+                </div>
+                {isActive ? (
+                  <span className="inline-flex items-center gap-1 text-xs text-primary font-medium">
+                    <Check className="w-3 h-3" /> 当前使用中
+                  </span>
+                ) : (
+                  <button
+                    onClick={() => handleActivate('platform', theme.dir_name)}
+                    className="text-xs text-primary hover:text-primary/80 font-medium"
+                  >
+                    启用此主题
+                  </button>
+                )}
               </div>
-              <div className="font-medium text-text text-sm">{theme.label}</div>
-              <div className="text-xs text-text-muted mb-3">{theme.desc}</div>
-              {isActive ? (
-                <span className="inline-flex items-center gap-1 text-xs text-primary font-medium">
-                  <Check className="w-3 h-3" /> 当前使用中
-                </span>
-              ) : (
-                <button
-                  onClick={() => handleActivate('platform', theme.name)}
-                  className="text-xs text-primary hover:text-primary/80 font-medium"
-                >
-                  启用此主题
-                </button>
-              )}
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Installed marketplace themes */}
       {installs.length > 0 && (
         <>
           <h2 className="text-sm font-semibold text-text-muted uppercase tracking-wider mb-3">已安装的市场主题</h2>
-          <div className="grid grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {installs.map((install) => {
               const theme = install.theme;
               const isActive = site?.theme_mode === 'marketplace' && site?.theme_id === install.theme_id;

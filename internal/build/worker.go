@@ -5,6 +5,7 @@ import (
 	"context"
 	"log"
 	"sync"
+	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
 	"gorm.io/gorm"
@@ -40,11 +41,12 @@ func NewWorkerPool(cfg WorkerPoolConfig) *WorkerPool {
 }
 
 // Start begins consuming and processing build messages.
-// Blocks until ctx is cancelled.
+// Blocks until ctx is cancelled. Automatically reconnects if the AMQP
+// channel is closed (e.g. after a RabbitMQ restart or network blip).
 func (p *WorkerPool) Start(ctx context.Context) {
 	log.Printf("[build] worker pool starting with %d workers", p.size)
 
-	p.consumer.Listen(func(msg *mq.BuildMessage, delivery amqp.Delivery) {
+	handler := func(msg *mq.BuildMessage, delivery amqp.Delivery) {
 		msg.RetryCount = retryCount(delivery)
 
 		// Check if this job is superseded
@@ -80,7 +82,37 @@ func (p *WorkerPool) Start(ctx context.Context) {
 				delivery.Ack(false)
 			}
 		}()
-	})
+	}
+
+	for {
+		// Listen blocks until the AMQP channel is closed.
+		p.consumer.Listen(handler)
+
+		// Listen returned — channel was closed (connection drop / RabbitMQ restart).
+		select {
+		case <-ctx.Done():
+			return // graceful shutdown, don't reconnect
+		default:
+		}
+
+		log.Printf("[build] consumer channel closed, reconnecting...")
+
+		// Retry reconnect with backoff until success or shutdown.
+		for attempt := 1; ; attempt++ {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Duration(min(attempt, 10)) * 2 * time.Second):
+			}
+
+			if err := p.consumer.Reconnect(); err != nil {
+				log.Printf("[build] reconnect attempt %d failed: %v", attempt, err)
+				continue
+			}
+			log.Printf("[build] consumer reconnected (attempt %d)", attempt)
+			break
+		}
+	}
 }
 
 // Shutdown waits for all in-flight builds to complete.
@@ -90,7 +122,9 @@ func (p *WorkerPool) Shutdown() {
 	log.Printf("[build] worker pool shut down")
 }
 
-// isSuperseded checks if the build job has been cancelled or replaced.
+// isSuperseded checks if the build job has been cancelled or already completed.
+// This guards against re-processing duplicate MQ messages that arise when the
+// publisher dedup merges two queued jobs and re-publishes the same job ID.
 func (p *WorkerPool) isSuperseded(msg *mq.BuildMessage) bool {
 	var status string
 	err := p.db.Table("build_jobs").
@@ -100,7 +134,20 @@ func (p *WorkerPool) isSuperseded(msg *mq.BuildMessage) bool {
 	if err != nil {
 		return false // can't determine, don't skip
 	}
-	return status == StatusCancelled
+	switch status {
+	case StatusCancelled:
+		log.Printf("[build] job %d is cancelled, skipping", msg.BuildJobID)
+		return true
+	case StatusSuccess:
+		log.Printf("[build] job %d already succeeded, skipping duplicate delivery", msg.BuildJobID)
+		return true
+	case StatusFailed:
+		// A previously failed job delivered again (DLX retry exhausted).
+		// Let it through so it can retry up to MaxRetry.
+		return false
+	default:
+		return false
+	}
 }
 
 func retryCount(delivery amqp.Delivery) int {

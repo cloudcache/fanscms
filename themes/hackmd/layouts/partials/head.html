@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
+{{ if .Title }}
+<title>{{ .Title }}{{ if .Site }} — {{ .Site.Title }}{{ end }}</title>
+{{ else if .Site }}
+<title>{{ .Site.Title }}</title>
+{{ end }}
+
+<meta name="description" content="{{ if .Excerpt }}{{ .Excerpt }}{{ else if .Site }}{{ .Site.Description }}{{ end }}" />
+
+{{ if .Title }}
+<meta property="og:title" content="{{ .Title }}" />
+<meta property="og:type" content="{{ if .Slug }}article{{ else }}website{{ end }}" />
+{{ end }}
+{{ if .Excerpt }}
+<meta property="og:description" content="{{ .Excerpt }}" />
+{{ end }}
+{{ if .CoverImage }}
+<meta property="og:image" content="{{ .CoverImage }}" />
+{{ end }}
+{{ if .Site }}
+<meta property="og:site_name" content="{{ .Site.Title }}" />
+{{ end }}
+
+<meta name="twitter:card" content="summary_large_image" />
+{{ if .Title }}<meta name="twitter:title" content="{{ .Title }}" />{{ end }}
+{{ if .Excerpt }}<meta name="twitter:description" content="{{ .Excerpt }}" />{{ end }}
+{{ if .CoverImage }}<meta name="twitter:image" content="{{ .CoverImage }}" />{{ end }}
+
+<link rel="alternate" type="application/atom+xml" title="Feed" href="/feed.xml" />
+<link rel="sitemap" type="application/xml" href="/sitemap.xml" />
+
+{{ if .Site }}{{ if .Site.Favicon }}<link rel="icon" href="{{ .Site.Favicon }}" />{{ end }}{{ end }}
+
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="/static/css/style.css" />
+</head>

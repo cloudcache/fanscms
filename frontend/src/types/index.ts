@@ -398,6 +398,14 @@ export interface TenantDomain {
   updated_at: string;
 }
 
+export interface PlatformTheme {
+  dir_name: string;  // filesystem directory slug — use this as theme_name when activating
+  name: string;      // human-readable display name
+  description?: string;
+  author?: string;
+  version?: string;
+}
+
 export interface MarketplaceTheme {
   id: number;
   uuid: string;

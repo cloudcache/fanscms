@@ -137,7 +137,19 @@ func (s *BuildScheduler) runBuild(buildID string, req BuildRequest) {
 				ch <- buildResult{err: fmt.Errorf("panic during build: %v", r)}
 			}
 		}()
-		builder := NewSSGBuilder(s.db, s.ssgConfig)
+
+		// Pre-load tenant config so SSGBuilder does not query the DB itself.
+		cfg := *s.ssgConfig // shallow copy — safe to modify per-build fields
+		if req.TenantID > 0 {
+			tcfg, err := LoadTenantBuildConfig(s.db, req.TenantID)
+			if err != nil {
+				ch <- buildResult{err: fmt.Errorf("load tenant config: %w", err)}
+				return
+			}
+			cfg.TenantCfg = tcfg
+		}
+
+		builder := NewSSGBuilder(s.db, &cfg)
 		res, err := builder.Build(req)
 		ch <- buildResult{result: res, err: err}
 	}()

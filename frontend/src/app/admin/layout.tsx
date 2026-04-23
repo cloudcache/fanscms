@@ -32,6 +32,8 @@ import {
   Crown,
   Wallet,
   KeyRound,
+  Menu,
+  X,
 } from 'lucide-react';
 
 const ALLOWED_ROLES = ['admin', 'editor', 'super_admin'];
@@ -75,7 +77,10 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   const router = useRouter();
   const pathname = usePathname();
   const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
+
+  const closeSidebar = () => setSidebarOpen(false);
 
   useEffect(() => {
     if (!isLoading && !isLoggedIn) {
@@ -88,6 +93,12 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       router.replace('/');
     }
   }, [isLoading, user, router]);
+
+  // Close sidebar on route change
+  useEffect(() => {
+    closeSidebar();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pathname]);
 
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
@@ -123,12 +134,31 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
   return (
     <div className="min-h-screen bg-bg-secondary">
+      {/* Mobile backdrop */}
+      {sidebarOpen && (
+        <div
+          className="fixed inset-0 bg-black/40 z-20 lg:hidden"
+          onClick={closeSidebar}
+        />
+      )}
+
       {/* Sidebar */}
-      <aside className="fixed top-0 left-0 bottom-0 w-64 bg-white border-r border-border flex flex-col z-30">
-        <div className="h-14 flex items-center px-5 border-b border-border shrink-0">
-          <Link href="/admin" className="text-lg font-bold text-text tracking-tight">
+      <aside
+        className={`fixed top-0 left-0 bottom-0 w-64 bg-white border-r border-border flex flex-col z-30 transition-transform duration-200 ease-in-out ${
+          sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+        }`}
+      >
+        <div className="h-14 flex items-center justify-between px-5 border-b border-border shrink-0">
+          <Link href="/admin" className="text-lg font-bold text-text tracking-tight" onClick={closeSidebar}>
             LookingGlass
           </Link>
+          <button
+            className="lg:hidden p-1 rounded-lg hover:bg-bg-secondary transition-colors text-text-muted"
+            onClick={closeSidebar}
+            aria-label="关闭菜单"
+          >
+            <X size={18} />
+          </button>
         </div>
 
         <nav className="flex-1 overflow-y-auto py-3 px-3">
@@ -149,6 +179,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
               <Link
                 key={item.href}
                 href={item.href}
+                onClick={closeSidebar}
                 className={`flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors mb-0.5 ${
                   active
                     ? 'bg-bg-secondary text-primary border-l-2 border-primary -ml-0.5'
@@ -164,17 +195,28 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       </aside>
 
       {/* Top bar */}
-      <header className="fixed top-0 left-64 right-0 h-14 bg-white border-b border-border flex items-center justify-between px-6 z-20">
-        <div className="relative w-72">
-          <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-text-muted" />
-          <input
-            type="text"
-            placeholder="搜索..."
-            className="w-full h-9 pl-9 pr-4 rounded-lg bg-bg-secondary border border-border-light text-sm text-text placeholder:text-text-muted focus:outline-none focus:border-primary transition-colors"
-          />
+      <header className="fixed top-0 left-0 right-0 lg:left-64 h-14 bg-white border-b border-border flex items-center justify-between px-4 lg:px-6 z-20">
+        <div className="flex items-center gap-3">
+          {/* Hamburger — mobile only */}
+          <button
+            className="lg:hidden p-2 rounded-lg hover:bg-bg-secondary transition-colors text-text-secondary"
+            onClick={() => setSidebarOpen((v) => !v)}
+            aria-label="打开菜单"
+          >
+            <Menu size={20} />
+          </button>
+
+          <div className="relative w-40 sm:w-72">
+            <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-text-muted" />
+            <input
+              type="text"
+              placeholder="搜索..."
+              className="w-full h-9 pl-9 pr-4 rounded-lg bg-bg-secondary border border-border-light text-sm text-text placeholder:text-text-muted focus:outline-none focus:border-primary transition-colors"
+            />
+          </div>
         </div>
 
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-2 sm:gap-4">
           <button className="relative p-2 rounded-lg hover:bg-bg-secondary transition-colors text-text-secondary">
             <Bell size={18} />
           </button>
@@ -185,10 +227,10 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
               className="flex items-center gap-2 p-1.5 rounded-lg hover:bg-bg-secondary transition-colors"
             >
               <Avatar src={user.avatar_url} name={user.display_name || user.username} size="sm" />
-              <span className="text-sm font-medium text-text max-w-[120px] truncate">
+              <span className="hidden sm:inline text-sm font-medium text-text max-w-[120px] truncate">
                 {user.display_name || user.username}
               </span>
-              <ChevronDown size={14} className="text-text-muted" />
+              <ChevronDown size={14} className="hidden sm:inline text-text-muted" />
             </button>
 
             {dropdownOpen && (
@@ -224,8 +266,8 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       </header>
 
       {/* Main content */}
-      <main className="pl-64 pt-14 min-h-screen">
-        <div className="p-6">{children}</div>
+      <main className="lg:pl-64 pt-14 min-h-screen">
+        <div className="p-4 lg:p-6">{children}</div>
       </main>
     </div>
   );

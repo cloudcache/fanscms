@@ -135,6 +135,11 @@ export default function TagsPage() {
   const [inlineName, setInlineName] = useState('');
   const [inlineSaving, setInlineSaving] = useState(false);
 
+  // Bulk select
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [batchMessage, setBatchMessage] = useState('');
+  const [batchWorking, setBatchWorking] = useState(false);
+
   const fetchTags = useCallback(async () => {
     setLoading(true);
     try {
@@ -150,6 +155,44 @@ export default function TagsPage() {
   useEffect(() => {
     fetchTags();
   }, [fetchTags]);
+
+  const toggleSelect = (id: number) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAll = () => {
+    if (selectedIds.size === tags.length && tags.length > 0) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(tags.map((t) => t.id)));
+    }
+  };
+
+  const handleBatchDelete = async () => {
+    if (selectedIds.size === 0) return;
+    if (!window.confirm(`确定要批量删除 ${selectedIds.size} 个标签吗？`)) return;
+    setBatchWorking(true);
+    setBatchMessage('');
+    let success = 0;
+    let failed = 0;
+    for (const id of Array.from(selectedIds)) {
+      try {
+        await api.adminDeleteTag(id);
+        success++;
+      } catch {
+        failed++;
+      }
+    }
+    setBatchMessage(`批量删除完成：成功 ${success}，失败 ${failed}`);
+    setBatchWorking(false);
+    setSelectedIds(new Set());
+    fetchTags();
+  };
 
   const handleSave = async (data: TagFormData, id?: number) => {
     if (id) {
@@ -242,10 +285,31 @@ export default function TagsPage() {
         )}
       </div>
 
-      {/* Tags grid */}
-      <div className="bg-white rounded-xl border border-border p-5">
+      {/* Batch message */}
+      {batchMessage && (
+        <div className="mb-4 rounded-lg border border-border bg-white px-4 py-2 text-sm text-text-secondary">
+          {batchMessage}
+        </div>
+      )}
+
+      {/* Batch toolbar */}
+      {!loading && tags.length > 0 && selectedIds.size > 0 && (
+        <div className="mb-3 flex items-center justify-between rounded-lg border border-border bg-white px-4 py-2">
+          <span className="text-sm text-text-secondary">已选 {selectedIds.size} 项</span>
+          <button
+            onClick={handleBatchDelete}
+            disabled={batchWorking}
+            className="px-3 py-1.5 rounded text-xs font-medium bg-red-600 text-white hover:bg-red-700 transition-colors disabled:opacity-50"
+          >
+            {batchWorking ? '删除中...' : '批量删除'}
+          </button>
+        </div>
+      )}
+
+      {/* Tags table */}
+      <div className="bg-white rounded-xl border border-border overflow-hidden">
         {loading ? (
-          <div className="flex flex-wrap gap-2">
+          <div className="p-5 flex flex-wrap gap-2">
             {[...Array(12)].map((_, i) => (
               <div key={i} className="h-8 w-20 bg-bg-tertiary rounded-full animate-pulse" />
             ))}
@@ -256,42 +320,124 @@ export default function TagsPage() {
             <p className="text-text-muted text-sm">暂无标签</p>
           </div>
         ) : (
-          <div className="flex flex-wrap gap-2">
-            {tags.map((tag) => (
-              <div
-                key={tag.id}
-                className="group inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-bg-secondary border border-border hover:border-primary/30 transition-colors"
-              >
-                <span
-                  className="text-sm text-text cursor-pointer hover:text-primary transition-colors"
-                  onClick={() => {
-                    setEditingTag(tag);
-                    setModalOpen(true);
-                  }}
+          <>
+            {/* ── Mobile card list (< sm) ── */}
+            <div className="sm:hidden divide-y divide-border-light">
+              {tags.map((tag) => (
+                <div
+                  key={`m-${tag.id}`}
+                  className={`p-4 ${selectedIds.has(tag.id) ? 'bg-primary/5' : ''}`}
                 >
-                  {tag.name}
-                </span>
-                <span className="text-xs text-text-muted">
-                  {tag.tenant_slug || (tag.tenant_id ? `T${tag.tenant_id}` : '平台')}
-                </span>
-                <button
-                  onClick={() => {
-                    setEditingTag(tag);
-                    setModalOpen(true);
-                  }}
-                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-bg-tertiary transition-all text-text-muted"
-                >
-                  <Pencil size={12} />
-                </button>
-                <button
-                  onClick={() => handleDelete(tag)}
-                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-red-50 transition-all text-text-muted hover:text-red-500"
-                >
-                  <Trash2 size={12} />
-                </button>
-              </div>
-            ))}
-          </div>
+                  <div className="flex items-center gap-3">
+                    <input
+                      type="checkbox"
+                      checked={selectedIds.has(tag.id)}
+                      onChange={() => toggleSelect(tag.id)}
+                      className="w-4 h-4 rounded border-border-light accent-primary shrink-0"
+                    />
+                    <div className="flex-1 min-w-0">
+                      <p
+                        className="text-sm font-medium text-text cursor-pointer hover:text-primary"
+                        onClick={() => { setEditingTag(tag); setModalOpen(true); }}
+                      >
+                        {tag.name}
+                      </p>
+                      <p className="text-xs text-text-muted font-mono mt-0.5">{tag.slug}</p>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        onClick={() => { setEditingTag(tag); setModalOpen(true); }}
+                        className="p-1.5 text-primary hover:bg-primary/10 rounded-lg transition-colors"
+                      >
+                        <Pencil size={14} />
+                      </button>
+                      <button
+                        onClick={() => handleDelete(tag)}
+                        className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg transition-colors"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* ── Desktop table (≥ sm) ── */}
+            <table className="hidden sm:table w-full text-sm">
+              <thead>
+                <tr className="border-b border-border bg-bg-secondary">
+                  <th className="text-left px-4 py-3 w-10">
+                    <input
+                      type="checkbox"
+                      checked={selectedIds.size === tags.length && tags.length > 0}
+                      onChange={toggleSelectAll}
+                      className="w-4 h-4 rounded border-border-light text-primary accent-primary"
+                    />
+                  </th>
+                  <th className="text-left px-3 py-3 font-medium text-text-secondary">名称</th>
+                  <th className="text-left px-3 py-3 font-medium text-text-secondary">Slug</th>
+                  <th className="text-left px-3 py-3 font-medium text-text-secondary w-32">租户</th>
+                  <th className="text-left px-3 py-3 font-medium text-text-secondary w-32">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {tags.map((tag) => (
+                  <tr
+                    key={tag.id}
+                    className={`border-b border-border-light hover:bg-bg-secondary transition-colors ${
+                      selectedIds.has(tag.id) ? 'bg-primary/5' : ''
+                    }`}
+                  >
+                    <td className="px-4 py-3">
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.has(tag.id)}
+                        onChange={() => toggleSelect(tag.id)}
+                        className="w-4 h-4 rounded border-border-light text-primary accent-primary"
+                      />
+                    </td>
+                    <td className="px-3 py-3">
+                      <span
+                        className="text-sm font-medium text-text cursor-pointer hover:text-primary transition-colors"
+                        onClick={() => {
+                          setEditingTag(tag);
+                          setModalOpen(true);
+                        }}
+                      >
+                        {tag.name}
+                      </span>
+                    </td>
+                    <td className="px-3 py-3 font-mono text-xs text-text-muted">{tag.slug}</td>
+                    <td className="px-3 py-3 text-xs text-text-muted">
+                      {tag.tenant_slug || (tag.tenant_id ? `T${tag.tenant_id}` : '平台')}
+                    </td>
+                    <td className="px-3 py-3">
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() => {
+                            setEditingTag(tag);
+                            setModalOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-xs text-primary hover:bg-bg-secondary rounded transition-colors"
+                        >
+                          <Pencil size={13} />
+                          编辑
+                        </button>
+                        <button
+                          onClick={() => handleDelete(tag)}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-xs text-red-500 hover:bg-red-50 rounded transition-colors"
+                        >
+                          <Trash2 size={13} />
+                          删除
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </>
         )}
       </div>
 

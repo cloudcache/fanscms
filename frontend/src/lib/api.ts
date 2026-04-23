@@ -29,6 +29,7 @@ import type {
   UserProfile,
   Tenant,
   TenantDomain,
+  PlatformTheme,
   MarketplaceTheme,
   ThemeReview,
   ThemeInstallation,
@@ -721,6 +722,20 @@ class ApiClient {
     });
   }
 
+  async adminBatchUpdateUserStatus(ids: string[], status: string) {
+    return this.request<ApiResponse<{ total: number; success: number; failed: Array<{ id: string; error: string }> }>>(
+      '/admin/users/batch/status',
+      { method: 'PUT', body: JSON.stringify({ ids: ids.map(Number), status }) }
+    );
+  }
+
+  async adminBatchDeleteMedia(ids: string[]) {
+    return this.request<ApiResponse<{ total: number; success: number; failed: Array<{ id: string; error: string }> }>>(
+      '/media/batch/delete',
+      { method: 'POST', body: JSON.stringify({ ids }) }
+    );
+  }
+
   // ─────────────────────────── Admin Media ───────────────────────────
 
   async adminUploadMedia(file: File) {
@@ -924,6 +939,16 @@ class ApiClient {
     });
   }
 
+  async adminFixStuckJobs(tenantId?: number, staleMinutes?: number) {
+    const params: Record<string, string> = {};
+    if (tenantId && tenantId > 0) params.tenant_id = String(tenantId);
+    if (staleMinutes && staleMinutes > 0) params.stale_minutes = String(staleMinutes);
+    return this.request<ApiResponse<{ status: string; cancelled: number; message: string }>>(
+      `/admin/builds/fix-stuck${this.buildQs(params)}`,
+      { method: 'POST' },
+    );
+  }
+
   // ─────────────────────────── Admin Creator Applications ───────────────────────────
 
   async adminGetCreatorApplications(params?: Record<string, string>) {
@@ -1001,6 +1026,20 @@ class ApiClient {
 
   async creatorDeleteContent(id: string) {
     return this.request<ApiResponse<null>>(`/creator/contents/${id}`, { method: 'DELETE' });
+  }
+
+  async creatorBatchUpdateContentStatus(ids: string[], status: string) {
+    return this.request<ApiResponse<{ total: number; success: number; failed: Array<{ id: string; error: string }> }>>(
+      '/creator/contents/batch/status',
+      { method: 'PUT', body: JSON.stringify({ ids, status }) }
+    );
+  }
+
+  async creatorBatchDeleteContents(ids: string[]) {
+    return this.request<ApiResponse<{ total: number; success: number; failed: Array<{ id: string; error: string }> }>>(
+      '/creator/contents/batch/delete',
+      { method: 'POST', body: JSON.stringify({ ids }) }
+    );
   }
 
   async creatorGetMarkdown(id: string) {
@@ -1174,6 +1213,10 @@ class ApiClient {
   }
 
   // ─────────────────────────── Creator: Theme Management ───────────────────────────
+
+  async creatorGetPlatformThemes() {
+    return this.request<ApiResponse<PlatformTheme[]>>('/creator/themes/platform');
+  }
 
   async creatorGetInstalledThemes() {
     return this.request<ApiResponse<ThemeInstallation[]>>('/creator/themes/installed');

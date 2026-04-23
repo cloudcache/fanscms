@@ -41,6 +41,7 @@ type BuildConfig struct {
 type TemplateSection struct {
 	ThemesDir      string `yaml:"themes_dir"`
 	TenantDataRoot string `yaml:"tenant_data_root"`
+	BaseURL        string `yaml:"base_url"` // site root URL, e.g. "https://example.com"
 }
 
 func LoadBuilderConfig(path string) (*BuilderConfig, error) {

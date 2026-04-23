@@ -108,6 +108,11 @@ body[data-lang="en"] .i18n-zh {
   border: 1px solid transparent;
 }
 
+.docs-nav-all {
+  color: var(--accent);
+  border-color: var(--border);
+}
+
 .docs-nav-link:hover {
   color: var(--accent);
   border-color: var(--border);

@@ -1,0 +1,9 @@
+<div class="hmd-video-wrap">
+  <iframe
+    src="https://www.youtube-nocookie.com/embed/{{ .id }}"
+    title="{{ if .title }}{{ .title }}{{ else }}YouTube video{{ end }}"
+    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+    allowfullscreen
+    loading="lazy"
+  ></iframe>
+</div>

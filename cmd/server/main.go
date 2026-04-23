@@ -19,6 +19,7 @@ import (
 	"cms/internal/content"
 	"cms/internal/creator"
 	"cms/internal/importer"
+	"cms/internal/install"
 	"cms/internal/media"
 	"cms/internal/moderation"
 	"cms/internal/payment"
@@ -124,6 +125,44 @@ func main() {
 	configPath := os.Getenv("CMS_CONFIG")
 	if configPath == "" {
 		configPath = "config/config.yaml"
+	}
+
+	// ── Install-mode detection ───────────────────────────────────────────────
+	// If the system has not been installed yet (no lock file), start a minimal
+	// router that only serves the install wizard API + static frontend assets.
+	// The process must be restarted after install to boot normally.
+	if !install.IsInstalled() {
+		log.Println("[install] system not yet installed — starting install wizard mode")
+
+		initSQLPath := os.Getenv("CMS_INIT_SQL")
+		if initSQLPath == "" {
+			initSQLPath = "migrations/init.sql"
+		}
+
+		r := gin.Default()
+		r.Use(middleware.CORS())
+
+		installHandler := install.NewHandler(initSQLPath, configPath)
+		installHandler.RegisterRoutes(r)
+
+		// Serve Next.js static export from ./frontend/out if present
+		r.Static("/install", "./frontend/out/install")
+		r.NoRoute(func(c *gin.Context) {
+			c.JSON(http.StatusServiceUnavailable, gin.H{
+				"code":    50301,
+				"message": "系统尚未安装，请访问 /install 完成安装向导",
+			})
+		})
+
+		port := os.Getenv("CMS_PORT")
+		if port == "" {
+			port = "8080"
+		}
+		log.Printf("[install] install wizard listening on :%s", port)
+		if err := r.Run(":" + port); err != nil {
+			log.Fatalf("[install] server failed: %v", err)
+		}
+		return
 	}
 
 	cfg, err := appconfig.Load(configPath)
@@ -266,7 +305,7 @@ func main() {
 	subscriptionHandler := subscription.NewHandler(subscriptionService, paymentRegistry)
 	renderHandler := render.NewRenderHandler(os.Getenv("INTERNAL_KEY"), db, ssgConfig)
 	themeManager := tmpl.NewThemeManager(cfg.Template.ThemesDir, cfg.Template.Theme)
-	themeHandler := tmpl.NewThemeHandler(themeManager, db, tenantFS)
+	themeHandler := tmpl.NewThemeHandler(themeManager, cfg.Template.ThemesDir, db, tenantFS)
 	auditHandler := audit.NewHandler(auditService)
 	siteConfigHandler := siteconfig.NewHandler(siteConfigService)
 	adminDashHandler := admin.NewAdminHandler(db)
