@@ -44,15 +44,17 @@ type SSGConfig struct {
 	ActiveTheme string
 	OutputDir   string
 	BaseURL     string
+	PlatformURL  string // platform frontend URL, e.g. "https://app.example.com"
+	CookieDomain string // cookie Domain attribute, e.g. ".example.com" or "" for custom domains
 	ContentDir  string
 	PerPage     int
-	TenantID    uint64             // 0 = global build, >0 = per-tenant build
-	TenantSlug  string             // e.g. "alice" → output to public/@alice/
-	TenantFS    *tenantfs.Manager  // per-tenant filesystem manager (nil = legacy mode)
+	TenantID    uint64            // 0 = global build, >0 = per-tenant build
+	TenantSlug  string            // e.g. "alice" → output to public/@alice/
+	TenantFS    *tenantfs.Manager // per-tenant filesystem manager (nil = legacy mode)
 	// TenantCfg is pre-loaded by the caller (Executor / BuildScheduler).
 	// When set, SSGBuilder.Build() skips the DB query for tenant configuration.
 	// When nil and TenantID > 0, Build() falls back to loading from DB.
-	TenantCfg   *TenantBuildConfig
+	TenantCfg *TenantBuildConfig
 }
 
 // TenantBuildConfig holds tenant-specific overrides loaded from the tenants table.
@@ -123,11 +125,13 @@ type SSGBuilder struct {
 	themeManager    *template.ThemeManager
 	outputDir       string
 	baseURL         string
+	platformURL     string // platform frontend base URL for auth links
+	cookieDomain    string // cookie Domain attr for cross-subdomain auth (e.g. ".example.com")
 	contentDir      string
 	perPage         int
 	tenantID        uint64
 	tenantSlug      string
-	tenantCfg       *TenantBuildConfig  // nil for main site
+	tenantCfg       *TenantBuildConfig    // nil for main site
 	activeThemeCfg  *template.ThemeConfig // loaded in Build(), used for param defaults
 	md              goldmark.Markdown
 	tenantFS        *tenantfs.Manager
@@ -161,6 +165,8 @@ func NewSSGBuilder(db *gorm.DB, cfg *SSGConfig) *SSGBuilder {
 		themeManager: tm,
 		outputDir:    cfg.OutputDir,
 		baseURL:      strings.TrimRight(cfg.BaseURL, "/"),
+		platformURL:  strings.TrimRight(cfg.PlatformURL, "/"),
+		cookieDomain: cfg.CookieDomain,
 		contentDir:   cfg.ContentDir,
 		perPage:      cfg.PerPage,
 		tenantID:     cfg.TenantID,
@@ -650,6 +656,33 @@ func (b *SSGBuilder) buildSiteContext() (*template.SiteContext, error) {
 		Menus:     make(map[string][]template.MenuItem),
 	}
 
+	// Platform auth URLs — templates use these to build login/register/subscribe links.
+	//
+	// For tenant builds (subdomain or custom domain), the cms-router serves /login
+	// and /register inline on the same domain, so we use relative paths. This means
+	// the login form works on alice.example.com AND alice-blog.com without redirecting
+	// visitors away to the platform.
+	//
+	// SubscribeURL still points to the platform (absolute) because membership/billing
+	// lives there and cannot be served inline.
+	if b.tenantSlug != "" {
+		site.TenantSlug = b.tenantSlug
+		site.LoginURL = "/login"
+		site.RegisterURL = "/register"
+		site.CookieDomain = b.cookieDomain // ".example.com" for subdomains, "" for custom domains
+	}
+	if b.platformURL != "" {
+		site.PlatformURL = b.platformURL
+		// For non-tenant (global) builds keep absolute URLs pointing to the platform.
+		if b.tenantSlug == "" {
+			site.LoginURL = b.platformURL + "/login"
+			site.RegisterURL = b.platformURL + "/register"
+		}
+		if b.tenantSlug != "" {
+			site.SubscribeURL = b.platformURL + "/u/" + b.tenantSlug + "/membership"
+		}
+	}
+
 	// Per-tenant build: load from tenant record
 	if b.tenantCfg != nil {
 		tcfg := b.tenantCfg
@@ -900,8 +933,8 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 		return fmt.Errorf("read content file: %w", err)
 	}
 
-	// Process shortcodes
-	processed, _ := b.processShortcodes(rawMD, nil)
+	// Process shortcodes — pass site so theme shortcodes can access login/subscribe URLs.
+	processed, _ := b.processShortcodes(rawMD, site)
 
 	// Parse access tags to detect block-level paid sections
 	parsed := block.ParseAccessTags(processed)
@@ -1058,7 +1091,8 @@ func isPageProtected(visibility string) bool {
 }
 
 // renderSectionsToHTML renders parsed markdown sections to HTML.
-// If blurPaid is true, paid sections are obfuscated via the blur package.
+// If blurPaid is true, paid sections are obfuscated via the blur package
+// and a login/subscribe CTA overlay is injected below the blurred content.
 func (b *SSGBuilder) renderSectionsToHTML(sections []block.ContentSection, blurPaid bool) string {
 	blurCfg := blur.DefaultConfig()
 	var buf strings.Builder
@@ -1066,11 +1100,42 @@ func (b *SSGBuilder) renderSectionsToHTML(sections []block.ContentSection, blurP
 		html := b.renderMarkdown(sec.Content)
 		isPaid := sec.Access.Type == "paid" || sec.Access.Type == "paid_once"
 		if blurPaid && isPaid {
-			html = `<div class="cms-paid-section cms-blurred">` + blur.HTML(html, blurCfg) + `</div>`
+			cta := b.buildPaidCTA(sec.Access.Tier)
+			html = `<div class="cms-paid-section cms-blurred">` +
+				blur.HTML(html, blurCfg) +
+				cta +
+				`</div>`
 		}
 		buf.WriteString(html)
 	}
 	return buf.String()
+}
+
+// buildPaidCTA returns an HTML CTA overlay for a blurred paid section.
+// loginURL is always relative (/login) so it works on any tenant domain.
+// subscribeURL points to the platform membership page (absolute).
+func (b *SSGBuilder) buildPaidCTA(tierSlug string) string {
+	loginURL := "/login"
+	subscribeURL := "/register"
+	if b.platformURL != "" {
+		if b.tenantSlug != "" {
+			subscribeURL = b.platformURL + "/u/" + b.tenantSlug + "/membership"
+		} else {
+			subscribeURL = b.platformURL + "/register"
+		}
+	}
+	tierLabel := "会员"
+	if tierSlug != "" {
+		tierLabel = tierSlug + " 会员"
+	}
+	return fmt.Sprintf(`<div class="cms-paid-gate">
+  <div class="cms-paid-gate__icon">🔒</div>
+  <p class="cms-paid-gate__msg">此内容仅对 <strong>%s</strong> 开放</p>
+  <div class="cms-paid-gate__actions">
+    <a href="%s" class="cms-btn cms-btn--primary">订阅解锁</a>
+    <a href="%s" class="cms-btn cms-btn--secondary">已有账号？登录</a>
+  </div>
+</div>`, tierLabel, subscribeURL, loginURL)
 }
 
 // ---------------------------------------------------------------------------

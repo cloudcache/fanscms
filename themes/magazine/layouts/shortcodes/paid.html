@@ -2,7 +2,10 @@
   <svg class="paid-icon" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
     <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
   </svg>
-  <h3 class="paid-title">Premium Content</h3>
-  <p class="paid-text">This content is available to <strong>{{ if .tier }}{{ .tier }}{{ else }}premium{{ end }}</strong> members.</p>
-  <a href="/subscribe/" class="paid-btn">Subscribe Now</a>
+  <h3 class="paid-title">付费内容</h3>
+  <p class="paid-text">此内容仅对 <strong>{{ if .tier }}{{ .tier }}{{ else }}付费会员{{ end }}</strong> 开放。</p>
+  <div class="paid-gate-actions">
+    {{ if .Site.SubscribeURL }}<a href="{{ .Site.SubscribeURL }}" class="paid-btn paid-btn--primary">立即订阅</a>{{ end }}
+    <a href="{{ if .Site.LoginURL }}{{ .Site.LoginURL }}{{ else }}/login{{ end }}" class="paid-btn paid-btn--secondary">已有账号？登录</a>
+  </div>
 </div>

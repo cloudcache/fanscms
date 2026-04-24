@@ -74,3 +74,27 @@
 </main>
 
 {{ template "partials/footer.html" . }}
+{{ if .HasBlurredContent }}
+<script>
+(function () {
+  var COOKIE_DOMAIN = '{{ .Site.CookieDomain }}'; // ".example.com" or ""
+  var returnTo = encodeURIComponent(window.location.pathname + window.location.search);
+  document.querySelectorAll('a[href="/login"],a[href^="/login?"]').forEach(function (a) {
+    a.href = '/login?return_to=' + returnTo;
+  });
+  // Blur-upgrade: sync token from localStorage → cookie, then reload so the
+  // router re-runs checkAccess and serves full content if access is granted.
+  // Guard: if cookie already present but blur still served → tier mismatch, skip.
+  var token = localStorage.getItem('access_token');
+  if (!token) return;
+  var hasCookie = document.cookie.split(';').some(function (c) {
+    return c.trim().startsWith('access_token=');
+  });
+  if (hasCookie) return;
+  var exp = new Date(Date.now() + 900 * 1000).toUTCString();
+  var c = 'access_token=' + encodeURIComponent(token) + '; path=/; expires=' + exp + '; SameSite=Lax';
+  document.cookie = c + (COOKIE_DOMAIN ? '; domain=' + COOKIE_DOMAIN : '');
+  window.location.reload();
+})();
+</script>
+{{ end }}

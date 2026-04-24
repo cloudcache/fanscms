@@ -73,7 +73,9 @@ func main() {
 		OutputBase:   cfg.Build.OutputPath,
 		ContentBase:  cfg.Build.ContentPath,
 		ThemesDir:    cfg.Template.ThemesDir,
-		BaseURL:      cfg.Template.BaseURL, // site root URL; SSGBuilder appends /@slug per tenant
+		BaseURL:        cfg.Template.BaseURL,       // site root URL; SSGBuilder appends /@slug per tenant
+		PlatformURL:    cfg.Template.PlatformURL,   // platform frontend URL for auth/subscribe links
+		PlatformDomain: cfg.Template.PlatformDomain, // root domain for cross-subdomain cookie sharing
 		BuildTimeout: cfg.Build.Timeout,
 		WorkerID:     workerID,
 		TenantFS:     tfs,

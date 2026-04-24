@@ -27,6 +27,8 @@ type Executor struct {
 	contentBase  string
 	themesDir    string
 	baseURL      string // site root URL (e.g. "https://example.com"), appended with /@slug by builder
+	platformURL  string // platform frontend URL (e.g. "https://app.example.com")
+	cookieDomain string // cookie Domain attr for cross-subdomain auth (e.g. ".example.com")
 	buildTimeout time.Duration
 	workerID     string
 	notifier     *Notifier
@@ -35,15 +37,17 @@ type Executor struct {
 
 // ExecutorConfig holds configuration for the Executor.
 type ExecutorConfig struct {
-	DB           *gorm.DB
-	RepoBasePath string
-	OutputBase   string
-	ContentBase  string
-	ThemesDir    string
-	BaseURL      string // site root URL — passed through to SSG builder
-	BuildTimeout time.Duration
-	WorkerID     string
-	TenantFS     *tenantfs.Manager
+	DB             *gorm.DB
+	RepoBasePath   string
+	OutputBase     string
+	ContentBase    string
+	ThemesDir      string
+	BaseURL        string // site root URL — passed through to SSG builder
+	PlatformURL    string // platform frontend URL — passed through to SSG builder
+	PlatformDomain string // root domain for cross-subdomain cookie sharing, e.g. "example.com"
+	BuildTimeout   time.Duration
+	WorkerID       string
+	TenantFS       *tenantfs.Manager
 }
 
 // NewExecutor creates a new Executor.
@@ -53,6 +57,12 @@ func NewExecutor(cfg ExecutorConfig) *Executor {
 		contentBase = "./content-files"
 	}
 
+	// Derive cookie domain: ".example.com" so all platform subdomains share the auth cookie.
+	cookieDomain := ""
+	if pd := strings.TrimSpace(cfg.PlatformDomain); pd != "" {
+		cookieDomain = "." + strings.ToLower(pd)
+	}
+
 	return &Executor{
 		db:           cfg.DB,
 		repoBasePath: cfg.RepoBasePath,
@@ -60,6 +70,8 @@ func NewExecutor(cfg ExecutorConfig) *Executor {
 		contentBase:  contentBase,
 		themesDir:    cfg.ThemesDir,
 		baseURL:      cfg.BaseURL,
+		platformURL:  cfg.PlatformURL,
+		cookieDomain: cookieDomain,
 		buildTimeout: cfg.BuildTimeout,
 		workerID:     cfg.WorkerID,
 		notifier:     NewNotifier(cfg.DB),
@@ -191,16 +203,18 @@ func (e *Executor) runBuild(ctx context.Context, workDir string, msg mq.BuildMes
 		// BaseURL is the site root (e.g. "https://example.com"); SSGBuilder
 		// appends "/@<slug>" to produce the final tenant-scoped URL.
 		ssgCfg := &render.SSGConfig{
-			ThemesDir:   templatesDir,
-			ActiveTheme: tenantCfg.ThemeName,
-			OutputDir:   outputDir,
-			BaseURL:     e.baseURL,
-			ContentDir:  e.contentBase,
-			PerPage:     tenantCfg.PerPage,
-			TenantID:    msg.TenantID,
-			TenantSlug:  tenantCfg.Slug,
-			TenantFS:    e.tenantFS,
-			TenantCfg:   tenantCfg,
+			ThemesDir:    templatesDir,
+			ActiveTheme:  tenantCfg.ThemeName,
+			OutputDir:    outputDir,
+			BaseURL:      e.baseURL,
+			PlatformURL:  e.platformURL,
+			CookieDomain: e.cookieDomain,
+			ContentDir:   e.contentBase,
+			PerPage:      tenantCfg.PerPage,
+			TenantID:     msg.TenantID,
+			TenantSlug:   tenantCfg.Slug,
+			TenantFS:     e.tenantFS,
+			TenantCfg:    tenantCfg,
 		}
 
 		builder := render.NewSSGBuilder(e.db, ssgCfg)

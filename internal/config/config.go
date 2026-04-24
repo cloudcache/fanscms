@@ -58,12 +58,13 @@ type GitConfig struct {
 }
 
 type TemplateConfig struct {
-	Engine    string `yaml:"engine"`     // "go" (only Go html/template supported)
-	Theme     string `yaml:"theme"`      // active theme name
-	ThemesDir string `yaml:"themes_dir"` // default "./themes" (platform base themes)
-	OutputDir string `yaml:"output_dir"` // default "./public"
-	BaseURL   string `yaml:"base_url"`   // e.g. "https://example.com"
-	PerPage   int    `yaml:"per_page"`   // default 20
+	Engine      string `yaml:"engine"`       // "go" (only Go html/template supported)
+	Theme       string `yaml:"theme"`        // active theme name
+	ThemesDir   string `yaml:"themes_dir"`   // default "./themes" (platform base themes)
+	OutputDir   string `yaml:"output_dir"`   // default "./public"
+	BaseURL     string `yaml:"base_url"`     // e.g. "https://example.com"
+	PlatformURL string `yaml:"platform_url"` // platform frontend URL, e.g. "https://app.example.com"
+	PerPage     int    `yaml:"per_page"`     // default 20
 }
 
 // TenantDataConfig controls per-tenant isolated data directories.
@@ -211,6 +212,14 @@ func setDefaults(cfg *Config) {
 	}
 	if cfg.Template.PerPage == 0 {
 		cfg.Template.PerPage = 20
+	}
+	if cfg.Template.PlatformURL == "" && cfg.Server.PlatformDomain != "" {
+		domain := strings.TrimSpace(strings.ToLower(cfg.Server.PlatformDomain))
+		if domain == "localhost" {
+			cfg.Template.PlatformURL = "http://localhost:3000"
+		} else {
+			cfg.Template.PlatformURL = "https://app." + domain
+		}
 	}
 	if cfg.TenantData.TenantDataRoot == "" {
 		cfg.TenantData.TenantDataRoot = "./data/tenants"

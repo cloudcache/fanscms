@@ -82,6 +82,41 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	// Block direct requests to internal filesystem paths.
+	// protected/full/* and protected/blur/* are filesystem paths used internally;
+	// the router maps clean URLs like /posts/hello/ → those files after checkAccess.
+	// Direct URL access to /protected/ must return 404 — the router is the sole
+	// arbiter of which version (full vs blur) any visitor receives.
+	if strings.HasPrefix(p, "/protected/") {
+		http.NotFound(w, req)
+		return
+	}
+
+	// Cross-domain auth relay: the platform can link to a creator site with
+	// ?_token=JWT appended. The router reads it, sets a domain-scoped cookie
+	// (so subsequent requests carry the token without query params), then
+	// redirects to the clean URL. checkAccess runs normally after the redirect.
+	//
+	// This lets already-logged-in platform visitors access creator sites on
+	// subdomains or custom domains without having to log in again.
+	if tk := req.URL.Query().Get("_token"); tk != "" {
+		r.handleTokenRelay(w, req, tk)
+		return
+	}
+
+	// 3a. Auth pages — served by the router so visitors can log in/register
+	// directly on any tenant domain (subdomain or custom domain) without
+	// being redirected to the platform.
+	// The platform domain's /login and /register are handled by Next.js (step 1).
+	switch p {
+	case "/login":
+		r.serveLoginPage(w, req, tenant)
+		return
+	case "/register":
+		r.serveRegisterPage(w, req, tenant)
+		return
+	}
+
 	// 4. Load manifest
 	m := r.manifests.get(tenant.Slug)
 	if m == nil {

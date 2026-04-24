@@ -20,7 +20,22 @@ type SiteContext struct {
 	Params      map[string]interface{} `json:"params"`
 	Categories  []CategoryContext      `json:"categories"`
 	Tags        []TagContext           `json:"tags"`
-	BuildTime   time.Time              `json:"build_time"`
+	BuildTime   time.Time             `json:"build_time"`
+
+	// Platform auth URLs — used by templates to build login/register/subscribe links.
+	// These point to the platform frontend (e.g. https://app.example.com).
+	// For tenant sites, return_to is the page's canonical URL (Site.BaseURL + /slug/).
+	PlatformURL  string `json:"platform_url"`  // e.g. "https://app.example.com"
+	LoginURL     string `json:"login_url"`     // PlatformURL/login  (templates append ?return_to=...)
+	RegisterURL  string `json:"register_url"`  // PlatformURL/register
+	SubscribeURL string `json:"subscribe_url"` // PlatformURL/u/{slug}/membership  (tenant sites)
+	TenantSlug   string `json:"tenant_slug"`   // creator's slug, empty for main-site builds
+
+	// CookieDomain is the cookie domain attribute to use when setting access_token
+	// cookies from browser JS. For platform subdomains (alice.example.com) this is
+	// ".example.com" so a single login propagates to all creator subdomains.
+	// For custom domains (alice-blog.com) this is "" (host-only cookie).
+	CookieDomain string `json:"cookie_domain"`
 }
 
 // MenuItem represents a navigation menu item
