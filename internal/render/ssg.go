@@ -856,6 +856,37 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 	fmParams, mdBody := parseFrontMatter(rawMD)
 	rawMD = mdBody // use body-only for rendering
 
+	// Fall back to front-matter fields when the DB record is missing them.
+	// This covers content imported from Hugo sites where the title/description
+	// was only in the markdown front matter and the importer left DB columns empty.
+	if c.Title == "" {
+		if v, ok := fmParams["title"]; ok {
+			if s, ok := v.(string); ok && s != "" {
+				c.Title = s
+			}
+		}
+	}
+	if c.Excerpt == "" {
+		for _, key := range []string{"description", "summary", "excerpt"} {
+			if v, ok := fmParams[key]; ok {
+				if s, ok := v.(string); ok && s != "" {
+					c.Excerpt = s
+					break
+				}
+			}
+		}
+	}
+	if c.CoverImage == "" {
+		for _, key := range []string{"cover", "cover_image", "image", "featured_image"} {
+			if v, ok := fmParams[key]; ok {
+				if s, ok := v.(string); ok && s != "" {
+					c.CoverImage = s
+					break
+				}
+			}
+		}
+	}
+
 	// Process shortcodes — pass site so theme shortcodes can access login/subscribe URLs.
 	processed, _ := b.processShortcodes(rawMD, site)
 
