@@ -20,7 +20,30 @@ type SiteContext struct {
 	Params      map[string]interface{} `json:"params"`
 	Categories  []CategoryContext      `json:"categories"`
 	Tags        []TagContext           `json:"tags"`
-	BuildTime   time.Time              `json:"build_time"`
+	BuildTime   time.Time             `json:"build_time"`
+
+	// Hugo-compatible site-level collections.
+	// RegularPages is the full list of published content pages (excludes list/taxonomy pages).
+	// Pages is the same collection (Hugo alias).
+	// Data holds values loaded from the theme's data/ directory.
+	RegularPages []PageSummary          `json:"regular_pages,omitempty"`
+	Pages        []PageSummary          `json:"pages,omitempty"` // Hugo alias for RegularPages
+	Data         map[string]interface{} `json:"data,omitempty"`
+
+	// Platform auth URLs — used by templates to build login/register/subscribe links.
+	// These point to the platform frontend (e.g. https://app.example.com).
+	// For tenant sites, return_to is the page's canonical URL (Site.BaseURL + /slug/).
+	PlatformURL  string `json:"platform_url"`  // e.g. "https://app.example.com"
+	LoginURL     string `json:"login_url"`     // PlatformURL/login  (templates append ?return_to=...)
+	RegisterURL  string `json:"register_url"`  // PlatformURL/register
+	SubscribeURL string `json:"subscribe_url"` // PlatformURL/u/{slug}/membership  (tenant sites)
+	TenantSlug   string `json:"tenant_slug"`   // creator's slug, empty for main-site builds
+
+	// CookieDomain is the cookie domain attribute to use when setting access_token
+	// cookies from browser JS. For platform subdomains (alice.example.com) this is
+	// ".example.com" so a single login propagates to all creator subdomains.
+	// For custom domains (alice-blog.com) this is "" (host-only cookie).
+	CookieDomain string `json:"cookie_domain"`
 }
 
 // MenuItem represents a navigation menu item
@@ -64,14 +87,20 @@ type ReactionCounts struct {
 
 // PageSummary is a short representation of a page for lists and navigation
 type PageSummary struct {
-	Title       string        `json:"title"`
-	Slug        string        `json:"slug"`
-	Excerpt     string        `json:"excerpt"`
-	CoverImage  string        `json:"cover_image"`
-	Author      AuthorContext `json:"author"`
-	PublishedAt time.Time     `json:"published_at"`
-	ReadTime    int           `json:"read_time"`
-	Type        string        `json:"type"`
+	Title        string        `json:"title"`
+	Slug         string        `json:"slug"`
+	Excerpt      string        `json:"excerpt"`
+	CoverImage   string        `json:"cover_image"`
+	Author       AuthorContext `json:"author"`
+	PublishedAt  time.Time     `json:"published_at"`
+	ReadTime     int           `json:"read_time"`
+	Type         string        `json:"type"`
+	// Hugo-compatible URL fields — useful in {{ range .Pages }} blocks.
+	Permalink    string `json:"permalink"`
+	RelPermalink string `json:"rel_permalink"`
+	// Categories and Tags for summary cards
+	Categories []CategoryContext `json:"categories,omitempty"`
+	Tags       []TagContext      `json:"tags,omitempty"`
 }
 
 // PageContext is passed to single.html templates
@@ -101,9 +130,20 @@ type PageContext struct {
 	Language          string
 	Version           int
 	Params            map[string]interface{}
+
+	// Hugo-compatible navigation fields.
+	// Permalink is the full canonical URL (e.g. "https://example.com/my-post/").
+	// RelPermalink is the root-relative URL (e.g. "/my-post/").
+	// Kind identifies the page kind: "page", "home", "section", "taxonomy", "term".
+	Permalink    string `json:"permalink"`
+	RelPermalink string `json:"rel_permalink"`
+	Kind         string `json:"kind"`
+	IsPage       bool   `json:"is_page"`
+	IsHome       bool   `json:"is_home"`
+	IsSection    bool   `json:"is_section"`
 }
 
-// ListContext is passed to list.html templates
+// ListContext is passed to list.html / index.html templates
 type ListContext struct {
 	Site      *SiteContext
 	Title     string
@@ -113,6 +153,14 @@ type ListContext struct {
 	Term      string // for taxonomy: the category/tag name
 	Taxonomy  string // "category" or "tag"
 	Type      string // content type filter
+
+	// Hugo-compatible navigation / kind fields.
+	Permalink    string `json:"permalink"`
+	RelPermalink string `json:"rel_permalink"`
+	Kind         string `json:"kind"`    // "home", "section", "taxonomy", "term"
+	IsPage       bool   `json:"is_page"` // always false for list contexts
+	IsHome       bool   `json:"is_home"`
+	IsSection    bool   `json:"is_section"`
 }
 
 // Paginator holds pagination state

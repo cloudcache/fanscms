@@ -1,4 +1,9 @@
+<!DOCTYPE html>
+<html lang="{{ if .Site }}{{ .Site.Language }}{{ else }}zh{{ end }}">
+<head>
 {{ template "partials/head.html" . }}
+</head>
+<body class="docs-theme">
 {{ template "partials/header.html" . }}
 
 <main class="docs-main">
@@ -47,3 +52,26 @@
 </main>
 
 {{ template "partials/footer.html" . }}
+{{ if .HasBlurredContent }}
+<script>
+(function () {
+  var COOKIE_DOMAIN = '{{ .Site.CookieDomain }}';
+  var returnTo = encodeURIComponent(window.location.pathname + window.location.search);
+  document.querySelectorAll('a[href="/login"],a[href^="/login?"]').forEach(function (a) {
+    a.href = '/login?return_to=' + returnTo;
+  });
+  var token = localStorage.getItem('access_token');
+  if (!token) return;
+  var hasCookie = document.cookie.split(';').some(function (c) {
+    return c.trim().startsWith('access_token=');
+  });
+  if (hasCookie) return;
+  var exp = new Date(Date.now() + 900 * 1000).toUTCString();
+  var c = 'access_token=' + encodeURIComponent(token) + '; path=/; expires=' + exp + '; SameSite=Lax';
+  document.cookie = c + (COOKIE_DOMAIN ? '; domain=' + COOKIE_DOMAIN : '');
+  window.location.reload();
+})();
+</script>
+{{ end }}
+</body>
+</html>

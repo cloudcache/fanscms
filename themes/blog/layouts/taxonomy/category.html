@@ -1,4 +1,9 @@
+<!DOCTYPE html>
+<html lang="{{ if .Site }}{{ .Site.Language }}{{ else }}zh{{ end }}">
+<head>
 {{ template "partials/head.html" . }}
+</head>
+<body class="blog-theme">
 {{ template "partials/header.html" . }}
 
 <div class="site-container">
@@ -8,11 +13,15 @@
         <span class="list-label">Category</span>
         <h1 class="list-title">{{ .Term }}</h1>
       </header>
+      {{ if .Pages }}
       <div class="post-list">
         {{ range .Pages }}
         {{ template "partials/post-item.html" . }}
         {{ end }}
       </div>
+      {{ else }}
+      <p class="list-empty">该分类下暂无内容。</p>
+      {{ end }}
       {{ template "partials/pagination.html" .Paginator }}
     </div>
   </main>
@@ -20,3 +29,5 @@
 </div>
 
 {{ template "partials/footer.html" . }}
+</body>
+</html>

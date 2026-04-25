@@ -338,8 +338,13 @@ func (b *SSGBuilder) tryThemeShortcode(name string, args map[string]string, inne
 		return "", false
 	}
 
-	// Build context with args + Inner + Page
-	data := make(map[string]interface{}, len(args)+2)
+	// Build context with args + Inner + Page (ctx) + Site (SiteContext alias).
+	// ctx is *template.SiteContext when called from buildOneSinglePage.
+	// Shortcode templates can access:
+	//   .Site.LoginURL, .Site.SubscribeURL, .Site.TenantSlug, etc.
+	//   .Page  — same value (backward compat)
+	//   .tier, .Inner, and any other shortcode args as top-level keys.
+	data := make(map[string]interface{}, len(args)+4)
 	for k, v := range args {
 		data[k] = v
 	}
@@ -347,6 +352,7 @@ func (b *SSGBuilder) tryThemeShortcode(name string, args map[string]string, inne
 		data["Inner"] = inner
 	}
 	data["Page"] = ctx
+	data["Site"] = ctx // alias: ctx is *template.SiteContext at call site
 
 	rendered, err := b.engine.Render(tmplName, data)
 	if err != nil {

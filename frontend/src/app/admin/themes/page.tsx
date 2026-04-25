@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { api } from '@/lib/api';
-import type { ApiResponse } from '@/types';
+import type { ApiResponse, Theme } from '@/types';
 import {
   Palette,
   Upload,
@@ -13,24 +13,6 @@ import {
   X,
   Hammer,
 } from 'lucide-react';
-
-// ─── Local theme type ───────────────────────────────────────────────
-interface Theme {
-  dir_name: string;   // filesystem directory name — use for API calls
-  name: string;       // display name from theme.yaml
-  version: string;
-  author: string;
-  description: string;
-  screenshot_url?: string;
-  is_active: boolean;
-  // merged fields
-  active?: boolean;
-  source?: 'platform' | 'marketplace';
-  market_id?: number;
-  status?: string;
-  pricing?: string;
-  installs?: number;
-}
 
 // ─── Skeleton loader ────────────────────────────────────────────────
 function SkeletonGrid() {

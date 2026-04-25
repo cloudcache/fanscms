@@ -26,6 +26,107 @@ type BuildMessage struct {
 	MaxRetry   int `json:"max_retry"`
 
 	EnqueuedAt time.Time `json:"enqueued_at"`
+
+	// Payload carries all site data pre-fetched by the API server so the
+	// build worker does not need to query the database for content or config.
+	// When nil the worker falls back to querying the DB itself (legacy path).
+	Payload *BuildPayload `json:"payload,omitempty"`
+}
+
+// ─── Pre-fetched payload types ────────────────────────────────────────────────
+
+// BuildPayload carries the full site snapshot needed to produce a static build
+// without any additional database queries in the worker.
+type BuildPayload struct {
+	Tenant     *TenantPayload    `json:"tenant"`
+	Contents   []ContentPayload  `json:"contents"`
+	Categories []CategoryPayload `json:"categories"`
+	Tags       []TagPayload      `json:"tags"`
+	// TierLevels maps tier slug → tier_level for paid-content gating.
+	TierLevels map[string]uint `json:"tier_levels,omitempty"`
+}
+
+// TenantPayload mirrors render.TenantBuildConfig; defined here so pkg/mq
+// does not import internal packages.
+type TenantPayload struct {
+	TenantID    uint64  `json:"tenant_id"`
+	Slug        string  `json:"slug"`
+	Name        string  `json:"name"`
+	Tagline     string  `json:"tagline"`
+	Description string  `json:"description"`
+	LogoURL     string  `json:"logo_url"`
+	FaviconURL  string  `json:"favicon_url"`
+	CoverURL    string  `json:"cover_url"`
+	AccentColor string  `json:"accent_color"`
+	Language    string  `json:"language"`
+	PerPage     int     `json:"per_page"`
+	ThemeMode   string  `json:"theme_mode"`
+	ThemeEngine string  `json:"theme_engine"`
+	ThemeName   string  `json:"theme_name"`
+	ThemeID     *uint64 `json:"theme_id,omitempty"`
+	ThemeParams string  `json:"theme_params,omitempty"`
+	CustomCSS   string  `json:"custom_css,omitempty"`
+	Settings    string  `json:"settings,omitempty"`
+}
+
+// ContentPayload carries content metadata for a single published piece.
+// Block file content is still read from disk; this carries only DB-sourced fields.
+type ContentPayload struct {
+	ID            uint64     `json:"id"`
+	Title         string     `json:"title"`
+	Slug          string     `json:"slug"`
+	Type          string     `json:"type"`
+	Excerpt       string     `json:"excerpt,omitempty"`
+	CoverImage    string     `json:"cover_image,omitempty"`
+	AuthorID      uint64     `json:"author_id"`
+	AuthorName    string     `json:"author_name"`
+	AuthorAvatar  string     `json:"author_avatar,omitempty"`
+	Status        string     `json:"status"`
+	Visibility    string     `json:"visibility"`
+	RequiredTier  string     `json:"required_tier,omitempty"`
+	Language      string     `json:"language,omitempty"`
+	Version       int        `json:"version"`
+	PublishedAt   *time.Time `json:"published_at,omitempty"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+	BlockFilePath string     `json:"block_file_path,omitempty"`
+	// Per-content associations
+	Categories   []ContentCategoryPayload `json:"categories,omitempty"`
+	Tags         []ContentTagPayload      `json:"tags,omitempty"`
+	LikeCount    int                      `json:"like_count"`
+	DislikeCount int                      `json:"dislike_count"`
+	CommentCount int                      `json:"comment_count"`
+}
+
+// ContentCategoryPayload is a category attached to a single content item.
+type ContentCategoryPayload struct {
+	ID       uint64 `json:"id"`
+	Name     string `json:"name"`
+	Slug     string `json:"slug"`
+	ParentID uint64 `json:"parent_id,omitempty"`
+}
+
+// ContentTagPayload is a tag attached to a single content item.
+type ContentTagPayload struct {
+	ID   uint64 `json:"id"`
+	Name string `json:"name"`
+	Slug string `json:"slug"`
+}
+
+// CategoryPayload is a site-level category (for the global categories list).
+type CategoryPayload struct {
+	ID       uint64 `json:"id"`
+	Name     string `json:"name"`
+	Slug     string `json:"slug"`
+	ParentID uint64 `json:"parent_id,omitempty"`
+	Count    int    `json:"count"`
+}
+
+// TagPayload is a site-level tag (for the global tags list).
+type TagPayload struct {
+	ID    uint64 `json:"id"`
+	Name  string `json:"name"`
+	Slug  string `json:"slug"`
+	Count int    `json:"count"`
 }
 
 // BuildResultMessage is published by Build Worker for API Server to consume (optional).

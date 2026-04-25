@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="{{ if .Site }}{{ .Site.Language }}{{ else }}zh{{ end }}">
+<head>
+{{ template "partials/head.html" . }}
+</head>
+<body class="docs-theme">
+{{ template "partials/header.html" . }}
+
+<main class="docs-main">
+
+  {{/* ── Hero / Welcome ── */}}
+  <section class="docs-hero docs-shell">
+    <p class="docs-kicker">
+      <span class="i18n-zh">平台官方文档站</span>
+      <span class="i18n-en">Platform Official Documentation</span>
+    </p>
+    <h1>{{ if .Site }}{{ .Site.Title }}{{ else }}LookingGlass Platform{{ end }}</h1>
+    {{ if .Site }}{{ if .Site.Description }}
+    <p class="docs-hero-desc">{{ .Site.Description }}</p>
+    {{ end }}{{ end }}
+  </section>
+
+  {{/* ── Doc cards grid ── */}}
+  <section class="docs-shell docs-list">
+    <header class="docs-section-head">
+      <h2>
+        <span class="i18n-zh">文档列表</span>
+        <span class="i18n-en">Documentation</span>
+      </h2>
+    </header>
+
+    {{ if .Pages }}
+    <div class="docs-grid" data-card-list>
+      {{ range .Pages }}
+      {{ $lang := "all" }}
+      {{ $slugLower := lower .Slug }}
+      {{ if contains $slugLower "-zh" }}{{ $lang = "zh" }}
+      {{ else if contains $slugLower "-en" }}{{ $lang = "en" }}
+      {{ end }}
+
+      <article class="doc-card" data-lang-card="{{ $lang }}">
+        <a class="doc-card-link" href="/{{ .Slug }}/">
+          <h3>{{ .Title }}</h3>
+          {{ if .Excerpt }}<p>{{ .Excerpt }}</p>{{ end }}
+          <div class="doc-card-meta">
+            <span>{{ formatDate .PublishedAt "2006-01-02" }}</span>
+            <span>{{ .ReadTime }} min read</span>
+          </div>
+        </a>
+      </article>
+      {{ end }}
+    </div>
+    {{ else }}
+    <p class="docs-empty">
+      <span class="i18n-zh">暂无文档，敬请期待。</span>
+      <span class="i18n-en">No documentation yet. Coming soon.</span>
+    </p>
+    {{ end }}
+
+    <p class="docs-empty" data-empty-hint>
+      <span class="i18n-zh">当前语言暂无可展示内容，请切换语言。</span>
+      <span class="i18n-en">No content in this language yet. Please switch language.</span>
+    </p>
+
+    {{ template "partials/pagination.html" .Paginator }}
+  </section>
+
+</main>
+
+{{ template "partials/footer.html" . }}
+</body>
+</html>

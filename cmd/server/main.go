@@ -45,6 +45,7 @@ import (
 	"github.com/go-playground/validator/v10"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 // collectCaddyDynamicBindings is DEPRECATED — kept as dead code for reference.
@@ -195,7 +196,11 @@ func main() {
 	}
 
 	// Connect database
-	db, err := gorm.Open(mysql.Open(cfg.Database.DSN), &gorm.Config{})
+	// Use Error-level GORM logger to suppress noisy "record not found" warnings
+	// that are expected in normal operation (e.g. existence checks).
+	db, err := gorm.Open(mysql.Open(cfg.Database.DSN), &gorm.Config{
+		Logger: logger.Default.LogMode(logger.Error),
+	})
 	if err != nil {
 		log.Fatalf("failed to connect database: %v", err)
 	}
@@ -256,16 +261,24 @@ func main() {
 	// Per-tenant filesystem manager
 	tenantFS := tenantfs.NewManager(cfg.TenantData.TenantDataRoot, cfg.Template.ThemesDir)
 
+	// Derive cookie domain for cross-subdomain auth (e.g. ".example.com").
+	ssgCookieDomain := ""
+	if pd := strings.TrimSpace(cfg.Server.PlatformDomain); pd != "" {
+		ssgCookieDomain = "." + strings.ToLower(pd)
+	}
+
 	// SSG config (needed by content/creator handlers for build triggers)
 	ssgConfig := &render.SSGConfig{
-		EngineType:  cfg.Template.Engine,
-		ThemesDir:   cfg.Template.ThemesDir,
-		ActiveTheme: cfg.Template.Theme,
-		OutputDir:   cfg.Template.OutputDir,
-		BaseURL:     cfg.Template.BaseURL,
-		ContentDir:  cfg.ContentFile.BasePath,
-		PerPage:     cfg.Template.PerPage,
-		TenantFS:    tenantFS,
+		EngineType:   cfg.Template.Engine,
+		ThemesDir:    cfg.Template.ThemesDir,
+		ActiveTheme:  cfg.Template.Theme,
+		OutputDir:    cfg.Template.OutputDir,
+		BaseURL:      cfg.Template.BaseURL,
+		PlatformURL:  cfg.Template.PlatformURL,
+		CookieDomain: ssgCookieDomain,
+		ContentDir:   cfg.ContentFile.BasePath,
+		PerPage:      cfg.Template.PerPage,
+		TenantFS:     tenantFS,
 	}
 
 	// Init MQ publisher (optional — gracefully degrades if RabbitMQ not configured)

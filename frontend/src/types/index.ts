@@ -231,14 +231,21 @@ export interface UploadResult {
 }
 
 export interface Theme {
+  dir_name: string;  // filesystem directory name — used for activate/delete API calls
   name: string;
   version: string;
   description: string;
   author: string;
-  license: string;
+  license?: string;
   screenshot_url?: string;
   is_active: boolean;
-  params: Record<string, unknown>;
+  active?: boolean;  // backend may return "active" instead of "is_active"; normalized in UI
+  params?: Record<string, unknown>;
+  source?: 'platform' | 'marketplace';
+  market_id?: number;
+  status?: string;
+  pricing?: string;
+  installs?: number;
 }
 
 export interface TemplateFile {
