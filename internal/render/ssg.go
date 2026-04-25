@@ -815,6 +815,14 @@ func (b *SSGBuilder) queryContents(where string, args []interface{}) ([]ContentR
 
 func (b *SSGBuilder) buildSinglePages(site *template.SiteContext, contents []ContentRecord) error {
 	for i, c := range contents {
+		// Skip Hugo branch bundles (_index.md / index.md used as section metadata).
+		// They are never rendered as standalone pages — only list/home contexts use
+		// their metadata (title, cover, etc.) which the DB-level site config already
+		// provides.
+		if isBranchBundle(c) {
+			log.Printf("[ssg] skip branch bundle %q (type=%s)", c.Slug, c.Type)
+			continue
+		}
 		if err := b.buildOneSinglePage(site, contents, i, c); err != nil {
 			// Log but continue — one page failure must not halt the build.
 			log.Printf("[ssg] warn: failed to build page %q (tenant %d): %v", c.Slug, b.tenantID, err)
@@ -1201,6 +1209,9 @@ func (b *SSGBuilder) buildTaxonomyPages(site *template.SiteContext, contents []C
 	catMap := make(map[string][]ContentRecord)
 	catMeta := make(map[string]template.CategoryContext)
 	for _, c := range contents {
+		if isBranchBundle(c) {
+			continue
+		}
 		for _, cat := range c.Categories {
 			catMap[cat.Slug] = append(catMap[cat.Slug], c)
 			catMeta[cat.Slug] = cat
@@ -1264,6 +1275,9 @@ func (b *SSGBuilder) buildTaxonomyPages(site *template.SiteContext, contents []C
 	tagMap := make(map[string][]ContentRecord)
 	tagMeta := make(map[string]template.TagContext)
 	for _, c := range contents {
+		if isBranchBundle(c) {
+			continue
+		}
 		for _, tag := range c.Tags {
 			tagMap[tag.Slug] = append(tagMap[tag.Slug], c)
 			tagMeta[tag.Slug] = tag
@@ -1726,9 +1740,34 @@ func (b *SSGBuilder) readContentFile(c ContentRecord) (string, error) {
 	return "", fmt.Errorf("%w (tried: %s)", lastErr, strings.Join(candidates, ", "))
 }
 
+// isBranchBundle reports whether a ContentRecord represents a Hugo-style
+// branch bundle (_index.md or index.md used as section/home metadata).
+// Branch bundles are never rendered as standalone pages — in Hugo they only
+// supply title/description/cover for their parent list context.
+//
+// Detection rules (any one is sufficient):
+//  1. slug is "index", "_index" or empty — root-level branch bundle
+//  2. slug ends with "/index" or "/_index" — section branch bundle
+//  3. type is "home" or "section" — explicit marker set during Hugo import
+func isBranchBundle(c ContentRecord) bool {
+	slug := strings.ToLower(strings.Trim(c.Slug, "/"))
+	if slug == "" || slug == "index" || slug == "_index" {
+		return true
+	}
+	if strings.HasSuffix(slug, "/index") || strings.HasSuffix(slug, "/_index") {
+		return true
+	}
+	t := strings.ToLower(strings.TrimSpace(c.Type))
+	return t == "home" || t == "section"
+}
+
 func (b *SSGBuilder) toPageSummaries(contents []ContentRecord) []template.PageSummary {
 	summaries := make([]template.PageSummary, 0, len(contents))
 	for _, c := range contents {
+		// Branch bundles (_index.md / index.md) are metadata carriers, not pages.
+		if isBranchBundle(c) {
+			continue
+		}
 		pa := time.Time{}
 		if c.PublishedAt != nil {
 			pa = *c.PublishedAt
