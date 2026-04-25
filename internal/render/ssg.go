@@ -13,11 +13,9 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"reflect"
 	"sort"
 	"strings"
 	"time"
-	"unicode"
 
 	"cms/internal/block"
 	"cms/internal/template"
@@ -55,6 +53,21 @@ type SSGConfig struct {
 	// When set, SSGBuilder.Build() skips the DB query for tenant configuration.
 	// When nil and TenantID > 0, Build() falls back to loading from DB.
 	TenantCfg *TenantBuildConfig
+	// PreFetched carries all content+taxonomy data pre-loaded by the server.
+	// When set, Build() skips all DB queries for content metadata, categories,
+	// tags, reactions and tier levels.  The builder only reads block files from
+	// disk to get the actual Markdown content.
+	PreFetched *PreFetchedData
+}
+
+// PreFetchedData holds all site data pre-loaded by the API server.
+// Populated from mq.BuildPayload by the build executor before calling Build().
+type PreFetchedData struct {
+	Contents   []ContentRecord
+	Categories []template.CategoryContext
+	Tags       []template.TagContext
+	// TierLevels maps tier slug → tier_level for paid-content gating.
+	TierLevels map[string]uint
 }
 
 // TenantBuildConfig holds tenant-specific overrides loaded from the tenants table.
@@ -133,9 +146,11 @@ type SSGBuilder struct {
 	tenantSlug      string
 	tenantCfg       *TenantBuildConfig    // nil for main site
 	activeThemeCfg  *template.ThemeConfig // loaded in Build(), used for param defaults
+	themeData       map[string]interface{} // loaded from theme data/ dir; → .Site.Data
 	md              goldmark.Markdown
 	tenantFS        *tenantfs.Manager
 	manifestBuilder *manifest.Builder
+	preFetched      *PreFetchedData // nil = query DB; non-nil = use pre-fetched data
 }
 
 // NewSSGBuilder creates a ready-to-use builder. Goldmark is configured with
@@ -171,7 +186,8 @@ func NewSSGBuilder(db *gorm.DB, cfg *SSGConfig) *SSGBuilder {
 		perPage:      cfg.PerPage,
 		tenantID:     cfg.TenantID,
 		tenantSlug:   cfg.TenantSlug,
-		tenantCfg:    cfg.TenantCfg, // pre-loaded by caller; nil = load in Build()
+		tenantCfg:    cfg.TenantCfg,   // pre-loaded by caller; nil = load in Build()
+		preFetched:   cfg.PreFetched,  // nil = query DB for content/taxa/tiers
 		md:           md,
 		tenantFS:     cfg.TenantFS,
 	}
@@ -349,234 +365,74 @@ func (b *SSGBuilder) Build(req BuildRequest) (*BuildResult, error) {
 // Template engine initialisation
 // ---------------------------------------------------------------------------
 
-// goEngine is a simple Engine implementation backed by html/template.
-type goEngine struct {
-	tpl *htmltemplate.Template
-}
-
+// initEngine creates a Hugo-compatible GoEngine, loads the active theme, and
+// registers any extra functions required by our themes.
+//
+// Tenant builds (tenantID > 0 and != 1) use the sandboxed variant which
+// replaces safeHTML/safeCSS/safeJS with auto-escaping versions, preventing
+// XSS from malicious tenant-uploaded templates.
 func (b *SSGBuilder) initEngine() (template.Engine, error) {
-	layoutsPath := b.themeManager.GetLayoutsPath()
-
-	// Tenant builds use a sandboxed safeHTML that does NOT bypass auto-escaping.
-	// This prevents XSS from malicious tenant templates.
-	safeHTMLFunc := func(s string) htmltemplate.HTML { return htmltemplate.HTML(s) }
-	if b.tenantID > 0 && b.tenantID != 1 { // tenant != main site → sandbox
-		safeHTMLFunc = func(s string) htmltemplate.HTML {
-			// Return as plain string type so html/template auto-escapes it.
-			// We wrap in HTML only after escaping.
-			return htmltemplate.HTML(htmltemplate.HTMLEscapeString(s))
-		}
+	var eng *template.GoEngine
+	if b.tenantID > 0 && b.tenantID != 1 {
+		eng = template.NewSandboxedGoEngine()
+	} else {
+		eng = template.NewGoEngine()
 	}
 
-	funcMap := htmltemplate.FuncMap{
-		"safeHTML":  safeHTMLFunc,
-		"now":       func() time.Time { return time.Now() },
-		"upper":     strings.ToUpper,
-		"lower":     strings.ToLower,
-		"trim":      strings.TrimSpace,
-		"split":     strings.Split,
-		"contains":  strings.Contains,
-		"hasPrefix": strings.HasPrefix,
-		"hasSuffix": strings.HasSuffix,
-		"replace":   strings.ReplaceAll,
-		"default":   defaultValue,
-		"delimit":   delimitValues,
-		"slice":     func(items ...interface{}) []interface{} { return items },
-		"first":     firstValues,
-		"last":      lastValues,
-		"urlize":    urlize,
-		"add":       func(a, b int) int { return a + b },
-		"sub":       func(a, b int) int { return a - b },
-		"seq": func(start, end int) []int {
-			s := make([]int, 0, end-start+1)
-			for i := start; i <= end; i++ {
-				s = append(s, i)
-			}
-			return s
-		},
-		"formatDate": func(t time.Time, layout string) string { return t.Format(layout) },
-		"dateISO":    func(t time.Time) string { return t.Format(time.RFC3339) },
-		"truncate": func(s string, n int) string {
-			if len(s) <= n {
-				return s
-			}
-			return s[:n] + "..."
-		},
-		"joinTags": func(tags []template.TagContext) string {
-			names := make([]string, len(tags))
-			for i, t := range tags {
-				names[i] = t.Name
-			}
-			return strings.Join(names, ", ")
-		},
-		"dict": func(pairs ...interface{}) map[string]interface{} {
-			m := make(map[string]interface{}, len(pairs)/2)
-			for i := 0; i+1 < len(pairs); i += 2 {
-				key, _ := pairs[i].(string)
-				m[key] = pairs[i+1]
-			}
-			return m
-		},
-	}
-
-	tpl := htmltemplate.New("").Funcs(funcMap)
-
-	// Walk layouts directory and parse every .html file
-	err := filepath.WalkDir(layoutsPath, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		if filepath.Ext(path) != ".html" {
-			return nil
-		}
-		relName, _ := filepath.Rel(layoutsPath, path)
-		// normalise to forward slashes for template names
-		relName = filepath.ToSlash(relName)
-
-		data, readErr := os.ReadFile(path)
-		if readErr != nil {
-			return readErr
-		}
-		_, parseErr := tpl.New(relName).Parse(string(data))
-		return parseErr
+	// Register extra functions used by our themes that are not in GoEngine's
+	// built-in set (or where the signature differs from Hugo's).
+	eng.RegisterFunc("formatDate", func(t time.Time, layout string) string {
+		return t.Format(layout)
 	})
-	if err != nil {
-		return nil, fmt.Errorf("parse templates: %w", err)
-	}
-
-	return &goEngine{tpl: tpl}, nil
-}
-
-func (e *goEngine) LoadTheme(themePath string) error         { return nil }
-func (e *goEngine) HasTemplate(name string) bool             { return e.tpl.Lookup(name) != nil }
-func (e *goEngine) RegisterFunc(name string, fn interface{}) {}
-
-func (e *goEngine) Render(templateName string, ctx interface{}) (string, error) {
-	var buf bytes.Buffer
-	t := e.tpl.Lookup(templateName)
-	if t == nil {
-		return "", fmt.Errorf("template %q not found", templateName)
-	}
-	if err := t.Execute(&buf, ctx); err != nil {
-		return "", err
-	}
-	return buf.String(), nil
-}
-
-func (e *goEngine) RenderString(tmplStr string, ctx interface{}) (string, error) {
-	t, err := htmltemplate.New("inline").Parse(tmplStr)
-	if err != nil {
-		return "", err
-	}
-	var buf bytes.Buffer
-	if err := t.Execute(&buf, ctx); err != nil {
-		return "", err
-	}
-	return buf.String(), nil
-}
-
-func defaultValue(def interface{}, val interface{}) interface{} {
-	if isEmptyTemplateValue(val) {
-		return def
-	}
-	return val
-}
-
-func delimitValues(val interface{}, sep string) string {
-	rv := reflect.ValueOf(val)
-	if !rv.IsValid() {
-		return ""
-	}
-	kind := rv.Kind()
-	if kind != reflect.Slice && kind != reflect.Array {
-		return fmt.Sprint(val)
-	}
-	out := make([]string, 0, rv.Len())
-	for i := 0; i < rv.Len(); i++ {
-		out = append(out, fmt.Sprint(rv.Index(i).Interface()))
-	}
-	return strings.Join(out, sep)
-}
-
-func firstValues(n int, val interface{}) interface{} {
-	rv := reflect.ValueOf(val)
-	if !rv.IsValid() {
-		return val
-	}
-	kind := rv.Kind()
-	if kind != reflect.Slice && kind != reflect.Array {
-		return val
-	}
-	if n <= 0 {
-		return []interface{}{}
-	}
-	if n > rv.Len() {
-		n = rv.Len()
-	}
-	return rv.Slice(0, n).Interface()
-}
-
-func lastValues(n int, val interface{}) interface{} {
-	rv := reflect.ValueOf(val)
-	if !rv.IsValid() {
-		return val
-	}
-	kind := rv.Kind()
-	if kind != reflect.Slice && kind != reflect.Array {
-		return val
-	}
-	if n <= 0 {
-		return []interface{}{}
-	}
-	if n > rv.Len() {
-		n = rv.Len()
-	}
-	return rv.Slice(rv.Len()-n, rv.Len()).Interface()
-}
-
-func isEmptyTemplateValue(v interface{}) bool {
-	if v == nil {
-		return true
-	}
-	rv := reflect.ValueOf(v)
-	switch rv.Kind() {
-	case reflect.Bool:
-		return !rv.Bool()
-	case reflect.String, reflect.Array, reflect.Slice, reflect.Map:
-		return rv.Len() == 0
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		return rv.Int() == 0
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		return rv.Uint() == 0
-	case reflect.Float32, reflect.Float64:
-		return rv.Float() == 0
-	case reflect.Interface, reflect.Pointer:
-		return rv.IsNil()
-	}
-	return false
-}
-
-func urlize(s string) string {
-	s = strings.TrimSpace(strings.ToLower(s))
-	if s == "" {
-		return ""
-	}
-	var b strings.Builder
-	prevDash := false
-	for _, r := range s {
-		switch {
-		case unicode.IsLetter(r) || unicode.IsDigit(r):
-			b.WriteRune(r)
-			prevDash = false
-		default:
-			if !prevDash {
-				b.WriteRune('-')
-				prevDash = true
-			}
+	eng.RegisterFunc("dateISO", func(t time.Time) string {
+		return t.Format(time.RFC3339)
+	})
+	eng.RegisterFunc("joinTags", func(tags []template.TagContext) string {
+		names := make([]string, len(tags))
+		for i, tg := range tags {
+			names[i] = tg.Name
 		}
+		return strings.Join(names, ", ")
+	})
+	eng.RegisterFunc("markdownify", func(s string) htmltemplate.HTML {
+		return htmltemplate.HTML(s)
+	})
+
+	// Our themes call {{ truncate .Excerpt 120 }} — (string, int) order.
+	// Hugo's built-in funcTruncate uses (int, string) order.
+	// Override here so both our themes and Hugo imports work via this engine.
+	// Real Hugo themes would use {{ truncate 120 .Excerpt }}; if we import
+	// such themes we'd need to update their templates or keep both.
+	eng.RegisterFunc("truncate", func(s string, n int) string {
+		runes := []rune(s)
+		if len(runes) <= n {
+			return s
+		}
+		if n <= 3 {
+			return string(runes[:n])
+		}
+		return string(runes[:n-3]) + "..."
+	})
+
+	// Give the engine the site base URL so {{ absURL "css/main.css" }} produces
+	// fully-qualified URLs (e.g. "https://alice.example.com/css/main.css").
+	if b.baseURL != "" {
+		eng.SetBaseURL(b.baseURL)
 	}
-	out := strings.Trim(b.String(), "-")
-	return out
+
+	// Load the theme — this parses partials + baseof.html into the shared base
+	// set and stores all other layout files as raw sources for per-render cloning.
+	// It also loads data/ and i18n/ directories for .Site.Data and T/i18n functions.
+	themePath := b.themeManager.GetThemePath()
+	if err := eng.LoadTheme(themePath); err != nil {
+		return nil, fmt.Errorf("load theme: %w", err)
+	}
+
+	// Expose theme data directory as .Site.Data (Hugo-compatible).
+	// We stash it on the builder so buildSiteContext can include it.
+	b.themeData = eng.GetSiteData()
+
+	return eng, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -700,8 +556,9 @@ func (b *SSGBuilder) buildSiteContext() (*template.SiteContext, error) {
 
 		// Parse navigation from tenant settings JSON
 		b.loadTenantNavigation(site, tcfg.Settings)
-	} else {
-		// Global build: load from site_configs table
+	} else if b.db != nil {
+		// Global build (no tenantCfg): load site metadata from site_configs table.
+		// Skipped when db is nil (pre-fetched / test mode).
 		type siteKV struct {
 			Key   string `gorm:"column:config_key"`
 			Value string `gorm:"column:config_value"`
@@ -724,35 +581,68 @@ func (b *SSGBuilder) buildSiteContext() (*template.SiteContext, error) {
 		if site.Language == "" {
 			site.Language = "en"
 		}
+	} else {
+		// Pre-fetched / no-DB mode without tenantCfg: use safe defaults.
+		if site.Title == "" {
+			site.Title = "My Site"
+		}
+		if site.Language == "" {
+			site.Language = "en"
+		}
 	}
 
-	// Load categories (filtered by tenant if applicable)
-	catQuery := `
-		SELECT c.id, c.name, c.slug, c.parent_id,
-		       COUNT(cc.content_id) AS count
-		FROM categories c
-		LEFT JOIN content_categories cc ON cc.category_id = c.id`
-	if b.tenantID > 0 {
-		b.db.Raw(catQuery+" WHERE c.tenant_id = ? GROUP BY c.id ORDER BY c.name", b.tenantID).
-			Scan(&site.Categories)
-	} else {
-		b.db.Raw(catQuery + " GROUP BY c.id ORDER BY c.name").Scan(&site.Categories)
+	// Populate .Site.Data from theme data/ directory (Hugo-compatible).
+	if len(b.themeData) > 0 {
+		site.Data = b.themeData
 	}
 
-	// Load tags (filtered by tenant if applicable)
-	tagQuery := `
-		SELECT t.id, t.name, t.slug,
-		       COUNT(ct.content_id) AS count
-		FROM tags t
-		LEFT JOIN content_tags ct ON ct.tag_id = t.id`
-	if b.tenantID > 0 {
-		b.db.Raw(tagQuery+" WHERE t.tenant_id = ? GROUP BY t.id ORDER BY t.name", b.tenantID).
-			Scan(&site.Tags)
-	} else {
-		b.db.Raw(tagQuery + " GROUP BY t.id ORDER BY t.name").Scan(&site.Tags)
+	// Load categories and tags — use pre-fetched data when available.
+	if b.preFetched != nil {
+		site.Categories = b.preFetched.Categories
+		site.Tags = b.preFetched.Tags
+	} else if b.db != nil {
+		catQuery := `
+			SELECT c.id, c.name, c.slug, c.parent_id,
+			       COUNT(cc.content_id) AS count
+			FROM categories c
+			LEFT JOIN content_categories cc ON cc.category_id = c.id`
+		if b.tenantID > 0 {
+			b.db.Raw(catQuery+" WHERE c.tenant_id = ? GROUP BY c.id ORDER BY c.name", b.tenantID).
+				Scan(&site.Categories)
+		} else {
+			b.db.Raw(catQuery + " GROUP BY c.id ORDER BY c.name").Scan(&site.Categories)
+		}
+
+		tagQuery := `
+			SELECT t.id, t.name, t.slug,
+			       COUNT(ct.content_id) AS count
+			FROM tags t
+			LEFT JOIN content_tags ct ON ct.tag_id = t.id`
+		if b.tenantID > 0 {
+			b.db.Raw(tagQuery+" WHERE t.tenant_id = ? GROUP BY t.id ORDER BY t.name", b.tenantID).
+				Scan(&site.Tags)
+		} else {
+			b.db.Raw(tagQuery + " GROUP BY t.id ORDER BY t.name").Scan(&site.Tags)
+		}
 	}
 
 	return site, nil
+}
+
+// resolveLayout returns the first layout name from candidates that exists in
+// the given engine.  This implements Hugo's template lookup order cascade.
+// Falls back to the last candidate if none exist (callers guarantee at least
+// one candidate is always present in a valid theme).
+func resolveLayout(eng template.Engine, candidates ...string) string {
+	for _, c := range candidates {
+		if eng.HasTemplate(c) {
+			return c
+		}
+	}
+	if len(candidates) > 0 {
+		return candidates[len(candidates)-1] // fallback: last in list
+	}
+	return "_default/single.html"
 }
 
 // loadTenantNavigation parses the navigation array from tenant settings JSON.
@@ -788,6 +678,10 @@ func (b *SSGBuilder) loadTenantNavigation(site *template.SiteContext, settingsJS
 // ---------------------------------------------------------------------------
 
 func (b *SSGBuilder) queryAllPublished() ([]ContentRecord, error) {
+	// Fast path: use pre-fetched data when available (builder DB-independence).
+	if b.preFetched != nil {
+		return b.preFetched.Contents, nil
+	}
 	where := "c.status = 'published'"
 	var args []interface{}
 	if b.tenantID > 0 {
@@ -798,6 +692,20 @@ func (b *SSGBuilder) queryAllPublished() ([]ContentRecord, error) {
 }
 
 func (b *SSGBuilder) queryByIDs(ids []uint64) ([]ContentRecord, error) {
+	// Fast path: filter pre-fetched contents by requested IDs.
+	if b.preFetched != nil {
+		idSet := make(map[uint64]struct{}, len(ids))
+		for _, id := range ids {
+			idSet[id] = struct{}{}
+		}
+		out := make([]ContentRecord, 0, len(ids))
+		for _, c := range b.preFetched.Contents {
+			if _, ok := idSet[c.ID]; ok {
+				out = append(out, c)
+			}
+		}
+		return out, nil
+	}
 	where := "c.id IN ?"
 	args := []interface{}{ids}
 	if b.tenantID > 0 {
@@ -933,6 +841,13 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 		return fmt.Errorf("read content file: %w", err)
 	}
 
+	// Parse Hugo-style front matter (YAML/TOML/JSON).
+	// The params map is merged into ctx.Params so templates can access
+	// custom fields via .Params.myField.  The stripped body is used for
+	// markdown rendering so front matter doesn't appear in the HTML output.
+	fmParams, mdBody := parseFrontMatter(rawMD)
+	rawMD = mdBody // use body-only for rendering
+
 	// Process shortcodes — pass site so theme shortcodes can access login/subscribe URLs.
 	processed, _ := b.processShortcodes(rawMD, site)
 
@@ -953,15 +868,24 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 		}
 	}
 
-	// Resolve max tier_level from tier slugs (DB lookup)
+	// Resolve max tier_level from tier slugs.
+	// Use pre-fetched tier map when available, else query DB.
 	var maxTierLevel uint
 	if len(tierSlugs) > 0 && b.tenantID > 0 {
-		var maxLevel uint
-		b.db.Raw(`
-			SELECT COALESCE(MAX(tier_level), 0) FROM visitor_plans
-			WHERE tenant_id = ? AND slug IN ? AND status = 'active'
-		`, b.tenantID, tierSlugs).Scan(&maxLevel)
-		maxTierLevel = maxLevel
+		if b.preFetched != nil && b.preFetched.TierLevels != nil {
+			for _, slug := range tierSlugs {
+				if lvl, ok := b.preFetched.TierLevels[slug]; ok && lvl > maxTierLevel {
+					maxTierLevel = lvl
+				}
+			}
+		} else {
+			var maxLevel uint
+			b.db.Raw(`
+				SELECT COALESCE(MAX(tier_level), 0) FROM visitor_plans
+				WHERE tenant_id = ? AND slug IN ? AND status = 'active'
+			`, b.tenantID, tierSlugs).Scan(&maxLevel)
+			maxTierLevel = maxLevel
+		}
 	}
 
 	// Determine if this page needs dual (blur/full) versions
@@ -974,6 +898,9 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 	if c.PublishedAt != nil {
 		publishedAt = *c.PublishedAt
 	}
+
+	relPermalink := "/" + strings.Trim(c.Slug, "/") + "/"
+	permalink := strings.TrimRight(b.baseURL, "/") + relPermalink
 
 	ctx := &template.PageContext{
 		Site:       site,
@@ -1002,6 +929,17 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 		Language:      c.Language,
 		Version:       c.Version,
 		Params:        make(map[string]interface{}),
+		// Hugo-compatible fields
+		Permalink:    permalink,
+		RelPermalink: relPermalink,
+		Kind:         "page",
+		IsPage:       true,
+	}
+
+	// Merge front-matter params into ctx.Params.
+	// DB-level fields (title, slug, etc.) take precedence over front matter.
+	for k, v := range fmParams {
+		ctx.Params[k] = v
 	}
 
 	// Prev / next links
@@ -1022,11 +960,12 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 		ctx.PrevPost = &template.PageSummary{Title: n.Title, Slug: n.Slug, PublishedAt: na}
 	}
 
-	// Choose layout
-	layoutName := c.Type + "/single.html"
-	if !b.engine.HasTemplate(layoutName) {
-		layoutName = "_default/single.html"
-	}
+	// Choose layout — Hugo template lookup order for single pages:
+	//   layouts/{type}/single.html  →  layouts/_default/single.html
+	layoutName := resolveLayout(b.engine,
+		c.Type+"/single.html",
+		"_default/single.html",
+	)
 
 	relPath := filepath.Join(c.Slug, "index.html")
 
@@ -1155,6 +1094,19 @@ func (b *SSGBuilder) buildListPages(site *template.SiteContext, contents []Conte
 		totalPages = 1
 	}
 
+	// Populate .Site.RegularPages / .Site.Pages for Hugo-compatible templates.
+	site.RegularPages = summaries
+	site.Pages = summaries
+
+	// Prefer a dedicated homepage template over the generic list template.
+	// Themes that define _default/index.html get a full hero+posts homepage;
+	// themes without it fall back cleanly to _default/list.html.
+	const homeTemplate = "_default/index.html"
+	const listTemplate = "_default/list.html"
+
+	homeRelPermalink := "/"
+	homePermalink := strings.TrimRight(b.baseURL, "/") + "/"
+
 	for page := 1; page <= totalPages; page++ {
 		start := (page - 1) * b.perPage
 		end := start + b.perPage
@@ -1164,33 +1116,74 @@ func (b *SSGBuilder) buildListPages(site *template.SiteContext, contents []Conte
 
 		paginator := b.buildPaginator(page, totalPages, "")
 
-		ctx := &template.ListContext{
-			Site:      site,
-			Title:     site.Title,
-			Excerpt:   site.Description,
-			Pages:     summaries[start:end],
-			Paginator: paginator,
-		}
-
-		out, err := b.engine.Render("_default/list.html", ctx)
-		if err != nil {
-			return fmt.Errorf("render list page %d: %w", page, err)
-		}
-
-		var outPath string
 		if page == 1 {
-			outPath = filepath.Join(b.outputDir, "index.html")
-			// Always write a stable /list/ copy of page 1 so it remains
-			// accessible even when writeHomeEntryRedirect overwrites index.html
-			// with a language-aware redirect.
-			if err := writeFile(filepath.Join(b.outputDir, "list", "index.html"), out); err != nil {
+			// Homepage context — Kind = "home"
+			homeCtx := &template.ListContext{
+				Site:         site,
+				Title:        site.Title,
+				Excerpt:      site.Description,
+				Pages:        summaries[start:end],
+				Paginator:    paginator,
+				Kind:         "home",
+				IsHome:       true,
+				Permalink:    homePermalink,
+				RelPermalink: homeRelPermalink,
+			}
+
+			// Homepage: render with dedicated index template (fallback to list).
+			homeTmpl := listTemplate
+			if b.engine.HasTemplate(homeTemplate) {
+				homeTmpl = homeTemplate
+			}
+			homeOut, err := b.engine.Render(homeTmpl, homeCtx)
+			if err != nil {
+				return fmt.Errorf("render homepage: %w", err)
+			}
+			if err := writeFile(filepath.Join(b.outputDir, "index.html"), homeOut); err != nil {
+				return err
+			}
+
+			// Always write a /list/ stable copy using the list template so
+			// paginated browsing from /list/page/2/ etc. has a consistent root.
+			listCtx := &template.ListContext{
+				Site:         site,
+				Title:        site.Title,
+				Excerpt:      site.Description,
+				Pages:        summaries[start:end],
+				Paginator:    paginator,
+				Kind:         "section",
+				IsSection:    true,
+				Permalink:    strings.TrimRight(b.baseURL, "/") + "/list/",
+				RelPermalink: "/list/",
+			}
+			listOut, err := b.engine.Render(listTemplate, listCtx)
+			if err != nil {
+				return fmt.Errorf("render list page 1: %w", err)
+			}
+			if err := writeFile(filepath.Join(b.outputDir, "list", "index.html"), listOut); err != nil {
 				return err
 			}
 		} else {
-			outPath = filepath.Join(b.outputDir, "page", fmt.Sprintf("%d", page), "index.html")
-		}
-		if err := writeFile(outPath, out); err != nil {
-			return err
+			pagePermalink := fmt.Sprintf("/page/%d/", page)
+			ctx := &template.ListContext{
+				Site:         site,
+				Title:        site.Title,
+				Excerpt:      site.Description,
+				Pages:        summaries[start:end],
+				Paginator:    paginator,
+				Kind:         "section",
+				IsSection:    true,
+				Permalink:    strings.TrimRight(b.baseURL, "/") + pagePermalink,
+				RelPermalink: pagePermalink,
+			}
+			out, err := b.engine.Render(listTemplate, ctx)
+			if err != nil {
+				return fmt.Errorf("render list page %d: %w", page, err)
+			}
+			outPath := filepath.Join(b.outputDir, "page", fmt.Sprintf("%d", page), "index.html")
+			if err := writeFile(outPath, out); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -1226,20 +1219,25 @@ func (b *SSGBuilder) buildTaxonomyPages(site *template.SiteContext, contents []C
 				end = len(summaries)
 			}
 
+			catRelPermalink := "/category/" + slug + "/"
 			ctx := &template.ListContext{
-				Site:      site,
-				Title:     meta.Name,
-				Excerpt:   site.Description,
-				Pages:     summaries[start:end],
-				Paginator: b.buildPaginator(page, totalPages, "category/"+slug),
-				Term:      meta.Name,
-				Taxonomy:  "category",
+				Site:         site,
+				Title:        meta.Name,
+				Excerpt:      site.Description,
+				Pages:        summaries[start:end],
+				Paginator:    b.buildPaginator(page, totalPages, "category/"+slug),
+				Term:         meta.Name,
+				Taxonomy:     "category",
+				Kind:         "term",
+				IsSection:    true,
+				RelPermalink: catRelPermalink,
+				Permalink:    strings.TrimRight(b.baseURL, "/") + catRelPermalink,
 			}
 
-			layoutName := "taxonomy/category.html"
-			if !b.engine.HasTemplate(layoutName) {
-				layoutName = "_default/list.html"
-			}
+			layoutName := resolveLayout(b.engine,
+				"taxonomy/category.html",
+				"_default/list.html",
+			)
 
 			out, err := b.engine.Render(layoutName, ctx)
 			if err != nil {
@@ -1283,20 +1281,25 @@ func (b *SSGBuilder) buildTaxonomyPages(site *template.SiteContext, contents []C
 				end = len(summaries)
 			}
 
+			tagRelPermalink := "/tag/" + slug + "/"
 			ctx := &template.ListContext{
-				Site:      site,
-				Title:     meta.Name,
-				Excerpt:   site.Description,
-				Pages:     summaries[start:end],
-				Paginator: b.buildPaginator(page, totalPages, "tag/"+slug),
-				Term:      meta.Name,
-				Taxonomy:  "tag",
+				Site:         site,
+				Title:        meta.Name,
+				Excerpt:      site.Description,
+				Pages:        summaries[start:end],
+				Paginator:    b.buildPaginator(page, totalPages, "tag/"+slug),
+				Term:         meta.Name,
+				Taxonomy:     "tag",
+				Kind:         "term",
+				IsSection:    true,
+				RelPermalink: tagRelPermalink,
+				Permalink:    strings.TrimRight(b.baseURL, "/") + tagRelPermalink,
 			}
 
-			layoutName := "taxonomy/tag.html"
-			if !b.engine.HasTemplate(layoutName) {
-				layoutName = "_default/list.html"
-			}
+			layoutName := resolveLayout(b.engine,
+				"taxonomy/tag.html",
+				"_default/list.html",
+			)
 
 			out, err := b.engine.Render(layoutName, ctx)
 			if err != nil {
@@ -1509,29 +1512,13 @@ func (b *SSGBuilder) resolveHomeEntry(site *template.SiteContext, contents []Con
 		}
 	}
 
-	// Backward-compatible fallback: infer from classic slugs (home/home-zh/home-en).
-	homeMap := make(map[string]string)
-	if _, ok := slugSet["home-zh"]; ok {
-		homeMap["zh"] = "/home-zh/"
-	}
-	if _, ok := slugSet["home-en"]; ok {
-		homeMap["en"] = "/home-en/"
-	}
-	if _, ok := slugSet["home"]; ok {
-		if _, hasDefault := homeMap[defaultLang]; !hasDefault {
-			homeMap[defaultLang] = "/home/"
-		}
-	}
-	if len(homeMap) == 0 {
-		return nil, "", false, nil
-	}
-	if _, ok := homeMap[defaultLang]; !ok {
-		for lang := range homeMap {
-			defaultLang = lang
-			break
-		}
-	}
-	return homeMap, defaultLang, len(homeMap) > 1, nil
+	// No explicit localization settings configured.
+	// Do NOT auto-detect "home" / "home-zh" / "home-en" slugs — these are too
+	// common in imported content and would silently override the list-page
+	// homepage without the creator intending it.  Multi-language home redirects
+	// must be configured explicitly via the localization settings in the tenant
+	// admin panel.
+	return nil, "", false, nil
 }
 
 func normalizeLangCode(raw string) string {
@@ -1741,6 +1728,8 @@ func (b *SSGBuilder) toPageSummaries(contents []ContentRecord) []template.PageSu
 		if c.PublishedAt != nil {
 			pa = *c.PublishedAt
 		}
+		relPermalink := "/" + strings.Trim(c.Slug, "/") + "/"
+		permalink := strings.TrimRight(b.baseURL, "/") + relPermalink
 		summaries = append(summaries, template.PageSummary{
 			Title:      c.Title,
 			Slug:       c.Slug,
@@ -1751,9 +1740,13 @@ func (b *SSGBuilder) toPageSummaries(contents []ContentRecord) []template.PageSu
 				DisplayName: c.AuthorName,
 				AvatarURL:   c.AuthorAvatar,
 			},
-			PublishedAt: pa,
-			ReadTime:    estimateReadTime(c.Excerpt), // rough estimate
-			Type:        c.Type,
+			PublishedAt:  pa,
+			ReadTime:     estimateReadTime(c.Excerpt),
+			Type:         c.Type,
+			Permalink:    permalink,
+			RelPermalink: relPermalink,
+			Categories:   c.Categories,
+			Tags:         c.Tags,
 		})
 	}
 	return summaries

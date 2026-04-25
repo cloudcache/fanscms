@@ -2,6 +2,7 @@ package build
 
 import (
 	"cms/internal/render"
+	tmpl "cms/internal/template"
 	"cms/pkg/gitrepo"
 	"cms/pkg/mq"
 	"cms/pkg/tenantfs"
@@ -105,12 +106,27 @@ func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 	}
 	addLog("build started: tenant=%d reason=%s full_rebuild=%v content_ids=%d", msg.TenantID, msg.Reason, msg.FullRebuild, len(msg.ContentIDs))
 
-	// Load tenant config
-	tenantCfg, err := e.loadTenantConfig(msg.TenantID)
-	if err != nil {
-		return e.fail(msg, start, fmt.Errorf("加载租户配置失败: %w", err), buildLogs)
+	// Load tenant config — prefer pre-fetched payload (no DB query needed).
+	var tenantCfg *render.TenantBuildConfig
+	if msg.Payload != nil && msg.Payload.Tenant != nil {
+		t := msg.Payload.Tenant
+		tenantCfg = &render.TenantBuildConfig{
+			TenantID: t.TenantID, Slug: t.Slug, Name: t.Name, Tagline: t.Tagline,
+			Description: t.Description, LogoURL: t.LogoURL, FaviconURL: t.FaviconURL,
+			CoverURL: t.CoverURL, AccentColor: t.AccentColor, Language: t.Language,
+			PerPage: t.PerPage, ThemeMode: t.ThemeMode, ThemeEngine: t.ThemeEngine,
+			ThemeName: t.ThemeName, ThemeID: t.ThemeID, ThemeParams: t.ThemeParams,
+			CustomCSS: t.CustomCSS, Settings: t.Settings,
+		}
+		addLog("tenant config from payload: slug=%s theme=%s per_page=%d", tenantCfg.Slug, tenantCfg.ThemeName, tenantCfg.PerPage)
+	} else {
+		var err error
+		tenantCfg, err = e.loadTenantConfig(msg.TenantID)
+		if err != nil {
+			return e.fail(msg, start, fmt.Errorf("加载租户配置失败: %w", err), buildLogs)
+		}
+		addLog("tenant config from db: slug=%s theme=%s per_page=%d", tenantCfg.Slug, tenantCfg.ThemeName, tenantCfg.PerPage)
 	}
-	addLog("tenant config loaded: slug=%s theme=%s per_page=%d", tenantCfg.Slug, tenantCfg.ThemeName, tenantCfg.PerPage)
 	addLog("build paths: output_base=%s content_base=%s", e.outputBase, e.contentBase)
 
 	workDir, cleanup, err := e.prepareWorkDir(msg, addLog)
@@ -198,8 +214,13 @@ func (e *Executor) runBuild(ctx context.Context, workDir string, msg mq.BuildMes
 			return
 		}
 
-		// Pass the pre-loaded tenant config via SSGConfig so SSGBuilder does
-		// not need to re-query the database for tenant configuration.
+		// Convert MQ payload to render.PreFetchedData so the SSGBuilder does
+		// not need any DB queries for content, categories, tags or tier info.
+		var preFetched *render.PreFetchedData
+		if msg.Payload != nil {
+			preFetched = mqPayloadToPreFetched(msg.Payload)
+		}
+
 		// BaseURL is the site root (e.g. "https://example.com"); SSGBuilder
 		// appends "/@<slug>" to produce the final tenant-scoped URL.
 		ssgCfg := &render.SSGConfig{
@@ -215,6 +236,7 @@ func (e *Executor) runBuild(ctx context.Context, workDir string, msg mq.BuildMes
 			TenantSlug:   tenantCfg.Slug,
 			TenantFS:     e.tenantFS,
 			TenantCfg:    tenantCfg,
+			PreFetched:   preFetched,
 		}
 
 		builder := render.NewSSGBuilder(e.db, ssgCfg)
@@ -388,8 +410,90 @@ func (e *Executor) fail(msg mq.BuildMessage, start time.Time, buildErr error, lo
 // loadTenantConfig delegates to render.LoadTenantBuildConfig which queries
 // the full tenant + tenant_theme_config JOIN. The result is passed into
 // SSGConfig.TenantCfg so SSGBuilder does not query the DB again.
+// Only called when the MQ message has no pre-fetched payload.
 func (e *Executor) loadTenantConfig(tenantID uint64) (*render.TenantBuildConfig, error) {
 	return render.LoadTenantBuildConfig(e.db, tenantID)
+}
+
+// mqPayloadToPreFetched converts an mq.BuildPayload into the render package's
+// PreFetchedData so the SSGBuilder can work without any DB queries.
+func mqPayloadToPreFetched(p *mq.BuildPayload) *render.PreFetchedData {
+	if p == nil {
+		return nil
+	}
+
+	// Convert contents
+	contents := make([]render.ContentRecord, 0, len(p.Contents))
+	for _, c := range p.Contents {
+		cr := render.ContentRecord{
+			ID:            c.ID,
+			Title:         c.Title,
+			Slug:          c.Slug,
+			Type:          c.Type,
+			Excerpt:       c.Excerpt,
+			CoverImage:    c.CoverImage,
+			AuthorID:      c.AuthorID,
+			AuthorName:    c.AuthorName,
+			AuthorAvatar:  c.AuthorAvatar,
+			Status:        c.Status,
+			Visibility:    c.Visibility,
+			RequiredTier:  c.RequiredTier,
+			Language:      c.Language,
+			Version:       c.Version,
+			PublishedAt:   c.PublishedAt,
+			UpdatedAt:     c.UpdatedAt,
+			BlockFilePath: c.BlockFilePath,
+			CommentCount:  c.CommentCount,
+			Reactions: tmpl.ReactionCounts{
+				Like:    c.LikeCount,
+				Dislike: c.DislikeCount,
+			},
+		}
+		for _, cat := range c.Categories {
+			catCtx := tmpl.CategoryContext{
+				ID: uint(cat.ID), Name: cat.Name, Slug: cat.Slug,
+			}
+			if cat.ParentID > 0 {
+				pid := uint(cat.ParentID)
+				catCtx.ParentID = &pid
+			}
+			cr.Categories = append(cr.Categories, catCtx)
+		}
+		for _, tag := range c.Tags {
+			cr.Tags = append(cr.Tags, tmpl.TagContext{
+				ID: uint(tag.ID), Name: tag.Name, Slug: tag.Slug,
+			})
+		}
+		contents = append(contents, cr)
+	}
+
+	// Convert site categories
+	categories := make([]tmpl.CategoryContext, 0, len(p.Categories))
+	for _, c := range p.Categories {
+		catCtx := tmpl.CategoryContext{
+			ID: uint(c.ID), Name: c.Name, Slug: c.Slug, Count: c.Count,
+		}
+		if c.ParentID > 0 {
+			pid := uint(c.ParentID)
+			catCtx.ParentID = &pid
+		}
+		categories = append(categories, catCtx)
+	}
+
+	// Convert site tags
+	tags := make([]tmpl.TagContext, 0, len(p.Tags))
+	for _, t := range p.Tags {
+		tags = append(tags, tmpl.TagContext{
+			ID: uint(t.ID), Name: t.Name, Slug: t.Slug, Count: t.Count,
+		})
+	}
+
+	return &render.PreFetchedData{
+		Contents:   contents,
+		Categories: categories,
+		Tags:       tags,
+		TierLevels: p.TierLevels,
+	}
 }
 
 func copyDir(src string, dst string) error {

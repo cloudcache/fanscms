@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="{{ if .Site }}{{ .Site.Language }}{{ else }}zh{{ end }}">
+<head>
+{{ template "partials/head.html" . }}
+</head>
+<body class="blog-theme">
+{{ template "partials/header.html" . }}
+
+<div class="site-container">
+  <main class="main-content">
+
+    {{/* ── Featured first post ── */}}
+    {{ if .Pages }}
+    {{ with index .Pages 0 }}
+    <section class="featured-post">
+      {{ if .CoverImage }}
+      <div class="featured-cover">
+        <a href="/{{ .Slug }}/"><img src="{{ .CoverImage }}" alt="{{ .Title }}" /></a>
+      </div>
+      {{ end }}
+      <div class="featured-body">
+        {{ if .Categories }}
+        <div class="post-categories">
+          {{ range .Categories }}<a href="/category/{{ .Slug }}/" class="post-category">{{ .Name }}</a>{{ end }}
+        </div>
+        {{ end }}
+        <h2 class="featured-title"><a href="/{{ .Slug }}/">{{ .Title }}</a></h2>
+        {{ if .Excerpt }}<p class="featured-excerpt">{{ truncate .Excerpt 240 }}</p>{{ end }}
+        <div class="post-meta">
+          {{ if .Author.AvatarURL }}
+          <img class="post-avatar" src="{{ .Author.AvatarURL }}" alt="{{ .Author.DisplayName }}" />
+          {{ end }}
+          <span class="post-author-name">{{ .Author.DisplayName }}</span>
+          <time datetime="{{ dateISO .PublishedAt }}">{{ formatDate .PublishedAt "2006-01-02" }}</time>
+          <span>{{ .ReadTime }} min read</span>
+        </div>
+      </div>
+    </section>
+    {{ end }}
+
+    {{/* ── Post list (all items) ── */}}
+    <div class="post-list">
+      {{ range .Pages }}
+      {{ template "partials/post-item.html" . }}
+      {{ end }}
+    </div>
+    {{ else }}
+    <p class="list-empty">暂无内容，敬请期待。</p>
+    {{ end }}
+
+    {{ template "partials/pagination.html" .Paginator }}
+  </main>
+  {{ template "partials/sidebar.html" . }}
+</div>
+
+{{ template "partials/footer.html" . }}
+</body>
+</html>

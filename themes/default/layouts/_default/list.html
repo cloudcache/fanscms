@@ -1,4 +1,9 @@
+<!DOCTYPE html>
+<html lang="{{ if .Site }}{{ .Site.Language }}{{ else }}zh{{ end }}">
+<head>
 {{ template "partials/head.html" . }}
+</head>
+<body class="default-theme">
 {{ template "partials/header.html" . }}
 
 <main class="main-content">
@@ -6,20 +11,24 @@
     {{ if .Term }}
     <header class="list-header">
       <h1 class="list-title">{{ .Term }}</h1>
-      {{ if .Taxonomy }}
-      <p class="list-taxonomy">{{ .Taxonomy }}</p>
-      {{ end }}
+      {{ if .Taxonomy }}<p class="list-taxonomy">{{ .Taxonomy }}</p>{{ end }}
     </header>
     {{ end }}
 
+    {{ if .Pages }}
     <div class="article-list">
       {{ range .Pages }}
       {{ template "partials/article-card.html" . }}
       {{ end }}
     </div>
+    {{ else }}
+    <p class="list-empty">暂无内容。</p>
+    {{ end }}
 
     {{ template "partials/pagination.html" .Paginator }}
   </div>
 </main>
 
 {{ template "partials/footer.html" . }}
+</body>
+</html>

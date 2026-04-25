@@ -1,4 +1,9 @@
+<!DOCTYPE html>
+<html lang="{{ if .Site }}{{ .Site.Language }}{{ else }}zh{{ end }}">
+<head>
 {{ template "partials/head.html" . }}
+</head>
+<body class="default-theme">
 {{ template "partials/header.html" . }}
 
 <main class="main-content">
@@ -98,3 +103,5 @@
 })();
 </script>
 {{ end }}
+</body>
+</html>

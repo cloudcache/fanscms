@@ -1,4 +1,9 @@
+<!DOCTYPE html>
+<html lang="{{ if .Site }}{{ .Site.Language }}{{ else }}zh{{ end }}">
+<head>
 {{ template "partials/head.html" . }}
+</head>
+<body class="magazine-theme">
 {{ template "partials/header.html" . }}
 
 <main class="site-main">
@@ -11,14 +16,20 @@
 
   <section class="card-section">
     <div class="container">
+      {{ if .Pages }}
       <div class="card-grid">
         {{ range .Pages }}
         {{ template "partials/card.html" . }}
         {{ end }}
       </div>
+      {{ else }}
+      <p class="list-empty">该分类下暂无内容。</p>
+      {{ end }}
       {{ template "partials/pagination.html" .Paginator }}
     </div>
   </section>
 </main>
 
 {{ template "partials/footer.html" . }}
+</body>
+</html>

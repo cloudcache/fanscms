@@ -1,4 +1,9 @@
+<!DOCTYPE html>
+<html lang="{{ if .Site }}{{ .Site.Language }}{{ else }}zh{{ end }}">
+<head>
 {{ template "partials/head.html" . }}
+</head>
+<body class="blog-theme">
 {{ template "partials/header.html" . }}
 
 <div class="site-container">
@@ -11,11 +16,15 @@
       </header>
       {{ end }}
 
+      {{ if .Pages }}
       <div class="post-list">
         {{ range .Pages }}
         {{ template "partials/post-item.html" . }}
         {{ end }}
       </div>
+      {{ else }}
+      <p class="list-empty">暂无内容。</p>
+      {{ end }}
 
       {{ template "partials/pagination.html" .Paginator }}
     </div>
@@ -24,3 +33,5 @@
 </div>
 
 {{ template "partials/footer.html" . }}
+</body>
+</html>

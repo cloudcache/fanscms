@@ -147,6 +147,11 @@ func (s *BuildScheduler) runBuild(buildID string, req BuildRequest) {
 				return
 			}
 			cfg.TenantCfg = tcfg
+			// Explicitly propagate tenant ID so Build() detects manifest mode
+			// even before reading req.TenantID (defensive: prevents legacy mode
+			// if req.TenantID is somehow zero when NewSSGBuilder is called).
+			cfg.TenantID = req.TenantID
+			cfg.TenantSlug = tcfg.Slug
 		}
 
 		builder := NewSSGBuilder(s.db, &cfg)

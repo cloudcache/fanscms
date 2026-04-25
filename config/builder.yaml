@@ -18,3 +18,7 @@ build:
 
 template:
   themes_dir: "./themes"
+  tenant_data_root: "./data/tenants"
+  base_url: ""           # site root URL, e.g. "https://263x.com"
+  platform_url: ""       # platform frontend URL, e.g. "https://app.263x.com"
+  platform_domain: ""    # root domain for cross-subdomain cookies, e.g. "263x.com"

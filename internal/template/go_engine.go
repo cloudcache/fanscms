@@ -2,6 +2,7 @@ package template
 
 import (
 	"bytes"
+	stdjson "encoding/json"
 	"fmt"
 	gotemplate "html/template"
 	"io/fs"
@@ -16,16 +17,53 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"gopkg.in/yaml.v3"
 )
 
 // GoEngine is a Hugo-compatible Go html/template engine.
+//
+// Layout rendering uses per-render cloning so that Hugo-style template
+// inheritance (baseof.html + {{ define "main" }}) works correctly across
+// different layout types without define-block conflicts.
+//
+// Internal template sets:
+//   - base: partials + baseof.html — shared across renders, cloned per render
+//   - rawLayouts: layout name → raw HTML source (excludes partials/baseof)
+//   - templates: alias for base (kept for legacy renderPartial compatibility)
 type GoEngine struct {
-	mu         sync.RWMutex
-	templates  *gotemplate.Template
-	funcMap    gotemplate.FuncMap
-	themePath  string
-	shortcodes map[string]*gotemplate.Template
-	sandboxed  bool // true = tenant mode, dangerous functions removed
+	mu          sync.RWMutex
+	base        *gotemplate.Template      // partials + baseof.html; cloned per render
+	rawLayouts  map[string]string         // layout name → raw source
+	templates   *gotemplate.Template      // = base after LoadTheme; kept for compatibility
+	funcMap     gotemplate.FuncMap
+	themePath   string
+	baseURL     string                    // site base URL for absURL(); set via SetBaseURL
+	siteData    map[string]interface{}    // loaded from data/ directory
+	shortcodes  map[string]*gotemplate.Template
+	sandboxed   bool // true = tenant mode, dangerous functions removed
+}
+
+// SetBaseURL configures the site base URL used by the absURL template function.
+// Call this after NewGoEngine and before LoadTheme (or before any Render calls).
+// Example: eng.SetBaseURL("https://alice.example.com")
+func (e *GoEngine) SetBaseURL(baseURL string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.baseURL = strings.TrimRight(baseURL, "/")
+	// Re-register absURL with the new base URL so the closure captures the value.
+	e.funcMap["absURL"] = func(s string) string {
+		if strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") {
+			return s
+		}
+		if !strings.HasPrefix(s, "/") {
+			s = "/" + s
+		}
+		if e.baseURL == "" {
+			return s
+		}
+		return e.baseURL + s
+	}
 }
 
 // NewGoEngine creates a new GoEngine with built-in template functions.
@@ -96,6 +134,7 @@ func (e *GoEngine) registerBuiltinFuncs() {
 	e.funcMap["where"] = funcWhere
 	e.funcMap["default"] = funcDefault
 	e.funcMap["isset"] = funcIsset
+	e.funcMap["contains"] = strings.Contains
 	e.funcMap["hasPrefix"] = strings.HasPrefix
 	e.funcMap["hasSuffix"] = strings.HasSuffix
 	e.funcMap["len"] = funcLen
@@ -123,12 +162,12 @@ func (e *GoEngine) registerBuiltinFuncs() {
 // ---------------------------------------------------------------------------
 
 // LoadTheme loads all templates from a theme directory.
-// It expects a Hugo-style layout:
+// It expects a Hugo-style layout structure:
 //
 //	themePath/
 //	  layouts/
 //	    _default/
-//	      baseof.html
+//	      baseof.html   ← optional; enables Hugo block inheritance
 //	      single.html
 //	      list.html
 //	    partials/
@@ -136,26 +175,37 @@ func (e *GoEngine) registerBuiltinFuncs() {
 //	      footer.html
 //	    shortcodes/
 //	      youtube.html
+//
+// Hugo template inheritance is handled via per-render cloning (see Render):
+//   - partials/* and baseof.html are parsed into the shared `base` template set
+//   - all other layout files are stored as raw source in `rawLayouts`
+//   - at render time, `base` is cloned and the layout source parsed into the
+//     clone, so {{ define "main" }} blocks are scoped to that single render
 func (e *GoEngine) LoadTheme(themePath string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	e.themePath = themePath
+	e.rawLayouts = make(map[string]string)
 
-	// Create a root template with the func map.
-	root := gotemplate.New("").Funcs(e.funcMap)
+	// base holds the shared template set: partials + baseof.html.
+	// It is cloned for every layout render so that {{ define "main" }} blocks
+	// from different layouts never conflict.
+	base := gotemplate.New("").Funcs(e.funcMap)
 
 	layoutsDir := filepath.Join(themePath, "layouts")
 
-	// First, check for baseof.html to use as the base template.
+	// First pass: load baseof.html (if present) into base.
+	// Baseof is the root template for Hugo-style inheritance; it uses
+	// {{ block "main" . }} which is filled in by each layout's {{ define "main" }}.
 	baseofPath := filepath.Join(layoutsDir, "_default", "baseof.html")
 	if data, err := os.ReadFile(baseofPath); err == nil {
-		if _, err := root.New("baseof.html").Parse(string(data)); err != nil {
+		if _, err := base.New("baseof.html").Parse(string(data)); err != nil {
 			return fmt.Errorf("parsing baseof.html: %w", err)
 		}
 	}
 
-	// Walk all .html files in layouts.
+	// Second pass: walk all .html files.
 	err := filepath.WalkDir(layoutsDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -170,18 +220,13 @@ func (e *GoEngine) LoadTheme(themePath string) error {
 		relPath, _ := filepath.Rel(layoutsDir, path)
 		relPath = filepath.ToSlash(relPath)
 
-		// Skip baseof.html — already loaded above.
-		if relPath == "_default/baseof.html" {
-			return nil
-		}
-
 		data, readErr := os.ReadFile(path)
 		if readErr != nil {
 			return fmt.Errorf("reading %s: %w", relPath, readErr)
 		}
 		content := string(data)
 
-		// Shortcodes go into a separate map.
+		// Shortcodes → separate map.
 		if strings.HasPrefix(relPath, "shortcodes/") {
 			scName := strings.TrimPrefix(relPath, "shortcodes/")
 			scName = strings.TrimSuffix(scName, ".html")
@@ -193,78 +238,269 @@ func (e *GoEngine) LoadTheme(themePath string) error {
 			return nil
 		}
 
-		// Determine template name.
-		tmplName := relPath
+		// Partials → parse into base (shared across all renders).
 		if strings.HasPrefix(relPath, "partials/") {
-			// Keep as partials/xxx.html
-			tmplName = relPath
-		}
-
-		// If the template contains {{ define "main" }}, associate it with baseof.
-		if strings.Contains(content, `{{ define "main" }}`) || strings.Contains(content, `{{define "main"}}`) || strings.Contains(content, `{{- define "main" -}}`) {
-			// Clone baseof and add this template on top.
-			if base := root.Lookup("baseof.html"); base != nil {
-				cloned, cloneErr := base.Clone()
-				if cloneErr != nil {
-					return fmt.Errorf("cloning baseof for %s: %w", tmplName, cloneErr)
-				}
-				cloned = cloned.Funcs(e.funcMap)
-				if _, err := cloned.Parse(content); err != nil {
-					return fmt.Errorf("parsing %s with baseof: %w", tmplName, err)
-				}
-				// Add the composed template to root under the relPath name.
-				if _, err := root.AddParseTree(tmplName, cloned.Tree); err != nil {
-					// Fallback: just parse it normally.
-					if _, err2 := root.New(tmplName).Parse(content); err2 != nil {
-						return fmt.Errorf("parsing %s: %w", tmplName, err2)
-					}
-				}
-				return nil
+			if _, err := base.New(relPath).Parse(content); err != nil {
+				return fmt.Errorf("parsing partial %s: %w", relPath, err)
 			}
+			return nil
 		}
 
-		// Normal template.
-		if _, err := root.New(tmplName).Parse(content); err != nil {
-			return fmt.Errorf("parsing %s: %w", tmplName, err)
+		// baseof.html → already loaded above; skip.
+		if relPath == "_default/baseof.html" {
+			return nil
 		}
+
+		// All other layouts → store raw source for per-render parsing.
+		e.rawLayouts[relPath] = content
 		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("walking theme layouts: %w", err)
 	}
 
-	e.templates = root
+	e.base = base
+	e.templates = base // kept for renderPartial / legacy callers
+
+	// Load data/ directory (Hugo: .Site.Data).
+	// The caller is responsible for populating SiteContext.Data from the
+	// returned map; LoadTheme just returns it via GetSiteData().
+	e.siteData = e.loadDataDir(themePath)
+
+	// Load i18n/ directory (Hugo: i18n "key" or T "key").
+	e.loadI18nDir(themePath)
+
 	return nil
 }
 
-// Render executes a named template with the given context.
+// GetSiteData returns the data loaded from the theme's data/ directory.
+// Callers should merge this into SiteContext.Data before rendering.
+func (e *GoEngine) GetSiteData() map[string]interface{} {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.siteData
+}
+
+// loadDataDir reads all YAML/JSON files from themePath/data/ and returns
+// a map keyed by filename stem (without extension), matching Hugo's .Site.Data.
+func (e *GoEngine) loadDataDir(themePath string) map[string]interface{} {
+	dataDir := filepath.Join(themePath, "data")
+	result := make(map[string]interface{})
+
+	entries, err := os.ReadDir(dataDir)
+	if err != nil {
+		return result // no data dir is fine
+	}
+
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		ext := strings.ToLower(filepath.Ext(name))
+		stem := strings.TrimSuffix(name, filepath.Ext(name))
+		if stem == "" {
+			continue
+		}
+		data, readErr := os.ReadFile(filepath.Join(dataDir, name))
+		if readErr != nil {
+			continue
+		}
+		var v interface{}
+		switch ext {
+		case ".yaml", ".yml":
+			if err := yamlUnmarshal(data, &v); err == nil {
+				result[stem] = v
+			}
+		case ".json":
+			if err := jsonUnmarshal(data, &v); err == nil {
+				result[stem] = v
+			}
+		}
+	}
+	return result
+}
+
+// loadI18nDir reads i18n/*.yaml files and registers {{ i18n "key" }} / {{ T "key" }}
+// functions that return translated strings. Hugo looks up the current language via
+// the page context; we use a simplified approach: load all language files and pick
+// based on site language passed to the T function.
+func (e *GoEngine) loadI18nDir(themePath string) {
+	i18nDir := filepath.Join(themePath, "i18n")
+	entries, err := os.ReadDir(i18nDir)
+	if err != nil {
+		// Register no-op T / i18n so themes using them don't error
+		e.funcMap["i18n"] = func(key string, args ...interface{}) string { return key }
+		e.funcMap["T"] = func(key string, args ...interface{}) string { return key }
+		return
+	}
+
+	// Build map: lang → (key → translation)
+	type i18nEntry struct {
+		ID          string `yaml:"id"`
+		Translation string `yaml:"translation"`
+	}
+	langs := make(map[string]map[string]string)
+
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		ext := strings.ToLower(filepath.Ext(name))
+		if ext != ".yaml" && ext != ".yml" && ext != ".toml" {
+			continue
+		}
+		lang := strings.ToLower(strings.TrimSuffix(name, filepath.Ext(name)))
+		data, readErr := os.ReadFile(filepath.Join(i18nDir, name))
+		if readErr != nil {
+			continue
+		}
+		// Hugo i18n format: list of {id, translation} objects
+		var entries []i18nEntry
+		if err := yamlUnmarshal(data, &entries); err == nil && len(entries) > 0 {
+			m := make(map[string]string, len(entries))
+			for _, e := range entries {
+				m[e.ID] = e.Translation
+			}
+			langs[lang] = m
+		} else {
+			// Flat key: value map format
+			var flat map[string]string
+			if err := yamlUnmarshal(data, &flat); err == nil {
+				langs[lang] = flat
+			}
+		}
+	}
+
+	// T / i18n function: T "key" (uses .Site.Language via closure on langs map)
+	// Since we can't access the context inside a function, we expose a two-arg variant:
+	// {{ i18n "zh" "key" }} and fall back to English then key.
+	translate := func(args ...string) string {
+		if len(args) == 0 {
+			return ""
+		}
+		var lang, key string
+		if len(args) == 1 {
+			lang = "zh"
+			key = args[0]
+		} else {
+			lang = strings.ToLower(args[0])
+			key = args[1]
+		}
+		if m, ok := langs[lang]; ok {
+			if v, ok := m[key]; ok {
+				return v
+			}
+		}
+		// fallback to "en"
+		if m, ok := langs["en"]; ok {
+			if v, ok := m[key]; ok {
+				return v
+			}
+		}
+		return key
+	}
+	e.funcMap["i18n"] = func(args ...string) string { return translate(args...) }
+	e.funcMap["T"] = func(args ...string) string { return translate(args...) }
+}
+
+// Render executes a named layout template with the given context.
+//
+// Hugo-style inheritance (baseof.html + {{ define "main" }}):
+//  1. Clone the shared `base` set (partials + baseof.html).
+//  2. Parse the layout's raw source into the clone — adds {{ define "main" }}.
+//  3. If the layout uses {{ define "main" }} and baseof.html exists, execute
+//     "baseof.html" (which calls {{ block "main" . }} → layout's defines).
+//  4. Otherwise execute the layout template directly (self-contained template).
+//
+// Cloning per render ensures that different layouts' {{ define "main" }} blocks
+// never collide inside the same template set.
 func (e *GoEngine) Render(name string, ctx interface{}) (string, error) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 
-	if e.templates == nil {
+	if e.base == nil {
 		return "", fmt.Errorf("no templates loaded; call LoadTheme first")
 	}
 
-	t := e.templates.Lookup(name)
-	if t == nil {
+	src, hasSrc := e.rawLayouts[name]
+	if !hasSrc {
 		return "", fmt.Errorf("template %q not found", name)
 	}
 
+	// Clone the base set so this render's defines are isolated.
+	clone, err := e.base.Clone()
+	if err != nil {
+		return "", fmt.Errorf("cloning base for %q: %w", name, err)
+	}
+
+	// Parse the layout source into the clone.
+	if _, err := clone.New(name).Funcs(e.funcMap).Parse(src); err != nil {
+		return "", fmt.Errorf("parsing layout %q: %w", name, err)
+	}
+
+	// Choose entry point.
+	entryName := name
+	if usesHugoInheritance(src) && clone.Lookup("baseof.html") != nil {
+		// Hugo inheritance: baseof drives the outer shell, block "main" is
+		// filled by the layout's {{ define "main" }}...{{ end }} block.
+		entryName = "baseof.html"
+	}
+
 	var buf bytes.Buffer
-	if err := t.Execute(&buf, ctx); err != nil {
-		return "", fmt.Errorf("executing template %q: %w", name, err)
+	if err := clone.ExecuteTemplate(&buf, entryName, ctx); err != nil {
+		return "", fmt.Errorf("executing template %q: %w", entryName, err)
 	}
 	return buf.String(), nil
 }
 
+// usesHugoInheritance reports whether a layout source uses Hugo's
+// {{ define "main" }} pattern, indicating it should be rendered via baseof.html.
+func usesHugoInheritance(src string) bool {
+	return strings.Contains(src, `{{define "main"`) ||
+		strings.Contains(src, `{{ define "main"`) ||
+		strings.Contains(src, `{{- define "main"`)
+}
+
+// ResolveLayout returns the first layout name from candidates that exists in
+// this engine's template set.  It implements Hugo's template lookup order:
+//
+//	ResolveLayout(
+//	    "post/single.html",      // type-specific
+//	    "_default/single.html",  // fallback
+//	)
+//
+// Returns "" if none of the candidates exist.
+func (e *GoEngine) ResolveLayout(candidates ...string) string {
+	for _, c := range candidates {
+		if e.HasTemplate(c) {
+			return c
+		}
+	}
+	return ""
+}
+
 // RenderString parses and executes a one-off template string.
+// If a base template set is loaded, the inline template is parsed into a clone
+// so partials ({{ template "partials/xxx.html" . }}) remain accessible.
 func (e *GoEngine) RenderString(tmplStr string, ctx interface{}) (string, error) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 
-	t := gotemplate.New("inline").Funcs(e.funcMap)
-	if _, err := t.Parse(tmplStr); err != nil {
+	var root *gotemplate.Template
+	if e.base != nil {
+		var err error
+		root, err = e.base.Clone()
+		if err != nil {
+			return "", fmt.Errorf("cloning base for inline template: %w", err)
+		}
+	} else {
+		root = gotemplate.New("").Funcs(e.funcMap)
+	}
+
+	t, err := root.New("inline").Funcs(e.funcMap).Parse(tmplStr)
+	if err != nil {
 		return "", fmt.Errorf("parsing inline template: %w", err)
 	}
 
@@ -276,14 +512,18 @@ func (e *GoEngine) RenderString(tmplStr string, ctx interface{}) (string, error)
 }
 
 // HasTemplate checks if a template with the given name exists.
+// It checks rawLayouts (layouts) and the base template set (partials/baseof).
 func (e *GoEngine) HasTemplate(name string) bool {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 
-	if e.templates == nil {
-		return false
+	if _, ok := e.rawLayouts[name]; ok {
+		return true
 	}
-	return e.templates.Lookup(name) != nil
+	if e.base != nil {
+		return e.base.Lookup(name) != nil
+	}
+	return false
 }
 
 // RegisterFunc registers a custom template function.
@@ -466,8 +706,13 @@ func parseShortcodeArgs(raw string) []string {
 }
 
 // renderPartial executes a partial template and returns HTML.
+// Partials live in the base template set (always available).
 func (e *GoEngine) renderPartial(name string, ctx interface{}) (gotemplate.HTML, error) {
-	if e.templates == nil {
+	base := e.base
+	if base == nil {
+		base = e.templates
+	}
+	if base == nil {
 		return "", fmt.Errorf("no templates loaded")
 	}
 
@@ -477,7 +722,7 @@ func (e *GoEngine) renderPartial(name string, ctx interface{}) (gotemplate.HTML,
 		"partials/" + name,
 	}
 	for _, candidate := range candidates {
-		t := e.templates.Lookup(candidate)
+		t := base.Lookup(candidate)
 		if t != nil {
 			var buf bytes.Buffer
 			if err := t.Execute(&buf, ctx); err != nil {
@@ -1226,4 +1471,16 @@ func isIntLike(v interface{}) bool {
 		return true
 	}
 	return false
+}
+
+// ---------------------------------------------------------------------------
+// Thin unmarshal wrappers (avoids import collision in calling code)
+// ---------------------------------------------------------------------------
+
+func yamlUnmarshal(data []byte, v interface{}) error {
+	return yaml.Unmarshal(data, v)
+}
+
+func jsonUnmarshal(data []byte, v interface{}) error {
+	return stdjson.Unmarshal(data, v)
 }

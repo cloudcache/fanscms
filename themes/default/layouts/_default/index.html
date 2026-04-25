@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="{{ if .Site }}{{ .Site.Language }}{{ else }}zh{{ end }}">
+<head>
+{{ template "partials/head.html" . }}
+</head>
+<body class="default-theme">
+{{ template "partials/header.html" . }}
+
+<main class="main-content">
+  {{/* ── Hero ── */}}
+  {{ if .Site }}
+  <section class="home-hero">
+    {{ if .Site.Cover }}
+    <div class="home-hero-bg" style="background-image:url('{{ .Site.Cover }}')"></div>
+    {{ end }}
+    <div class="home-hero-inner">
+      <h1 class="home-hero-title">{{ .Site.Title }}</h1>
+      {{ if .Site.Tagline }}<p class="home-hero-tagline">{{ .Site.Tagline }}</p>{{ end }}
+      {{ if .Site.Description }}<p class="home-hero-desc">{{ .Site.Description }}</p>{{ end }}
+    </div>
+  </section>
+  {{ end }}
+
+  {{/* ── Recent posts ── */}}
+  <section class="home-posts">
+    <div class="home-posts-inner">
+      {{ if .Pages }}
+      <div class="article-list">
+        {{ range .Pages }}
+        {{ template "partials/article-card.html" . }}
+        {{ end }}
+      </div>
+      {{ else }}
+      <p class="home-empty">暂无内容，敬请期待。</p>
+      {{ end }}
+      {{ template "partials/pagination.html" .Paginator }}
+    </div>
+  </section>
+</main>
+
+{{ template "partials/footer.html" . }}
+</body>
+</html>
