@@ -147,7 +147,9 @@ type PageContext struct {
 type ListContext struct {
 	Site      *SiteContext
 	Title     string
+	Slug      string // page slug — used in og:url construction in head partials
 	Excerpt   string
+	CoverImage string // og:image / twitter:image for list and home pages
 	Pages     []PageSummary
 	Paginator Paginator
 	Term      string // for taxonomy: the category/tag name
