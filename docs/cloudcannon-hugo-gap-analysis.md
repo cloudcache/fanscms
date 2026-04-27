@@ -1,7 +1,7 @@
 # CloudCannon 对比与 Hugo 兼容性差距分析
 
-> 版本: v1.1
-> 日期: 2026-04-26
+> 版本: v1.2
+> 日期: 2026-04-25
 > 状态: 内部评估基线（持续修订）
 
 ---
@@ -178,14 +178,20 @@
 | `reflect.IsMap` | `reflect.IsMap v` | 动态类型判断 |
 | `reflect.IsSlice` | `reflect.IsSlice v` | 动态类型判断 |
 
-#### 不实现（超出边界）
+#### 待实现（独立功能，有明确实现路径）
+
+| 函数 | Hugo 签名 | 实现路径 | 备注 |
+|------|-----------|----------|------|
+| `highlight` | `highlight code lang [opts]` | `github.com/alecthomas/chroma`（纯 Go，无 CGO） | Hugo 语法高亮核心函数；技术文档类/代码展示类主题高频使用；Chroma 已是 Hugo 自身的高亮后端，不存在可行性障碍 |
+| `partials.IncludeCached` | `partials.IncludeCached name args [variant]` | 模板渲染层维护 `map[cacheKey]template.HTML`；key = partial 名 + args 序列化哈希 | **性能优化函数**，与 per-render clone 的模板隔离无关；作用是：对相同参数的 partial 只执行一次渲染，结果直接复用，大站点（大量相同 card 组件）可显著降低构建时间；当前未实现时 fallback 到 `partial` 即正确降级 |
+
+#### 不实现（真正超出安全/范围边界）
 
 | 函数集 | 原因 |
 |--------|------|
-| `images.*` | 需要图像处理库，不在模板引擎范围内 |
-| `resources.*`（管线部分） | 见下节 resources 独立差距 |
-| `os.ReadFile`、`os.Getenv`、`os.Stat` | 安全风险，沙箱模式下必须屏蔽 |
-| `highlight` | Chroma 语法高亮，复杂度高，可降级为 `<code>` 包裹 |
+| `images.*` | 需要图像处理库（缩放、裁剪、滤镜），运行时资源消耗不可控，不在模板引擎范围内 |
+| `resources.*`（管线函数） | 见 3.4 节资源管线独立差距，按能力逐项边界划定 |
+| `os.ReadFile`、`os.Getenv`、`os.Stat` | 安全风险：租户主题可读取宿主文件系统或环境变量；沙箱模式下必须屏蔽，无例外 |
 
 ### 3.3 内容模型差距
 

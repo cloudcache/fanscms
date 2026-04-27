@@ -2,6 +2,7 @@ package template
 
 import (
 	"html/template"
+	"strings"
 	"time"
 )
 
@@ -44,6 +45,51 @@ type SiteContext struct {
 	// ".example.com" so a single login propagates to all creator subdomains.
 	// For custom domains (alice-blog.com) this is "" (host-only cookie).
 	CookieDomain string `json:"cookie_domain"`
+
+	// Taxonomies holds all custom taxonomy data (excluding built-in categories and
+	// tags which live in .Site.Categories / .Site.Tags).
+	// Key is the plural URL form (e.g. "series", "authors").
+	// Value is the sorted list of terms.  Templates access it as:
+	//   {{ range $plural, $terms := .Site.Taxonomies }}
+	//     {{ $plural }}: {{ range $terms }}{{ .Name }}{{ end }}
+	//   {{ end }}
+	Taxonomies map[string][]TaxonomyTerm `json:"taxonomies,omitempty"`
+
+	// pageIndex is the lookup table for GetPage.  Keyed on normalised slug;
+	// populated by SSGBuilder.SetPageIndex after content is loaded.
+	// Unexported so it is not JSON-serialised or directly accessible from templates.
+	pageIndex map[string]*PageSummary
+}
+
+// GetPage returns the PageSummary for a given slug or path, mirroring Hugo's
+// .Site.GetPage.  Returns nil when the page is not found.
+//
+// Template usage:
+//
+//	{{ $p := .Site.GetPage "/blog/my-post" }}
+//	{{ if $p }}<a href="{{ $p.RelPermalink }}">{{ $p.Title }}</a>{{ end }}
+//
+// The lookup is case-sensitive and supports the common key forms:
+//
+//	"blog/my-post"    bare slug
+//	"/blog/my-post"   with leading slash
+//	"/blog/my-post/"  with trailing slash
+func (s *SiteContext) GetPage(key string) *PageSummary {
+	if s == nil || s.pageIndex == nil {
+		return nil
+	}
+	if p, ok := s.pageIndex[key]; ok {
+		return p
+	}
+	// Normalise to /slug/ form and retry.
+	norm := "/" + strings.Trim(key, "/") + "/"
+	return s.pageIndex[norm]
+}
+
+// SetPageIndex stores the page lookup map produced by SSGBuilder.buildPageIndex.
+// Call this after content is loaded and before any rendering.
+func (s *SiteContext) SetPageIndex(idx map[string]*PageSummary) {
+	s.pageIndex = idx
 }
 
 // MenuItem represents a navigation menu item
@@ -68,6 +114,36 @@ type TagContext struct {
 	Name  string `json:"name"`
 	Slug  string `json:"slug"`
 	Count int    `json:"count"`
+}
+
+// TaxonomyTerm represents one term within a custom taxonomy.
+// For example, within the "series" taxonomy a term might be
+// {Name:"Go Basics", Slug:"go-basics", Count:3, Permalink:"/series/go-basics/"}.
+type TaxonomyTerm struct {
+	Name         string        `json:"name"`
+	Slug         string        `json:"slug"`
+	Count        int           `json:"count"`
+	Pages        []PageSummary `json:"pages,omitempty"`
+	Permalink    string        `json:"permalink"`
+	RelPermalink string        `json:"rel_permalink"`
+}
+
+// SectionContext represents a Hugo section — a logical grouping of pages
+// identified by a common slug prefix.  It is populated from the section's
+// _index.md branch bundle (Title/Description/CoverImage) and from the set of
+// regular pages and sub-sections that belong to it.
+//
+// Hugo-compatible fields: .Title, .Description, .CoverImage, .Permalink,
+// .RelPermalink, .Pages (direct pages), .Sections (child sections).
+type SectionContext struct {
+	Title        string           `json:"title"`
+	Slug         string           `json:"slug"`
+	Description  string           `json:"description"`
+	CoverImage   string           `json:"cover_image"`
+	Permalink    string           `json:"permalink"`
+	RelPermalink string           `json:"rel_permalink"`
+	Pages        []PageSummary    `json:"pages,omitempty"`
+	Sections     []SectionContext  `json:"sections,omitempty"`
 }
 
 // AuthorContext holds author data for templates
@@ -141,6 +217,27 @@ type PageContext struct {
 	IsPage       bool   `json:"is_page"`
 	IsHome       bool   `json:"is_home"`
 	IsSection    bool   `json:"is_section"`
+
+	// Section fields — Hugo branch bundle semantics.
+	// Section is the slug of the immediate parent section (e.g. "blog").
+	// CurrentSection is the full SectionContext for that parent.
+	// Parent is a Hugo alias for CurrentSection.
+	// Sections lists any child sections (non-empty when this is a section index page).
+	Section        string          `json:"section,omitempty"`
+	CurrentSection *SectionContext `json:"current_section,omitempty"`
+	Parent         *SectionContext `json:"parent,omitempty"` // Hugo alias for CurrentSection
+	Sections       []SectionContext `json:"sections,omitempty"`
+
+	// Taxonomies holds custom taxonomy terms for this page, keyed by the plural
+	// URL form (e.g. "series", "authors").  Each value is a slice because a page
+	// can belong to multiple terms within a taxonomy.
+	// Built-in categories and tags use the dedicated .Categories / .Tags fields.
+	//
+	// Template usage:
+	//   {{ range .Taxonomies.series }}
+	//     <a href="{{ .Permalink }}">{{ .Name }}</a>
+	//   {{ end }}
+	Taxonomies map[string][]TaxonomyTerm `json:"taxonomies,omitempty"`
 }
 
 // ListContext is passed to list.html / index.html templates
@@ -153,8 +250,13 @@ type ListContext struct {
 	Pages     []PageSummary
 	Paginator Paginator
 	Term      string // for taxonomy: the category/tag name
-	Taxonomy  string // "category" or "tag"
+	Taxonomy  string // "category", "tag", or a custom taxonomy plural (e.g. "series")
 	Type      string // content type filter
+
+	// Terms is populated for taxonomy list pages (Kind="taxonomy").
+	// Each entry is one term within this taxonomy (e.g. all "series" values).
+	// For taxonomy term pages (Kind="term") Terms is empty; use Pages instead.
+	Terms []TaxonomyTerm `json:"terms,omitempty"`
 
 	// Hugo-compatible navigation / kind fields.
 	Permalink    string `json:"permalink"`
@@ -163,6 +265,33 @@ type ListContext struct {
 	IsPage       bool   `json:"is_page"` // always false for list contexts
 	IsHome       bool   `json:"is_home"`
 	IsSection    bool   `json:"is_section"`
+
+	// Section fields — Hugo branch bundle semantics.
+	// CurrentSection is the SectionContext for this list page's own section node.
+	// Sections lists direct child sections of the current section.
+	CurrentSection *SectionContext  `json:"current_section,omitempty"`
+	Sections       []SectionContext  `json:"sections,omitempty"`
+}
+
+// Paginate returns the pre-computed Paginator for this list context.
+//
+// Hugo themes call {{ $p := .Paginate .Site.RegularPages }} or
+// {{ $p := .Paginate (where .Pages ...) 10 }} to obtain a paginator.
+// In our SSG pipeline, pagination is pre-computed by the builder at build time
+// and injected into ListContext.Paginator / ListContext.Pages before rendering.
+// This method provides API compatibility so Hugo-style templates work:
+//
+//   - The pages and perPage arguments are accepted but ignored.
+//   - The returned Paginator is the one already computed for this page number.
+//   - ListContext.Pages already contains the correct slice for this page.
+//
+// Template usage:
+//
+//	{{ $p := .Paginate .Site.RegularPages }}
+//	{{ range $p.Pages }}…{{ end }}
+//	{{ if $p.HasPrev }}<a href="{{ $p.PrevURL }}">Prev</a>{{ end }}
+func (l *ListContext) Paginate(args ...interface{}) Paginator {
+	return l.Paginator
 }
 
 // Paginator holds pagination state

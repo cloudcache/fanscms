@@ -18,6 +18,40 @@ type ThemeConfig struct {
 	License     string                 `yaml:"license"     json:"license"`
 	MinVersion  string                 `yaml:"min_version" json:"min_version"`
 	Params      map[string]interface{} `yaml:"params"      json:"params"`
+
+	// Taxonomies declares the custom taxonomies this theme understands beyond
+	// the built-in categories and tags.  Keys are the singular form used in
+	// content front matter; values are the plural form used in URLs.
+	//
+	// Example theme.yaml:
+	//   taxonomies:
+	//     series:  series
+	//     author:  authors
+	//
+	// This matches Hugo's own config format so imported Hugo themes work
+	// without modification.  "tag"/"tags" and "category"/"categories" are
+	// always excluded — they are handled by the built-in taxonomy pipeline.
+	Taxonomies map[string]string `yaml:"taxonomies" json:"taxonomies,omitempty"`
+
+	// Menus defines the default navigation menus provided by the theme.
+	// Keys are menu names (e.g. "main", "footer"); values are ordered menu items.
+	// These act as fallback defaults — tenant nav and content-level menu entries
+	// take priority over theme defaults.
+	//
+	// Example theme.yaml:
+	//   menus:
+	//     main:
+	//       - name: Home
+	//         url: /
+	//         weight: 1
+	//       - name: About
+	//         url: /about/
+	//         weight: 2
+	//     footer:
+	//       - name: Privacy
+	//         url: /privacy/
+	//         weight: 1
+	Menus map[string][]MenuItem `yaml:"menus" json:"menus,omitempty"`
 }
 
 // ThemeManager handles theme discovery and selection

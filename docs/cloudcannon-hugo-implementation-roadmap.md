@@ -350,13 +350,20 @@ content/menu front matter > tenant navigation settings > theme config.yaml menus
 | `reflect.IsMap` | `reflect.IsMap v` | `reflect.ValueOf(v).Kind() == reflect.Map` |
 | `reflect.IsSlice` | `reflect.IsSlice v` | `reflect.ValueOf(v).Kind() == reflect.Slice` |
 
-#### 不实现（明确范围外）
+#### 待实现——独立功能（有明确实现路径）
 
-- `images.*`：图像处理库，超出模板引擎范围
-- `resources.Get`/`toCSS`/`fingerprint`/`js.Build`：见资源管线章节
-- `os.ReadFile`/`os.Getenv`/`os.Stat`：安全风险，沙箱模式必须屏蔽
-- `highlight`：Chroma 语法高亮，降级为 `<code>` 包裹
-- `partials.IncludeCached`：模板缓存，当前 per-render clone 已提供隔离
+| 函数 | 实现路径 | 说明 |
+|------|----------|------|
+| `highlight` | `github.com/alecthomas/chroma`（纯 Go，无 CGO） | Hugo 语法高亮后端与 Hugo 自身一致，无可行性障碍；技术/文档类主题高频使用 |
+| `partials.IncludeCached` | 模板渲染层维护 `map[partialName+argsHash]template.HTML` | 性能缓存函数，与 per-render clone 的模板隔离完全无关；未实现时 fallback 到 `partial`（功能正确，仅损失性能） |
+
+#### 明确不实现（安全/范围边界）
+
+| 函数集 | 原因 |
+|--------|------|
+| `images.*` | 需要图像处理库（缩放/裁剪/滤镜），运行时资源消耗不可控，不在模板引擎范围内 |
+| `resources.*`（管线函数） | 见 6.6 节资源管线能力边界，按能力逐项边界划定，不整体排除 |
+| `os.ReadFile`/`os.Getenv`/`os.Stat` | 安全风险：租户主题可读取宿主文件系统或环境变量；沙箱模式下必须屏蔽，无例外 |
 
 ### 6.4 section / list / `_index.md` 语义
 
@@ -703,13 +710,16 @@ Preview 是正式产品能力，不是分支名约定：
 
 ## 13. 非目标
 
-本稿明确不在范围内：
+本稿仅有一项明确首发非目标：
 
-- Hugo 100% 完全等价
-- 自建 Git server 首发
-- 任意第三方 Hugo 主题完整可视化编辑
-- 任意布尔表达式访问策略 DSL
-- 资源管线的全量 ESBuild/Sass 支持（有限降级是可接受的）
+- **自建 Git server 首发**：Git server 还包含鉴权、组织、SSH/HTTP 协议、hooks、Web UI 和长期运维成本；首版按"第三方 Provider 优先"定稿（GitHub / Gitea / GitLab 绑定 + webhook + preview），自建 Git server 作为后续备选。
+
+以下各项均为**正式目标**，不是非目标，编码顺序由实施方决定：
+
+- Hugo 高兼容性（以主流 Hugo 主题可运行为验收基线，逐步消除差距）
+- 任意第三方 Hugo 主题的可视化编辑适配
+- 完整访问策略 DSL（含任意布尔组合模式，当前首版固定 9 项 mode 枚举是起点，不是终态）
+- 资源管线全量支持（ESBuild/Sass；资源管线各项能力均有实施路径，当前降级是过渡状态，不是最终边界）
 
 ---
 
@@ -719,7 +729,7 @@ Preview 是正式产品能力，不是分支名约定：
 |------|------|
 | Hugo 兼容增强侵入访问控制 | 坚持 blur/full 双产物 + manifest + router 判定 |
 | Git 范围失控 | 首版只做 provider integration，不做 embedded Git server |
-| Visual Editor 过早承诺全主题适配 | 只对平台标准组件做完整承诺 |
+| Visual Editor 主题适配工作量低估 | 以 fixture 测试矩阵（4 类主题）建立可量化的兼容验收基线；按主题类型分阶段交付，不承诺一次性全覆盖 |
 | 能力判断继续散落 | 坚持 capability + quota + access policy 三层分治 |
 | 模板函数"缺一个补一个"的被动模式 | 按本规格完整清单一次性补齐，建立 fixture 测试作为持续回归 |
 | resources stub 低估实际需求 | 在文档和测试中明确标注每项资源能力的边界和降级行为 |

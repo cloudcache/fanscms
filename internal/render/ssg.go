@@ -150,7 +150,243 @@ type SSGBuilder struct {
 	md              goldmark.Markdown
 	tenantFS        *tenantfs.Manager
 	manifestBuilder *manifest.Builder
-	preFetched      *PreFetchedData // nil = query DB; non-nil = use pre-fetched data
+	preFetched      *PreFetchedData        // nil = query DB; non-nil = use pre-fetched data
+	sectionTree     map[string]*sectionNode // built once per Build(); key = section slug ("" = root)
+	pageIndex       map[string]*template.PageSummary // built after content is loaded; key = normalised slug
+}
+
+// ---------------------------------------------------------------------------
+// Section tree — Hugo branch bundle semantics
+// ---------------------------------------------------------------------------
+
+// sectionNode is the internal representation of a Hugo section during the build.
+// It is keyed by its slug (e.g. "blog", "blog/tutorials").  The root section
+// has slug "".
+type sectionNode struct {
+	Slug        string
+	Title       string
+	Description string
+	CoverImage  string
+	Parent      *sectionNode
+	Children    []*sectionNode         // direct child sections, sorted by Slug
+	Pages       []template.PageSummary // direct pages (one level deep, not sub-sections)
+}
+
+// sectionSlugFromBundle extracts the section slug from a branch bundle
+// ContentRecord.  Examples:
+//
+//	"blog/_index"  → "blog"
+//	"blog/posts/_index" → "blog/posts"
+//	"_index" / "index" / "" → "" (root section)
+func sectionSlugFromBundle(c ContentRecord) string {
+	slug := strings.ToLower(strings.Trim(c.Slug, "/"))
+	// Strip trailing /index or /_index
+	for _, suffix := range []string{"/_index", "/index"} {
+		if strings.HasSuffix(slug, suffix) {
+			return strings.TrimSuffix(slug, suffix)
+		}
+	}
+	// Root bundle
+	if slug == "" || slug == "index" || slug == "_index" {
+		return ""
+	}
+	// type=="home" or type=="section" with no index suffix → treat slug as-is
+	return slug
+}
+
+// pageSection returns the section slug a regular (non-bundle) page belongs to.
+// It is the directory component of the slug:
+//
+//	"blog/my-post" → "blog"
+//	"my-post"      → "" (root)
+//	"a/b/c"        → "a/b"
+func pageSection(c ContentRecord) string {
+	slug := strings.Trim(c.Slug, "/")
+	idx := strings.LastIndex(slug, "/")
+	if idx < 0 {
+		return "" // root section
+	}
+	return slug[:idx]
+}
+
+// parentSectionSlug returns the slug of the immediate parent section.
+//
+//	"blog/tutorials" → "blog"
+//	"blog"           → ""
+//	""               → "" (root has no parent)
+func parentSectionSlug(sectionSlug string) string {
+	s := strings.Trim(sectionSlug, "/")
+	idx := strings.LastIndex(s, "/")
+	if idx < 0 {
+		return ""
+	}
+	return s[:idx]
+}
+
+// buildSectionTree constructs the section hierarchy from a flat list of
+// ContentRecords.
+//
+// Pass 1: iterate branch bundles (isBranchBundle == true) to create section
+// nodes with their metadata (title / description / cover image from front matter).
+//
+// Pass 2: iterate regular pages and assign each to its parent section node,
+// creating implicit (metadata-free) nodes for any section that has no
+// corresponding branch bundle.
+//
+// Pass 3: wire parent↔child relationships, sort children by slug.
+func (b *SSGBuilder) buildSectionTree(contents []ContentRecord) map[string]*sectionNode {
+	tree := map[string]*sectionNode{
+		"": {Slug: ""}, // root section always exists
+	}
+
+	// ensure returns or creates the node for the given slug.
+	ensure := func(slug string) *sectionNode {
+		if n, ok := tree[slug]; ok {
+			return n
+		}
+		n := &sectionNode{Slug: slug}
+		tree[slug] = n
+		return n
+	}
+
+	// Pass 1: branch bundles → populate node metadata.
+	for _, c := range contents {
+		if !isBranchBundle(c) {
+			continue
+		}
+		sectionSlug := sectionSlugFromBundle(c)
+		node := ensure(sectionSlug)
+
+		// Title: DB field > front matter "title" key.
+		if c.Title != "" {
+			node.Title = c.Title
+		}
+		// Description: DB excerpt > front matter description.
+		if c.Excerpt != "" {
+			node.Description = c.Excerpt
+		}
+		if c.CoverImage != "" {
+			node.CoverImage = c.CoverImage
+		}
+
+		// Also check front matter for any fields missing from the DB record.
+		// parseFrontMatter is expensive; only call it when we're missing fields.
+		if node.Title == "" || node.Description == "" || node.CoverImage == "" {
+			if rawMD, err := b.readContentFile(c); err == nil {
+				fm, _ := parseFrontMatter(rawMD)
+				if node.Title == "" {
+					if v, _ := fm["title"].(string); v != "" {
+						node.Title = v
+					}
+				}
+				if node.Description == "" {
+					for _, key := range []string{"description", "summary", "excerpt"} {
+						if v, _ := fm[key].(string); v != "" {
+							node.Description = v
+							break
+						}
+					}
+				}
+				if node.CoverImage == "" {
+					for _, key := range []string{"cover", "cover_image", "image", "featured_image"} {
+						if v, _ := fm[key].(string); v != "" {
+							node.CoverImage = v
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Pass 2: regular pages → ensure their section node exists, accumulate
+	// page summaries.
+	for _, c := range contents {
+		if isBranchBundle(c) {
+			continue
+		}
+		sec := pageSection(c)
+		node := ensure(sec)
+
+		pa := time.Time{}
+		if c.PublishedAt != nil {
+			pa = *c.PublishedAt
+		}
+		relPermalink := "/" + strings.Trim(c.Slug, "/") + "/"
+		permalink := strings.TrimRight(b.baseURL, "/") + relPermalink
+		node.Pages = append(node.Pages, template.PageSummary{
+			Title:      c.Title,
+			Slug:       c.Slug,
+			Excerpt:    c.Excerpt,
+			CoverImage: c.CoverImage,
+			Author: template.AuthorContext{
+				ID:          uint(c.AuthorID),
+				DisplayName: c.AuthorName,
+				AvatarURL:   c.AuthorAvatar,
+			},
+			PublishedAt:  pa,
+			ReadTime:     estimateReadTime(c.Excerpt),
+			Type:         c.Type,
+			Permalink:    permalink,
+			RelPermalink: relPermalink,
+			Categories:   c.Categories,
+			Tags:         c.Tags,
+		})
+	}
+
+	// Pass 3: wire parent ↔ child, ensure all ancestor nodes exist.
+	// Iterate a deterministic order so tree is stable.
+	slugs := make([]string, 0, len(tree))
+	for s := range tree {
+		slugs = append(slugs, s)
+	}
+	sort.Strings(slugs)
+
+	for _, s := range slugs {
+		if s == "" {
+			continue // root has no parent
+		}
+		node := tree[s]
+		parentSlug := parentSectionSlug(s)
+		parent := ensure(parentSlug)
+		node.Parent = parent
+		parent.Children = append(parent.Children, node)
+	}
+
+	// Sort children of each node by slug for deterministic output.
+	for _, node := range tree {
+		sort.Slice(node.Children, func(i, j int) bool {
+			return node.Children[i].Slug < node.Children[j].Slug
+		})
+	}
+
+	return tree
+}
+
+// toSectionContext converts a sectionNode to the template-visible SectionContext,
+// populating Pages from the node's direct pages and Sections from its children.
+func (b *SSGBuilder) toSectionContext(node *sectionNode) template.SectionContext {
+	if node == nil {
+		return template.SectionContext{}
+	}
+	sectionSlug := node.Slug
+	relPermalink := "/"
+	if sectionSlug != "" {
+		relPermalink = "/" + strings.Trim(sectionSlug, "/") + "/"
+	}
+	sc := template.SectionContext{
+		Title:        node.Title,
+		Slug:         sectionSlug,
+		Description:  node.Description,
+		CoverImage:   node.CoverImage,
+		Permalink:    strings.TrimRight(b.baseURL, "/") + relPermalink,
+		RelPermalink: relPermalink,
+		Pages:        node.Pages,
+	}
+	for _, child := range node.Children {
+		sc.Sections = append(sc.Sections, b.toSectionContext(child))
+	}
+	return sc
 }
 
 // NewSSGBuilder creates a ready-to-use builder. Goldmark is configured with
@@ -277,21 +513,54 @@ func (b *SSGBuilder) Build(req BuildRequest) (*BuildResult, error) {
 		return nil, fmt.Errorf("build site context: %w", err)
 	}
 
-	// 4. Query content records (filtered by tenant_id)
-	var contents []ContentRecord
-	if req.FullRebuild || len(req.ContentIDs) == 0 {
-		contents, err = b.queryAllPublished()
-	} else {
-		contents, err = b.queryByIDs(req.ContentIDs)
-	}
+	// 4. Query content records.
+	//
+	// Structural data (section tree, page index, menus, list pages, taxonomy
+	// pages) always requires ALL published content so that inter-page
+	// relationships are correct.  Single-page rendering for incremental builds
+	// only processes the pages that actually changed.
+	//
+	// ┌──────────────────────┬────────────────────────────────────────────────┐
+	// │ Build mode           │ Content set used                               │
+	// ├──────────────────────┼────────────────────────────────────────────────┤
+	// │ FullRebuild / all    │ allContents for everything                     │
+	// │ Incremental (IDs)    │ allContents for structure + list/taxonomy       │
+	// │                      │ renderContents (filtered) for single pages only │
+	// └──────────────────────┴────────────────────────────────────────────────┘
+	allContents, err := b.queryAllPublished()
 	if err != nil {
 		return nil, fmt.Errorf("query contents: %w", err)
+	}
+
+	// renderContents is the subset of pages whose single-page HTML must be
+	// (re-)written.  For full builds this equals allContents.  For incremental
+	// builds it is narrowed to the requested IDs so unchanged pages are not
+	// re-rendered needlessly.
+	renderContents := allContents
+	if !req.FullRebuild && len(req.ContentIDs) > 0 {
+		renderContents = filterContentsByIDs(allContents, req.ContentIDs)
 	}
 
 	// Ensure output dir
 	if err := os.MkdirAll(b.outputDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create output dir: %w", err)
 	}
+
+	// 4b. Build the section tree from ALL content.
+	// This must happen after content is loaded and before any page rendering
+	// so that single pages can reference their section context.
+	b.sectionTree = b.buildSectionTree(allContents)
+
+	// 4c. Build page index for GetPage / ref / relref from ALL content.
+	// The index is keyed on normalised slug; it must be built before any page
+	// rendering so that the closures registered in initEngine() can resolve.
+	b.pageIndex = b.buildPageIndex(allContents)
+	site.SetPageIndex(b.pageIndex)
+
+	// 4d. Populate menus from ALL content.
+	// Priority (highest → lowest): tenant nav > content frontmatter > theme defaults.
+	b.loadThemeMenus(site)
+	b.buildContentMenus(site, allContents)
 
 	// Initialise manifest builder for tenant builds
 	if b.tenantID > 0 {
@@ -305,30 +574,46 @@ func (b *SSGBuilder) Build(req BuildRequest) (*BuildResult, error) {
 	// 5. Build pages
 	pagesBuilt := 0
 
-	if err := b.buildSinglePages(site, contents); err != nil {
+	// Single pages: only re-render the changed subset (renderContents).
+	// For full builds renderContents == allContents.
+	if err := b.buildSinglePages(site, renderContents); err != nil {
 		result.Errors = append(result.Errors, "single pages: "+err.Error())
 	} else {
-		pagesBuilt += len(contents)
+		pagesBuilt += len(renderContents)
 	}
 
-	if err := b.buildListPages(site, contents); err != nil {
+	// List, section, taxonomy pages always use allContents so they reflect the
+	// complete site even on incremental builds.
+	if err := b.buildListPages(site, allContents); err != nil {
 		result.Errors = append(result.Errors, "list pages: "+err.Error())
 	} else {
-		totalPages := int(math.Ceil(float64(len(contents)) / float64(b.perPage)))
+		totalPages := int(math.Ceil(float64(len(allContents)) / float64(b.perPage)))
 		if totalPages == 0 {
 			totalPages = 1
 		}
 		pagesBuilt += totalPages
 	}
 
+	// Generate per-section list pages for every non-root section.
+	// e.g. /blog/, /blog/page/2/, /tutorials/, etc.
+	if n, err := b.buildSectionListPages(site); err != nil {
+		result.Errors = append(result.Errors, "section list pages: "+err.Error())
+	} else {
+		pagesBuilt += n
+	}
+
 	// If tenant content defines explicit home pages (home / home-zh / home-en),
 	// make root "/" deterministic by writing a language-aware index redirect.
-	if err := b.writeHomeEntryRedirect(site, contents); err != nil {
+	if err := b.writeHomeEntryRedirect(site, allContents); err != nil {
 		result.Errors = append(result.Errors, "home entry redirect: "+err.Error())
 	}
 
-	if err := b.buildTaxonomyPages(site, contents); err != nil {
+	if err := b.buildTaxonomyPages(site, allContents); err != nil {
 		result.Errors = append(result.Errors, "taxonomy pages: "+err.Error())
+	}
+
+	if err := b.buildCustomTaxonomyPages(site, allContents); err != nil {
+		result.Errors = append(result.Errors, "custom taxonomy pages: "+err.Error())
 	}
 
 	if err := b.buildStaticPages(site); err != nil {
@@ -339,7 +624,7 @@ func (b *SSGBuilder) Build(req BuildRequest) (*BuildResult, error) {
 		result.Errors = append(result.Errors, "copy static: "+err.Error())
 	}
 
-	summaries := b.toPageSummaries(contents)
+	summaries := b.toPageSummaries(allContents)
 
 	if err := b.generateSitemap(site, summaries); err != nil {
 		result.Errors = append(result.Errors, "sitemap: "+err.Error())
@@ -412,6 +697,33 @@ func (b *SSGBuilder) initEngine() (template.Engine, error) {
 			return string(runes[:n])
 		}
 		return string(runes[:n-3]) + "..."
+	})
+
+	// ref / relref — Hugo cross-page reference functions.
+	//
+	// Usage in templates:
+	//   {{ ref . "/blog/my-post" }}     → full permalink (Permalink)
+	//   {{ relref . "/blog/my-post" }}  → root-relative URL (RelPermalink)
+	//
+	// Both functions accept the same variadic arg pattern as Hugo so that
+	// the pipe form works:  {{ "/path" | ref . }}
+	//
+	// The closures capture b (the builder) and read b.pageIndex at call time.
+	// b.pageIndex is populated after content is loaded (before any rendering),
+	// so the lookup is always valid when a template executes.
+	eng.RegisterFunc("ref", func(args ...interface{}) (string, error) {
+		key := b.resolveRefKey(args)
+		if p := b.lookupPage(key); p != nil {
+			return p.Permalink, nil
+		}
+		return "/" + strings.Trim(key, "/") + "/", nil
+	})
+	eng.RegisterFunc("relref", func(args ...interface{}) (string, error) {
+		key := b.resolveRefKey(args)
+		if p := b.lookupPage(key); p != nil {
+			return p.RelPermalink, nil
+		}
+		return "/" + strings.Trim(key, "/") + "/", nil
 	})
 
 	// Give the engine the site base URL so {{ absURL "css/main.css" }} produces
@@ -674,8 +986,211 @@ func (b *SSGBuilder) loadTenantNavigation(site *template.SiteContext, settingsJS
 }
 
 // ---------------------------------------------------------------------------
+// F.2: Multi-menu helpers
+// ---------------------------------------------------------------------------
+
+// loadThemeMenus copies menus defined in theme.yaml into site.Menus for any
+// named menu not already populated by a higher-priority source (tenant nav).
+// Theme menus serve as the fallback default.
+func (b *SSGBuilder) loadThemeMenus(site *template.SiteContext) {
+	if b.activeThemeCfg == nil || len(b.activeThemeCfg.Menus) == 0 {
+		return
+	}
+	for menuName, items := range b.activeThemeCfg.Menus {
+		if _, exists := site.Menus[menuName]; exists {
+			// Higher-priority source (e.g. tenant nav) already owns this menu.
+			continue
+		}
+		// Copy and sort by Weight ascending.
+		copied := make([]template.MenuItem, len(items))
+		copy(copied, items)
+		sort.Slice(copied, func(i, j int) bool {
+			return copied[i].Weight < copied[j].Weight
+		})
+		site.Menus[menuName] = copied
+	}
+}
+
+// buildContentMenus scans published content front matter for `menu:` entries
+// and adds items to site.Menus for any named menu not already set.
+//
+// Front matter format (YAML):
+//
+//	menu:
+//	  main:
+//	    name: My Post
+//	    weight: 10
+//	  footer:
+//	    name: My Post
+//	    weight: 5
+//
+// Content-level items are only used when no higher-priority source (tenant nav
+// or explicit theme menu) owns the named menu.
+func (b *SSGBuilder) buildContentMenus(site *template.SiteContext, contents []ContentRecord) {
+	// Gather entries per named menu from all content frontmatter.
+	// Key: menu name → slice of items (to be sorted by weight then title).
+	gathered := make(map[string][]template.MenuItem)
+
+	for _, c := range contents {
+		if c.Slug == "" {
+			continue
+		}
+		rawMD, err := b.readContentFile(c)
+		if err != nil {
+			continue // no file on disk; nothing to parse
+		}
+		fm, _ := parseFrontMatter(rawMD)
+		menuVal, ok := fm["menu"]
+		if !ok {
+			continue
+		}
+		// menu: can be:
+		//   - a string: "main"                  → add to that menu with defaults
+		//   - a map[string]interface{}:          → key=menuName, value=attrs map
+		switch v := menuVal.(type) {
+		case string:
+			// Simple: menu: "main" — add with page title and no weight.
+			relPermalink := "/" + strings.Trim(c.Slug, "/") + "/"
+			gathered[v] = append(gathered[v], template.MenuItem{
+				Name: c.Title,
+				URL:  relPermalink,
+			})
+		case map[string]interface{}:
+			for menuName, attrVal := range v {
+				attrs, _ := attrVal.(map[string]interface{})
+				name := c.Title
+				weight := 0
+				url := "/" + strings.Trim(c.Slug, "/") + "/"
+				if attrs != nil {
+					if n, ok := attrs["name"].(string); ok && n != "" {
+						name = n
+					}
+					if w, ok := attrs["weight"]; ok {
+						switch wv := w.(type) {
+						case int:
+							weight = wv
+						case int64:
+							weight = int(wv)
+						case float64:
+							weight = int(wv)
+						}
+					}
+					if u, ok := attrs["url"].(string); ok && u != "" {
+						url = u
+					}
+				}
+				gathered[menuName] = append(gathered[menuName], template.MenuItem{
+					Name:   name,
+					URL:    url,
+					Weight: weight,
+				})
+			}
+		}
+	}
+
+	// Merge into site.Menus only for menus not already owned.
+	for menuName, items := range gathered {
+		if _, exists := site.Menus[menuName]; exists {
+			continue
+		}
+		sort.Slice(items, func(i, j int) bool {
+			if items[i].Weight != items[j].Weight {
+				return items[i].Weight < items[j].Weight
+			}
+			return items[i].Name < items[j].Name
+		})
+		site.Menus[menuName] = items
+	}
+}
+
+// ---------------------------------------------------------------------------
+// F.3: Page index — GetPage / ref / relref helpers
+// ---------------------------------------------------------------------------
+
+// buildPageIndex constructs a map of normalised slug → PageSummary for all
+// published content records.  Several key forms are indexed so that templates
+// can look up pages using any of the common Hugo patterns:
+//
+//   - "blog/my-post"    (bare slug, no leading slash)
+//   - "/blog/my-post"   (absolute root-relative path)
+//   - "/blog/my-post/"  (with trailing slash)
+func (b *SSGBuilder) buildPageIndex(contents []ContentRecord) map[string]*template.PageSummary {
+	idx := make(map[string]*template.PageSummary, len(contents))
+	for i := range contents {
+		c := &contents[i]
+		if c.Slug == "" {
+			continue
+		}
+		relPermalink := "/" + strings.Trim(c.Slug, "/") + "/"
+		summary := &template.PageSummary{
+			Title:        c.Title,
+			Slug:         c.Slug,
+			RelPermalink: relPermalink,
+			Permalink:    strings.TrimRight(b.baseURL, "/") + relPermalink,
+			Type:         c.Type,
+		}
+		// Index under several key forms.
+		bare := strings.Trim(c.Slug, "/")
+		idx[bare] = summary
+		idx["/"+bare] = summary
+		idx["/"+bare+"/"] = summary
+	}
+	return idx
+}
+
+// lookupPage finds a PageSummary in b.pageIndex by normalised key.
+// Returns nil when not found.
+func (b *SSGBuilder) lookupPage(key string) *template.PageSummary {
+	if b.pageIndex == nil {
+		return nil
+	}
+	// Try exact key first.
+	if p, ok := b.pageIndex[key]; ok {
+		return p
+	}
+	// Normalise and retry.
+	norm := "/" + strings.Trim(key, "/") + "/"
+	return b.pageIndex[norm]
+}
+
+// resolveRefKey extracts the path string from variadic ref/relref args.
+// Hugo template pipe appends the context as the FIRST argument and the
+// path as the SECOND, i.e.: {{ ref . "/path" }} → args = [ctx, "/path"].
+// A plain call {{ ref "/path" }} → args = ["/path"].
+func (b *SSGBuilder) resolveRefKey(args []interface{}) string {
+	// Walk args in reverse; take the last string value.
+	for i := len(args) - 1; i >= 0; i-- {
+		if s, ok := args[i].(string); ok {
+			return s
+		}
+	}
+	return ""
+}
+
+// ---------------------------------------------------------------------------
 // Content queries
 // ---------------------------------------------------------------------------
+
+// filterContentsByIDs returns the subset of records whose ID is in ids.
+// Used for incremental builds: structural data (section tree, page index,
+// menus) uses the full allContents slice, while single-page rendering uses
+// the filtered subset so only changed pages are re-written to disk.
+func filterContentsByIDs(all []ContentRecord, ids []uint64) []ContentRecord {
+	if len(ids) == 0 {
+		return all
+	}
+	idSet := make(map[uint64]struct{}, len(ids))
+	for _, id := range ids {
+		idSet[id] = struct{}{}
+	}
+	out := make([]ContentRecord, 0, len(ids))
+	for _, c := range all {
+		if _, ok := idSet[c.ID]; ok {
+			out = append(out, c)
+		}
+	}
+	return out
+}
 
 func (b *SSGBuilder) queryAllPublished() ([]ContentRecord, error) {
 	// Fast path: use pre-fetched data when available (builder DB-independence).
@@ -831,6 +1346,191 @@ func (b *SSGBuilder) buildSinglePages(site *template.SiteContext, contents []Con
 	return nil
 }
 
+// renderPageHTML is the core of the single-page rendering pipeline.
+// It loads the markdown content, processes front matter and shortcodes,
+// builds the PageContext, and calls the template engine.
+//
+// Parameters:
+//   - site: populated SiteContext (menus, taxonomies, page index, …)
+//   - allContents: full content slice for prev/next navigation links
+//   - idx: position of c in allContents (for prev/next); -1 disables nav links
+//   - c: content record to render
+//   - blurPaid: when true, paid blocks are replaced by blur/CTA HTML
+//
+// Returns the final HTML string produced by the template engine.
+// This method is used by both buildOneSinglePage (static build) and
+// DynamicRenderer (on-demand rendering for authenticated requests).
+func (b *SSGBuilder) renderPageHTML(
+	site *template.SiteContext,
+	allContents []ContentRecord,
+	idx int,
+	c ContentRecord,
+	blurPaid bool,
+) (string, error) {
+	rawMD, err := b.readContentFile(c)
+	if err != nil {
+		return "", fmt.Errorf("read content file: %w", err)
+	}
+
+	fmParams, mdBody := parseFrontMatter(rawMD)
+	rawMD = mdBody
+
+	// Fall back to front-matter when DB fields are empty.
+	if c.Title == "" {
+		if v, ok := fmParams["title"]; ok {
+			if s, ok := v.(string); ok && s != "" {
+				c.Title = s
+			}
+		}
+	}
+	if c.Excerpt == "" {
+		for _, key := range []string{"description", "summary", "excerpt"} {
+			if v, ok := fmParams[key]; ok {
+				if s, ok := v.(string); ok && s != "" {
+					c.Excerpt = s
+					break
+				}
+			}
+		}
+	}
+	if c.CoverImage == "" {
+		for _, key := range []string{"cover", "cover_image", "image", "featured_image"} {
+			if v, ok := fmParams[key]; ok {
+				if s, ok := v.(string); ok && s != "" {
+					c.CoverImage = s
+					break
+				}
+			}
+		}
+	}
+
+	processed, _ := b.processShortcodes(rawMD, site)
+	parsed := block.ParseAccessTags(processed)
+
+	hasPaidBlocks := false
+	hasPaidOnceBlocks := false
+	var tierSlugs []string
+	for _, sec := range parsed.Sections {
+		if sec.Access.Type == "paid" || sec.Access.Type == "paid_once" {
+			hasPaidBlocks = true
+		}
+		if sec.Access.Type == "paid_once" {
+			hasPaidOnceBlocks = true
+		}
+		if sec.Access.Tier != "" {
+			tierSlugs = append(tierSlugs, sec.Access.Tier)
+		}
+	}
+	_ = hasPaidOnceBlocks // used by caller via manifest; kept for future
+
+	var maxTierLevel uint
+	if len(tierSlugs) > 0 && b.tenantID > 0 {
+		if b.preFetched != nil && b.preFetched.TierLevels != nil {
+			for _, slug := range tierSlugs {
+				if lvl, ok := b.preFetched.TierLevels[slug]; ok && lvl > maxTierLevel {
+					maxTierLevel = lvl
+				}
+			}
+		} else if b.db != nil {
+			var maxLevel uint
+			b.db.Raw(`
+				SELECT COALESCE(MAX(tier_level), 0) FROM visitor_plans
+				WHERE tenant_id = ? AND slug IN ? AND status = 'active'
+			`, b.tenantID, tierSlugs).Scan(&maxLevel)
+			maxTierLevel = maxLevel
+		}
+	}
+	_ = maxTierLevel // used by manifest in static build; available for dynamic gating
+
+	contentHTML := b.renderSectionsToHTML(parsed.Sections, blurPaid)
+
+	publishedAt := time.Time{}
+	if c.PublishedAt != nil {
+		publishedAt = *c.PublishedAt
+	}
+
+	relPermalink := "/" + strings.Trim(c.Slug, "/") + "/"
+	permalink := strings.TrimRight(b.baseURL, "/") + relPermalink
+
+	secSlug := pageSection(c)
+	var currentSection *template.SectionContext
+	if b.sectionTree != nil {
+		if secNode, ok := b.sectionTree[secSlug]; ok {
+			sc := b.toSectionContext(secNode)
+			currentSection = &sc
+		}
+	}
+
+	ctx := &template.PageContext{
+		Site:       site,
+		Title:      c.Title,
+		Slug:       c.Slug,
+		Content:    htmltemplate.HTML(contentHTML),
+		RawContent: rawMD,
+		Excerpt:    c.Excerpt,
+		CoverImage: c.CoverImage,
+		Author: template.AuthorContext{
+			ID:          uint(c.AuthorID),
+			DisplayName: c.AuthorName,
+			AvatarURL:   c.AuthorAvatar,
+		},
+		Type:              c.Type,
+		PublishedAt:       publishedAt,
+		UpdatedAt:         c.UpdatedAt,
+		Categories:        c.Categories,
+		Tags:              c.Tags,
+		ReadTime:          estimateReadTime(rawMD),
+		Reactions:         c.Reactions,
+		CommentCount:      c.CommentCount,
+		Visibility:        c.Visibility,
+		RequiredTier:      c.RequiredTier,
+		HasPaidBlocks:     hasPaidBlocks,
+		HasBlurredContent: blurPaid && hasPaidBlocks,
+		Language:          c.Language,
+		Version:           c.Version,
+		Params:            make(map[string]interface{}),
+		Permalink:         permalink,
+		RelPermalink:      relPermalink,
+		Kind:              "page",
+		IsPage:            true,
+		Section:           secSlug,
+		CurrentSection:    currentSection,
+		Parent:            currentSection,
+	}
+
+	for k, v := range fmParams {
+		ctx.Params[k] = v
+	}
+
+	if taxDefs := b.activeTaxonomyDefs(); len(taxDefs) > 0 {
+		ctx.Taxonomies = b.pageCustomTaxonomies(fmParams, taxDefs)
+	}
+
+	// Prev / next navigation links (from allContents position).
+	if idx > 0 && idx < len(allContents) {
+		p := allContents[idx-1]
+		pa := time.Time{}
+		if p.PublishedAt != nil {
+			pa = *p.PublishedAt
+		}
+		ctx.NextPost = &template.PageSummary{Title: p.Title, Slug: p.Slug, PublishedAt: pa}
+	}
+	if idx >= 0 && idx < len(allContents)-1 {
+		n := allContents[idx+1]
+		na := time.Time{}
+		if n.PublishedAt != nil {
+			na = *n.PublishedAt
+		}
+		ctx.PrevPost = &template.PageSummary{Title: n.Title, Slug: n.Slug, PublishedAt: na}
+	}
+
+	layoutName := resolveLayout(b.engine,
+		c.Type+"/single.html",
+		"_default/single.html",
+	)
+	return b.engine.Render(layoutName, ctx)
+}
+
 // buildOneSinglePage renders a single content page. Isolated with defer/recover
 // so a template panic in one page cannot crash the build loop.
 //
@@ -941,6 +1641,16 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 	relPermalink := "/" + strings.Trim(c.Slug, "/") + "/"
 	permalink := strings.TrimRight(b.baseURL, "/") + relPermalink
 
+	// Resolve section context for this page.
+	secSlug := pageSection(c)
+	var currentSection *template.SectionContext
+	if b.sectionTree != nil {
+		if secNode, ok := b.sectionTree[secSlug]; ok {
+			sc := b.toSectionContext(secNode)
+			currentSection = &sc
+		}
+	}
+
 	ctx := &template.PageContext{
 		Site:       site,
 		Title:      c.Title,
@@ -973,12 +1683,21 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 		RelPermalink: relPermalink,
 		Kind:         "page",
 		IsPage:       true,
+		// Section fields
+		Section:        secSlug,
+		CurrentSection: currentSection,
+		Parent:         currentSection, // Hugo alias: .Parent == .CurrentSection for pages
 	}
 
 	// Merge front-matter params into ctx.Params.
 	// DB-level fields (title, slug, etc.) take precedence over front matter.
 	for k, v := range fmParams {
 		ctx.Params[k] = v
+	}
+
+	// Populate custom taxonomy terms for this page (e.g. .Taxonomies.series).
+	if taxDefs := b.activeTaxonomyDefs(); len(taxDefs) > 0 {
+		ctx.Taxonomies = b.pageCustomTaxonomies(fmParams, taxDefs)
 	}
 
 	// Prev / next links
@@ -1146,6 +1865,17 @@ func (b *SSGBuilder) buildListPages(site *template.SiteContext, contents []Conte
 	homeRelPermalink := "/"
 	homePermalink := strings.TrimRight(b.baseURL, "/") + "/"
 
+	// Resolve root section context once; used for all paginated list pages.
+	var rootSectionCtx *template.SectionContext
+	var rootChildSections []template.SectionContext
+	if b.sectionTree != nil {
+		if root, ok := b.sectionTree[""]; ok {
+			sc := b.toSectionContext(root)
+			rootSectionCtx = &sc
+			rootChildSections = sc.Sections
+		}
+	}
+
 	for page := 1; page <= totalPages; page++ {
 		start := (page - 1) * b.perPage
 		end := start + b.perPage
@@ -1156,18 +1886,21 @@ func (b *SSGBuilder) buildListPages(site *template.SiteContext, contents []Conte
 		paginator := b.buildPaginator(page, totalPages, "")
 
 		if page == 1 {
+
 			// Homepage context — Kind = "home"
 			homeCtx := &template.ListContext{
-				Site:         site,
-				Title:        site.Title,
-				Excerpt:      site.Description,
-				CoverImage:   site.Cover,
-				Pages:        summaries[start:end],
-				Paginator:    paginator,
-				Kind:         "home",
-				IsHome:       true,
-				Permalink:    homePermalink,
-				RelPermalink: homeRelPermalink,
+				Site:           site,
+				Title:          site.Title,
+				Excerpt:        site.Description,
+				CoverImage:     site.Cover,
+				Pages:          summaries[start:end],
+				Paginator:      paginator,
+				Kind:           "home",
+				IsHome:         true,
+				Permalink:      homePermalink,
+				RelPermalink:   homeRelPermalink,
+				CurrentSection: rootSectionCtx,
+				Sections:       rootChildSections,
 			}
 
 			// Homepage: render with dedicated index template (fallback to list).
@@ -1186,16 +1919,18 @@ func (b *SSGBuilder) buildListPages(site *template.SiteContext, contents []Conte
 			// Always write a /list/ stable copy using the list template so
 			// paginated browsing from /list/page/2/ etc. has a consistent root.
 			listCtx := &template.ListContext{
-				Site:         site,
-				Title:        site.Title,
-				Excerpt:      site.Description,
-				CoverImage:   site.Cover,
-				Pages:        summaries[start:end],
-				Paginator:    paginator,
-				Kind:         "section",
-				IsSection:    true,
-				Permalink:    strings.TrimRight(b.baseURL, "/") + "/list/",
-				RelPermalink: "/list/",
+				Site:           site,
+				Title:          site.Title,
+				Excerpt:        site.Description,
+				CoverImage:     site.Cover,
+				Pages:          summaries[start:end],
+				Paginator:      paginator,
+				Kind:           "section",
+				IsSection:      true,
+				Permalink:      strings.TrimRight(b.baseURL, "/") + "/list/",
+				RelPermalink:   "/list/",
+				CurrentSection: rootSectionCtx,
+				Sections:       rootChildSections,
 			}
 			listOut, err := b.engine.Render(listTemplate, listCtx)
 			if err != nil {
@@ -1207,16 +1942,18 @@ func (b *SSGBuilder) buildListPages(site *template.SiteContext, contents []Conte
 		} else {
 			pagePermalink := fmt.Sprintf("/page/%d/", page)
 			ctx := &template.ListContext{
-				Site:         site,
-				Title:        site.Title,
-				Excerpt:      site.Description,
-				CoverImage:   site.Cover,
-				Pages:        summaries[start:end],
-				Paginator:    paginator,
-				Kind:         "section",
-				IsSection:    true,
-				Permalink:    strings.TrimRight(b.baseURL, "/") + pagePermalink,
-				RelPermalink: pagePermalink,
+				Site:           site,
+				Title:          site.Title,
+				Excerpt:        site.Description,
+				CoverImage:     site.Cover,
+				Pages:          summaries[start:end],
+				Paginator:      paginator,
+				Kind:           "section",
+				IsSection:      true,
+				Permalink:      strings.TrimRight(b.baseURL, "/") + pagePermalink,
+				RelPermalink:   pagePermalink,
+				CurrentSection: rootSectionCtx,
+				Sections:       rootChildSections,
 			}
 			out, err := b.engine.Render(listTemplate, ctx)
 			if err != nil {
@@ -1229,6 +1966,559 @@ func (b *SSGBuilder) buildListPages(site *template.SiteContext, contents []Conte
 		}
 	}
 	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Section list pages
+// ---------------------------------------------------------------------------
+
+// buildSectionListPages generates a paginated list page for every non-root
+// section in the section tree.  For example, if the site has a "blog" section,
+// this produces:
+//
+//	/blog/index.html
+//	/blog/page/2/index.html
+//	...
+//
+// The section node's metadata (Title / Description / CoverImage) takes
+// precedence over site-level defaults, implementing the config priority:
+//
+//	branch bundle frontmatter > tenant settings > theme defaults
+//
+// Returns the total number of HTML files written.
+func (b *SSGBuilder) buildSectionListPages(site *template.SiteContext) (int, error) {
+	if b.sectionTree == nil {
+		return 0, nil
+	}
+
+	const listTemplate = "_default/list.html"
+
+	written := 0
+
+	// Collect non-root section slugs in sorted order for deterministic output.
+	slugs := make([]string, 0, len(b.sectionTree))
+	for slug := range b.sectionTree {
+		if slug != "" {
+			slugs = append(slugs, slug)
+		}
+	}
+	sort.Strings(slugs)
+
+	for _, secSlug := range slugs {
+		node := b.sectionTree[secSlug]
+
+		// Collect all pages that belong to this section or any of its
+		// descendants so the section list is comprehensive.
+		allPages := b.collectSectionPages(node)
+		if len(allPages) == 0 {
+			continue // empty section — skip (avoids orphan directory)
+		}
+
+		// Sort pages by published_at desc.
+		sort.Slice(allPages, func(i, j int) bool {
+			return allPages[i].PublishedAt.After(allPages[j].PublishedAt)
+		})
+
+		totalPages := int(math.Ceil(float64(len(allPages)) / float64(b.perPage)))
+		if totalPages == 0 {
+			totalPages = 1
+		}
+
+		// Metadata: branch bundle > tenant site settings.
+		title := node.Title
+		if title == "" {
+			title = site.Title
+		}
+		description := node.Description
+		if description == "" {
+			description = site.Description
+		}
+		coverImage := node.CoverImage
+		if coverImage == "" {
+			coverImage = site.Cover
+		}
+
+		sc := b.toSectionContext(node)
+		sectionCtxPtr := &sc
+
+		// Layout lookup: layouts/{secSlug}/list.html → layouts/section/list.html → _default/list.html
+		layoutName := resolveLayout(b.engine,
+			secSlug+"/list.html",
+			"section/list.html",
+			listTemplate,
+		)
+
+		for page := 1; page <= totalPages; page++ {
+			start := (page - 1) * b.perPage
+			end := start + b.perPage
+			if end > len(allPages) {
+				end = len(allPages)
+			}
+
+			secRelPermalink := "/" + strings.Trim(secSlug, "/") + "/"
+			var relPermalink string
+			if page == 1 {
+				relPermalink = secRelPermalink
+			} else {
+				relPermalink = fmt.Sprintf("%spage/%d/", secRelPermalink, page)
+			}
+
+			paginator := b.buildPaginator(page, totalPages, secSlug)
+
+			ctx := &template.ListContext{
+				Site:           site,
+				Title:          title,
+				Slug:           secSlug,
+				Excerpt:        description,
+				CoverImage:     coverImage,
+				Pages:          allPages[start:end],
+				Paginator:      paginator,
+				Kind:           "section",
+				IsSection:      true,
+				Permalink:      strings.TrimRight(b.baseURL, "/") + relPermalink,
+				RelPermalink:   relPermalink,
+				CurrentSection: sectionCtxPtr,
+				Sections:       sc.Sections,
+			}
+
+			out, err := b.engine.Render(layoutName, ctx)
+			if err != nil {
+				return written, fmt.Errorf("render section %q page %d: %w", secSlug, page, err)
+			}
+
+			var outPath string
+			if page == 1 {
+				outPath = filepath.Join(b.outputDir, filepath.FromSlash(secSlug), "index.html")
+			} else {
+				outPath = filepath.Join(b.outputDir, filepath.FromSlash(secSlug), "page", fmt.Sprintf("%d", page), "index.html")
+			}
+			if err := writeFile(outPath, out); err != nil {
+				return written, err
+			}
+			written++
+		}
+	}
+
+	return written, nil
+}
+
+// collectSectionPages gathers all PageSummary entries from a section node and
+// all its descendant nodes recursively.  This gives a section list page its
+// "full subtree" page set (matching Hugo's behaviour where /blog/ lists all
+// pages under blog/, including blog/tutorials/).
+func (b *SSGBuilder) collectSectionPages(node *sectionNode) []template.PageSummary {
+	out := make([]template.PageSummary, len(node.Pages))
+	copy(out, node.Pages)
+	for _, child := range node.Children {
+		out = append(out, b.collectSectionPages(child)...)
+	}
+	return out
+}
+
+// ---------------------------------------------------------------------------
+// Custom taxonomy (theme-defined beyond built-in categories/tags)
+// ---------------------------------------------------------------------------
+
+// builtinTaxonomySingulars is the set of singular forms that map to the
+// built-in category/tag pipeline.  They are excluded from custom taxonomy
+// scanning so we don't double-process them.
+var builtinTaxonomySingulars = map[string]bool{
+	"tag": true, "tags": true,
+	"category": true, "categories": true,
+}
+
+// slugifyTerm converts a taxonomy term display name into a URL-safe slug.
+//
+//	"Go Basics"     → "go-basics"
+//	"C++ Advanced"  → "c-advanced"
+//	"  Vue.js  "    → "vuejs"
+func slugifyTerm(name string) string {
+	var buf strings.Builder
+	prevDash := true // suppress leading dash
+	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			buf.WriteRune(r)
+			prevDash = false
+		default:
+			if !prevDash {
+				buf.WriteByte('-')
+				prevDash = true
+			}
+		}
+	}
+	s := buf.String()
+	return strings.TrimRight(s, "-")
+}
+
+// taxTermAccum accumulates pages per taxonomy term during a build scan.
+type taxTermAccum struct {
+	name  string // original display name (first-seen wins)
+	pages []template.PageSummary
+}
+
+// activeTaxonomyDefs returns the custom taxonomy definitions from the active
+// theme config, excluding built-in categories and tags.
+// Returns nil when no custom taxonomies are configured.
+func (b *SSGBuilder) activeTaxonomyDefs() map[string]string {
+	if b.activeThemeCfg == nil || len(b.activeThemeCfg.Taxonomies) == 0 {
+		return nil
+	}
+	defs := make(map[string]string, len(b.activeThemeCfg.Taxonomies))
+	for singular, plural := range b.activeThemeCfg.Taxonomies {
+		s := strings.ToLower(strings.TrimSpace(singular))
+		p := strings.ToLower(strings.TrimSpace(plural))
+		if s == "" || p == "" {
+			continue
+		}
+		if builtinTaxonomySingulars[s] || builtinTaxonomySingulars[p] {
+			continue
+		}
+		defs[s] = p
+	}
+	return defs
+}
+
+// extractCustomTaxonomies scans all content records, reads their front matter,
+// and groups pages by taxonomy term.
+//
+// Returns a two-level map: plural → (term-slug → accum).
+// The outer key is the plural URL form (e.g. "series").
+// The inner key is the slugified term (e.g. "go-basics").
+func (b *SSGBuilder) extractCustomTaxonomies(
+	contents []ContentRecord,
+	defs map[string]string, // singular → plural
+) map[string]map[string]*taxTermAccum {
+	// Build a set of all singular names so we can match against frontmatter keys.
+	// We look up both the singular and plural key in frontmatter for flexibility:
+	//   series: ["Go Basics"]  — singular (Hugo style)
+	//   series: "Go Basics"    — single string
+	//   authors: ["Alice"]     — plural key also accepted
+	pluralToSingular := make(map[string]string, len(defs))
+	for singular, plural := range defs {
+		pluralToSingular[plural] = singular
+	}
+
+	// result: plural → termSlug → accum
+	result := make(map[string]map[string]*taxTermAccum, len(defs))
+	for _, plural := range defs {
+		result[plural] = make(map[string]*taxTermAccum)
+	}
+
+	for _, c := range contents {
+		if isBranchBundle(c) {
+			continue
+		}
+
+		// Read frontmatter — expensive but unavoidable for custom taxonomies since
+		// these fields are not stored in the DB.  The file is also read by
+		// buildOneSinglePage later; we accept the double-read to keep Build()
+		// simple.  A future optimisation could cache parsed front matter.
+		rawMD, err := b.readContentFile(c)
+		if err != nil {
+			continue
+		}
+		fm, _ := parseFrontMatter(rawMD)
+		if len(fm) == 0 {
+			continue
+		}
+
+		// Build page summary once; reused across multiple taxonomies.
+		var summary *template.PageSummary
+		makeSummary := func() *template.PageSummary {
+			if summary != nil {
+				return summary
+			}
+			pa := time.Time{}
+			if c.PublishedAt != nil {
+				pa = *c.PublishedAt
+			}
+			relPermalink := "/" + strings.Trim(c.Slug, "/") + "/"
+			s := &template.PageSummary{
+				Title:        c.Title,
+				Slug:         c.Slug,
+				Excerpt:      c.Excerpt,
+				CoverImage:   c.CoverImage,
+				Author:       template.AuthorContext{ID: uint(c.AuthorID), DisplayName: c.AuthorName, AvatarURL: c.AuthorAvatar},
+				PublishedAt:  pa,
+				ReadTime:     estimateReadTime(c.Excerpt),
+				Type:         c.Type,
+				Permalink:    strings.TrimRight(b.baseURL, "/") + relPermalink,
+				RelPermalink: relPermalink,
+				Categories:   c.Categories,
+				Tags:         c.Tags,
+			}
+			summary = s
+			return s
+		}
+
+		// Try both singular and plural key names for each taxonomy.
+		for singular, plural := range defs {
+			termNames := extractStringSlice(fm, singular)
+			if len(termNames) == 0 {
+				termNames = extractStringSlice(fm, plural)
+			}
+			for _, name := range termNames {
+				name = strings.TrimSpace(name)
+				if name == "" {
+					continue
+				}
+				slug := slugifyTerm(name)
+				if slug == "" {
+					continue
+				}
+				bySlug := result[plural]
+				if bySlug[slug] == nil {
+					bySlug[slug] = &taxTermAccum{name: name}
+				}
+				ps := *makeSummary()
+				bySlug[slug].pages = append(bySlug[slug].pages, ps)
+			}
+		}
+	}
+	return result
+}
+
+// extractStringSlice reads a frontmatter value that may be either
+// a []interface{} (YAML list) or a plain string, and returns []string.
+func extractStringSlice(fm map[string]interface{}, key string) []string {
+	v, ok := fm[key]
+	if !ok {
+		return nil
+	}
+	switch val := v.(type) {
+	case string:
+		if val != "" {
+			return []string{val}
+		}
+	case []interface{}:
+		out := make([]string, 0, len(val))
+		for _, item := range val {
+			if s, ok := item.(string); ok && s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	case []string:
+		return val
+	}
+	return nil
+}
+
+// buildCustomTaxonomyPages generates Hugo-compatible taxonomy pages for every
+// custom taxonomy declared in the active theme's Taxonomies map.
+//
+// For each taxonomy (e.g. "series") it produces:
+//
+//	/{plural}/            — taxonomy list page  (Kind="taxonomy") listing all terms
+//	/{plural}/{term}/     — taxonomy term page  (Kind="term")    listing pages in that term
+//
+// It also populates site.Taxonomies so templates can enumerate all terms via
+// .Site.Taxonomies.series, etc.
+func (b *SSGBuilder) buildCustomTaxonomyPages(site *template.SiteContext, contents []ContentRecord) error {
+	defs := b.activeTaxonomyDefs()
+	if len(defs) == 0 {
+		return nil // no custom taxonomies configured
+	}
+
+	rawData := b.extractCustomTaxonomies(contents, defs)
+
+	// Initialise site-level taxonomy map.
+	if site.Taxonomies == nil {
+		site.Taxonomies = make(map[string][]template.TaxonomyTerm, len(defs))
+	}
+
+	const defaultListTmpl = "_default/list.html"
+
+	// Iterate in deterministic order.
+	plurals := make([]string, 0, len(defs))
+	for _, p := range defs {
+		plurals = append(plurals, p)
+	}
+	sort.Strings(plurals)
+
+	for _, plural := range plurals {
+		bySlug := rawData[plural]
+		if len(bySlug) == 0 {
+			continue // no content uses this taxonomy
+		}
+
+		// Sort terms by name for stable output.
+		termSlugs := make([]string, 0, len(bySlug))
+		for s := range bySlug {
+			termSlugs = append(termSlugs, s)
+		}
+		sort.Strings(termSlugs)
+
+		// Build the full TaxonomyTerm slice for .Site.Taxonomies.
+		siteTerms := make([]template.TaxonomyTerm, 0, len(termSlugs))
+		for _, termSlug := range termSlugs {
+			acc := bySlug[termSlug]
+			relPermalink := "/" + plural + "/" + termSlug + "/"
+			siteTerms = append(siteTerms, template.TaxonomyTerm{
+				Name:         acc.name,
+				Slug:         termSlug,
+				Count:        len(acc.pages),
+				RelPermalink: relPermalink,
+				Permalink:    strings.TrimRight(b.baseURL, "/") + relPermalink,
+			})
+		}
+		site.Taxonomies[plural] = siteTerms
+
+		// --- Taxonomy list page: /{plural}/ ---
+		//
+		// Layout lookup (Hugo-compatible):
+		//   layouts/{plural}/list.html
+		//   layouts/taxonomy/list.html
+		//   layouts/_default/list.html
+		taxListLayout := resolveLayout(b.engine,
+			plural+"/list.html",
+			"taxonomy/list.html",
+			defaultListTmpl,
+		)
+		taxRelPermalink := "/" + plural + "/"
+		taxListCtx := &template.ListContext{
+			Site:         site,
+			Title:        strings.Title(plural), //nolint:staticcheck // acceptable for display names
+			Excerpt:      site.Description,
+			Slug:         plural,
+			Taxonomy:     plural,
+			Kind:         "taxonomy",
+			IsSection:    true,
+			RelPermalink: taxRelPermalink,
+			Permalink:    strings.TrimRight(b.baseURL, "/") + taxRelPermalink,
+			Terms:        siteTerms,
+		}
+		taxListOut, err := b.engine.Render(taxListLayout, taxListCtx)
+		if err != nil {
+			return fmt.Errorf("render taxonomy list %q: %w", plural, err)
+		}
+		if err := writeFile(filepath.Join(b.outputDir, plural, "index.html"), taxListOut); err != nil {
+			return err
+		}
+
+		// --- Taxonomy term pages: /{plural}/{term}/ ---
+		//
+		// Layout lookup (Hugo-compatible):
+		//   layouts/{plural}/terms.html
+		//   layouts/taxonomy/terms.html
+		//   layouts/_default/list.html
+		termLayout := resolveLayout(b.engine,
+			plural+"/terms.html",
+			"taxonomy/terms.html",
+			defaultListTmpl,
+		)
+
+		for _, termSlug := range termSlugs {
+			acc := bySlug[termSlug]
+
+			// Sort term pages by published_at desc.
+			sort.Slice(acc.pages, func(i, j int) bool {
+				return acc.pages[i].PublishedAt.After(acc.pages[j].PublishedAt)
+			})
+
+			totalPages := int(math.Ceil(float64(len(acc.pages)) / float64(b.perPage)))
+			if totalPages == 0 {
+				totalPages = 1
+			}
+
+			termRelPermalink := "/" + plural + "/" + termSlug + "/"
+
+			for page := 1; page <= totalPages; page++ {
+				start := (page - 1) * b.perPage
+				end := start + b.perPage
+				if end > len(acc.pages) {
+					end = len(acc.pages)
+				}
+
+				var relPermalink string
+				if page == 1 {
+					relPermalink = termRelPermalink
+				} else {
+					relPermalink = fmt.Sprintf("%spage/%d/", termRelPermalink, page)
+				}
+
+				termCtx := &template.ListContext{
+					Site:         site,
+					Title:        acc.name,
+					Excerpt:      site.Description,
+					Slug:         plural + "/" + termSlug,
+					Pages:        acc.pages[start:end],
+					Paginator:    b.buildPaginator(page, totalPages, plural+"/"+termSlug),
+					Term:         acc.name,
+					Taxonomy:     plural,
+					Kind:         "term",
+					IsSection:    true,
+					RelPermalink: relPermalink,
+					Permalink:    strings.TrimRight(b.baseURL, "/") + relPermalink,
+				}
+
+				out, err := b.engine.Render(termLayout, termCtx)
+				if err != nil {
+					return fmt.Errorf("render taxonomy term %q/%q page %d: %w", plural, termSlug, page, err)
+				}
+
+				var outPath string
+				if page == 1 {
+					outPath = filepath.Join(b.outputDir, plural, termSlug, "index.html")
+				} else {
+					outPath = filepath.Join(b.outputDir, plural, termSlug, "page", fmt.Sprintf("%d", page), "index.html")
+				}
+				if err := writeFile(outPath, out); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
+// pageCustomTaxonomies returns the TaxonomyTerm slices for a single page's
+// custom taxonomy membership.  The returned map is keyed by plural form.
+// It reads front matter from rawFM (already parsed by the caller).
+func (b *SSGBuilder) pageCustomTaxonomies(
+	rawFM map[string]interface{},
+	defs map[string]string, // singular → plural (from activeTaxonomyDefs)
+) map[string][]template.TaxonomyTerm {
+	if len(defs) == 0 || len(rawFM) == 0 {
+		return nil
+	}
+	result := make(map[string][]template.TaxonomyTerm)
+	for singular, plural := range defs {
+		names := extractStringSlice(rawFM, singular)
+		if len(names) == 0 {
+			names = extractStringSlice(rawFM, plural)
+		}
+		if len(names) == 0 {
+			continue
+		}
+		terms := make([]template.TaxonomyTerm, 0, len(names))
+		for _, name := range names {
+			name = strings.TrimSpace(name)
+			if name == "" {
+				continue
+			}
+			slug := slugifyTerm(name)
+			if slug == "" {
+				continue
+			}
+			relPermalink := "/" + plural + "/" + slug + "/"
+			terms = append(terms, template.TaxonomyTerm{
+				Name:         name,
+				Slug:         slug,
+				RelPermalink: relPermalink,
+				Permalink:    strings.TrimRight(b.baseURL, "/") + relPermalink,
+			})
+		}
+		if len(terms) > 0 {
+			result[plural] = terms
+		}
+	}
+	if len(result) == 0 {
+		return nil
+	}
+	return result
 }
 
 // ---------------------------------------------------------------------------
