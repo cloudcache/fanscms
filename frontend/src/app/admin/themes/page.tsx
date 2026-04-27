@@ -158,7 +158,8 @@ function UploadModal({
     } catch (err) {
       clearInterval(progressTimer);
       console.error('Theme upload failed:', err);
-      setError('上传失败，请检查主题包格式后重试');
+      const msg = err instanceof Error ? err.message : '上传失败，请检查主题包格式后重试';
+      setError(msg);
       setUploading(false);
       setProgress(0);
     }

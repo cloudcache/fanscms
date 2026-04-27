@@ -13,7 +13,6 @@ import (
 	"cms/pkg/tenantfs"
 
 	"github.com/gin-gonic/gin"
-	"gopkg.in/yaml.v3"
 	"gorm.io/gorm"
 )
 
@@ -144,7 +143,8 @@ func (h *ThemeHandler) SetActiveTheme(c *gin.Context) {
 
 // UploadTheme handles POST /admin/themes/upload
 // Accepts a multipart zip file. The dir_name is derived from the zip filename
-// (strip the .zip extension). The zip must contain a top-level theme.yaml.
+// (strip the .zip extension). The zip must contain a top-level theme descriptor:
+// theme.toml (Hugo community themes), theme.yaml, or theme.yml.
 func (h *ThemeHandler) UploadTheme(c *gin.Context) {
 	if h.themesDir == "" {
 		response.InternalError(c, "themes directory not configured")
@@ -192,11 +192,13 @@ func (h *ThemeHandler) UploadTheme(c *gin.Context) {
 		return
 	}
 
-	// Reload theme config to return it
-	cfgPath := filepath.Join(h.themesDir, dirName, "theme.yaml")
-	data, _ := os.ReadFile(cfgPath)
-	var tc ThemeConfig
-	_ = yaml.Unmarshal(data, &tc)
+	// Reload theme config using the multi-format loader so theme.toml themes
+	// are also correctly parsed and returned to the caller.
+	tc, err := loadThemeDescriptor(filepath.Join(h.themesDir, dirName))
+	if err != nil {
+		// This should not happen — extractThemeZip already verified a descriptor exists.
+		tc = &ThemeConfig{}
+	}
 	tc.DirName = dirName
 	if tc.Name == "" {
 		tc.Name = dirName
@@ -221,8 +223,8 @@ func (h *ThemeHandler) DeleteTheme(c *gin.Context) {
 	}
 
 	themePath := filepath.Join(h.themesDir, dirName)
-	// Verify it's actually a theme directory (must contain theme.yaml)
-	if _, err := os.Stat(filepath.Join(themePath, "theme.yaml")); err != nil {
+	// Verify it's actually a theme directory (must contain a theme descriptor).
+	if _, err := findThemeDescriptorPath(themePath); err != nil {
 		response.NotFound(c, "主题不存在: "+dirName)
 		return
 	}
@@ -235,8 +237,24 @@ func (h *ThemeHandler) DeleteTheme(c *gin.Context) {
 	response.Success(c, gin.H{"dir_name": dirName, "deleted": true})
 }
 
+// themeDescriptorNames is the ordered list of recognised theme descriptor filenames.
+// theme.toml is listed first because most Hugo community themes use it.
+var themeDescriptorNames = []string{"theme.toml", "theme.yaml", "theme.yml"}
+
+// isThemeDescriptor reports whether name is a recognised theme descriptor filename.
+func isThemeDescriptor(name string) bool {
+	for _, d := range themeDescriptorNames {
+		if name == d {
+			return true
+		}
+	}
+	return false
+}
+
 // extractThemeZip extracts a theme zip into {themesDir}/{dirName}/.
-// Validates that the zip root contains theme.yaml before extracting.
+// Validates that the zip root contains a theme descriptor (theme.toml, theme.yaml,
+// or theme.yml) before extracting.  Handles the common case where packaging tools
+// wrap all files inside a top-level directory inside the zip.
 func extractThemeZip(zipPath, dirName, themesDir string) error {
 	r, err := zip.OpenReader(zipPath)
 	if err != nil {
@@ -244,30 +262,32 @@ func extractThemeZip(zipPath, dirName, themesDir string) error {
 	}
 	defer r.Close()
 
-	// Detect optional top-level directory prefix in the zip (some tools wrap in a folder)
+	// Detect optional top-level directory prefix in the zip.
+	// GitHub's "Download ZIP" button, for example, wraps everything under
+	// "<repo>-<branch>/" — we strip that prefix transparently.
 	prefix := ""
 	for _, f := range r.File {
 		parts := strings.SplitN(filepath.ToSlash(f.Name), "/", 2)
-		if len(parts) == 2 && parts[1] == "theme.yaml" {
+		if len(parts) == 2 && isThemeDescriptor(parts[1]) {
 			prefix = parts[0] + "/"
 			break
 		}
-		if f.Name == "theme.yaml" {
-			break // no prefix
+		if isThemeDescriptor(f.Name) {
+			break // descriptor at zip root, no prefix to strip
 		}
 	}
 
-	// Confirm theme.yaml exists
-	hasThemeYAML := false
+	// Confirm a theme descriptor exists after stripping the prefix.
+	hasDescriptor := false
 	for _, f := range r.File {
 		name := strings.TrimPrefix(filepath.ToSlash(f.Name), prefix)
-		if name == "theme.yaml" {
-			hasThemeYAML = true
+		if isThemeDescriptor(name) {
+			hasDescriptor = true
 			break
 		}
 	}
-	if !hasThemeYAML {
-		return fmt.Errorf("zip 包中未找到 theme.yaml，请确认这是一个有效的主题包")
+	if !hasDescriptor {
+		return fmt.Errorf("zip 包中未找到主题描述文件（theme.toml / theme.yaml / theme.yml），请确认这是一个有效的主题包")
 	}
 
 	dst := filepath.Join(themesDir, dirName)

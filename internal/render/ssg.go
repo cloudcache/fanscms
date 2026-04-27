@@ -1546,7 +1546,12 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 
 	rawMD, err := b.readContentFile(c)
 	if err != nil {
-		return fmt.Errorf("read content file: %w", err)
+		// Graceful degradation: if the block file is missing or unreadable, render
+		// the page with an empty body rather than leaving no static file at all.
+		// Without this, the content would appear in the list page (included in
+		// allContents) but clicking through would return a 404.
+		log.Printf("[ssg] warn: content %q has no readable block file (%v) — rendering empty body", c.Slug, err)
+		rawMD = ""
 	}
 
 	// Parse Hugo-style front matter (YAML/TOML/JSON).
