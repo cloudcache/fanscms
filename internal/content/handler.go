@@ -246,16 +246,22 @@ func (h *ContentHandler) UpdateContentStatus(c *gin.Context) {
 		return
 	}
 
-	// Trigger an SSG rebuild whenever the content's published state changes:
-	//   published → * (unpublish): list/taxonomy pages must be regenerated to remove the entry.
-	//   * → published  (publish):  the new single page + list updates must be rendered.
-	// An incremental build with the content ID is sufficient; even incremental builds
-	// always regenerate list/taxonomy pages from the full set of currently-published content.
+	// Trigger an SSG rebuild whenever the content's published state changes.
 	wasPublished := oldStatus == "published"
 	isPublished := content.Status == "published"
 	if (wasPublished || isPublished) && h.buildPublisher != nil {
-		h.buildPublisher.PublishBuild(c.Request.Context(), content.TenantID, "publish",
-			build.WithContentIDs([]uint64{content.ID}))
+		if wasPublished && !isPublished {
+			// Unpublish: the old static page file must be removed from the output.
+			// A full rebuild replaces the entire output directory (atomic swap),
+			// which is the only safe way to delete the stale single-page HTML.
+			h.buildPublisher.PublishBuild(c.Request.Context(), content.TenantID, "unpublish",
+				build.WithFullRebuild())
+		} else {
+			// Publish / re-publish: incremental is enough — list pages are always
+			// rebuilt from the full published set, so no stale entries remain.
+			h.buildPublisher.PublishBuild(c.Request.Context(), content.TenantID, "publish",
+				build.WithContentIDs([]uint64{content.ID}))
+		}
 	}
 
 	response.Success(c, content)
@@ -316,12 +322,20 @@ func (h *ContentHandler) BatchUpdateContentStatus(c *gin.Context) {
 	}
 
 	if h.buildPublisher != nil {
+		// If ANY item in the batch was unpublished, a full rebuild is needed to
+		// remove stale static files.  Otherwise an incremental build suffices.
+		anyUnpublished := req.Status != "published"
 		for tenantID, contentIDs := range affectedByTenant {
 			if len(contentIDs) == 0 {
 				continue
 			}
-			h.buildPublisher.PublishBuild(c.Request.Context(), tenantID, "batch_publish",
-				build.WithContentIDs(contentIDs))
+			if anyUnpublished {
+				h.buildPublisher.PublishBuild(c.Request.Context(), tenantID, "batch_unpublish",
+					build.WithFullRebuild())
+			} else {
+				h.buildPublisher.PublishBuild(c.Request.Context(), tenantID, "batch_publish",
+					build.WithContentIDs(contentIDs))
+			}
 		}
 	}
 

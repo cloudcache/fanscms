@@ -55,10 +55,7 @@
       </div>
       {{ end }}
 
-      <div class="article-reactions">
-        <span class="reaction">&#128077; {{ .Reactions.Like }}</span>
-        <span class="reaction">&#128172; {{ .CommentCount }}</span>
-      </div>
+      {{ template "partials/reactions.html" . }}
 
       <nav class="article-nav">
         {{ if .PrevPost }}

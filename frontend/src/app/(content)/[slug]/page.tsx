@@ -9,6 +9,7 @@ import Avatar from '@/components/Avatar';
 import MarkdownRenderer from '@/components/MarkdownRenderer';
 import ReactionBar from '@/components/ReactionBar';
 import CommentSection from '@/components/CommentSection';
+import { useAuth } from '@/lib/auth-context';
 import type { Content, ApiResponse } from '@/types';
 
 function estimateReadTime(text: string): number {
@@ -64,11 +65,14 @@ function NotFound() {
 export default function ArticlePage() {
   const params = useParams();
   const slug = params.slug as string;
+  const { isLoggedIn, user } = useAuth();
 
   const [content, setContent] = useState<Content | null>(null);
   const [markdown, setMarkdown] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
+  const [isFollowing, setIsFollowing] = useState(false);
+  const [followLoading, setFollowLoading] = useState(false);
 
   useEffect(() => {
     if (!slug) return;
@@ -82,6 +86,10 @@ export default function ArticlePage() {
         ]);
         setContent(metaRes.data);
         setMarkdown(mdRes.data?.content ?? '');
+        // Set page title for sharing
+        if (metaRes.data?.title) {
+          document.title = metaRes.data.title;
+        }
       } catch (err: any) {
         if (err?.code === 404 || err?.code === 40400) {
           setNotFound(true);
@@ -93,6 +101,34 @@ export default function ArticlePage() {
 
     fetchData();
   }, [slug]);
+
+  // Check follow status once content and auth are both ready
+  useEffect(() => {
+    if (!isLoggedIn || !content?.author?.id) return;
+    // Don't show follow button for own content
+    if (user?.id === content.author.id) return;
+    api.isFollowing(String(content.author.id))
+      .then((res: any) => setIsFollowing(res.data?.following ?? false))
+      .catch(() => {});
+  }, [isLoggedIn, content?.author?.id, user?.id]);
+
+  const handleFollow = async () => {
+    if (!isLoggedIn || !content?.author?.id || followLoading) return;
+    setFollowLoading(true);
+    try {
+      if (isFollowing) {
+        await api.unfollowUser(String(content.author.id));
+        setIsFollowing(false);
+      } else {
+        await api.followUser(String(content.author.id));
+        setIsFollowing(true);
+      }
+    } catch {
+      // silent
+    } finally {
+      setFollowLoading(false);
+    }
+  };
 
   if (loading) return <ArticleSkeleton />;
   if (notFound || !content) return <NotFound />;
@@ -182,6 +218,7 @@ export default function ArticlePage() {
         {/* Reaction bar */}
         <ReactionBar
           slug={slug}
+          title={content.title}
           initialLikes={content.reaction_counts?.like ?? 0}
           initialDislikes={content.reaction_counts?.dislike ?? 0}
         />
@@ -202,9 +239,19 @@ export default function ArticlePage() {
                 <h3 className="text-base font-semibold text-text">
                   {content.author.display_name || content.author.username}
                 </h3>
-                <button className="px-4 py-1.5 bg-primary text-white text-sm font-medium rounded-full hover:bg-primary-hover transition-colors">
-                  关注
-                </button>
+                {isLoggedIn && user?.id !== content.author.id && (
+                  <button
+                    onClick={handleFollow}
+                    disabled={followLoading}
+                    className={`px-4 py-1.5 text-sm font-medium rounded-full transition-colors disabled:opacity-50 ${
+                      isFollowing
+                        ? 'bg-bg-secondary text-text-secondary border border-border hover:bg-bg-tertiary'
+                        : 'bg-primary text-white hover:bg-primary-hover'
+                    }`}
+                  >
+                    {followLoading ? '...' : isFollowing ? '已关注' : '关注'}
+                  </button>
+                )}
               </div>
               <p className="text-sm text-text-secondary line-clamp-2">
                 @{content.author.username}

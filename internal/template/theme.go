@@ -180,6 +180,14 @@ func (m *ThemeManager) GetStaticPath() string {
 // Internal helpers — descriptor loading & parsing
 // ---------------------------------------------------------------------------
 
+// FindThemeDescriptorPath returns the path to the first theme descriptor found
+// in dir, trying theme.toml → theme.yaml → theme.yml in that order.
+// Returns os.ErrNotExist-wrapped error when none is present.
+// Exported so other packages (e.g. tenant) can validate theme directories.
+func FindThemeDescriptorPath(dir string) (string, error) {
+	return findThemeDescriptorPath(dir)
+}
+
 // findThemeDescriptorPath returns the path to the first theme descriptor found
 // in dir, trying theme.toml → theme.yaml → theme.yml in that order.
 // Returns os.ErrNotExist-wrapped error when none is present.
@@ -191,6 +199,12 @@ func findThemeDescriptorPath(dir string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("%w: no theme descriptor in %s", os.ErrNotExist, dir)
+}
+
+// LoadThemeDescriptor reads and parses the first theme descriptor found in dir.
+// Exported so other packages (e.g. tenant) can load theme metadata.
+func LoadThemeDescriptor(dir string) (*ThemeConfig, error) {
+	return loadThemeDescriptor(dir)
 }
 
 // loadThemeDescriptor reads and parses the first theme descriptor found in dir.

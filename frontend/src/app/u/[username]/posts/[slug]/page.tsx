@@ -42,6 +42,10 @@ export default function SitePostPage() {
         setContent(contentRes.data);
         setMarkdown(markdownRes.data?.content || '');
         setSite(siteRes.data || null);
+        // Set page title for share / browser tab
+        if (contentRes.data?.title) {
+          document.title = contentRes.data.title;
+        }
       } catch (err) {
         console.error('Failed to load content:', err);
       } finally {
@@ -162,6 +166,7 @@ export default function SitePostPage() {
         <div className="mt-10">
           <ReactionBar
             slug={slug}
+            title={content.title}
             initialLikes={content.reaction_counts?.like ?? 0}
             initialDislikes={content.reaction_counts?.dislike ?? 0}
           />

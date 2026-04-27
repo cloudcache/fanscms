@@ -140,6 +140,14 @@ img { max-width: 100%; height: auto; display: block; }
 .post-actions { font-size: 0.85rem; color: var(--color-text-secondary); display: flex; gap: 16px; margin-bottom: 20px; }
 .action-item { display: flex; align-items: center; gap: 4px; }
 
+/* Interactive reaction bar */
+.article-interactions { display: flex; align-items: center; gap: 8px; margin: 20px 0; flex-wrap: wrap; }
+.reaction-btn { display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border: 1px solid var(--color-border, #e2e8f0); border-radius: 9999px; background: transparent; cursor: pointer; font-size: 0.875rem; color: var(--color-text-secondary, #64748b); transition: background 0.15s, color 0.15s, border-color 0.15s; }
+.reaction-btn:hover { background: var(--color-bg-secondary, #f5f5f5); color: var(--color-text, #1a1a1a); }
+.reaction-btn.active { background: #eff6ff; color: var(--color-accent, #3b82f6); border-color: var(--color-accent, #3b82f6); }
+.reaction-btn.following { color: var(--color-text-secondary, #64748b); }
+.reaction-btn .reaction-count { font-weight: 600; }
+
 .post-nav { display: flex; justify-content: space-between; gap: 16px; margin-top: 20px; }
 .nav-prev, .nav-next { flex: 1; padding: 12px 16px; border: 1px solid var(--color-border); border-radius: 6px; display: flex; align-items: center; gap: 8px; color: var(--color-text); font-size: 0.88rem; }
 .nav-prev:hover, .nav-next:hover { border-color: var(--color-accent); text-decoration: none; }

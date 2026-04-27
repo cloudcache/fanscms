@@ -14,12 +14,12 @@ import (
 	"cms/internal/build"
 	"cms/internal/caddy"
 	"cms/internal/plangate"
+	tmpl "cms/internal/template"
 	"cms/pkg/middleware"
 	"cms/pkg/response"
 	"cms/pkg/tenantfs"
 
 	"github.com/gin-gonic/gin"
-	"gopkg.in/yaml.v3"
 	"gorm.io/gorm"
 )
 
@@ -623,6 +623,7 @@ type platformThemeInfo struct {
 
 // ListPlatformThemes handles GET /creator/themes/platform
 // Returns all platform themes with their dir_name (the value that must be stored as theme_name).
+// Supports theme.toml (Hugo community themes), theme.yaml, and theme.yml descriptors.
 func (h *Handler) ListPlatformThemes(c *gin.Context) {
 	if h.themesDir == "" {
 		response.Success(c, []platformThemeInfo{})
@@ -635,35 +636,26 @@ func (h *Handler) ListPlatformThemes(c *gin.Context) {
 		return
 	}
 
-	type yamlMeta struct {
-		Name        string `yaml:"name"`
-		Description string `yaml:"description"`
-		Author      string `yaml:"author"`
-		Version     string `yaml:"version"`
-	}
-
 	var themes []platformThemeInfo
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
 		}
-		cfgPath := filepath.Join(h.themesDir, entry.Name(), "theme.yaml")
-		data, err := os.ReadFile(cfgPath)
+		dirPath := filepath.Join(h.themesDir, entry.Name())
+		// Use the multi-format loader: supports theme.toml (Hugo), theme.yaml, theme.yml
+		tc, err := tmpl.LoadThemeDescriptor(dirPath)
 		if err != nil {
-			continue // not a valid theme dir
+			continue // not a valid theme directory
 		}
-		var meta yamlMeta
-		_ = yaml.Unmarshal(data, &meta) // best-effort; use defaults on parse error
-		displayName := meta.Name
-		if displayName == "" {
-			displayName = entry.Name()
+		if tc.Name == "" {
+			tc.Name = entry.Name()
 		}
 		themes = append(themes, platformThemeInfo{
 			DirName:     entry.Name(),
-			Name:        displayName,
-			Description: meta.Description,
-			Author:      meta.Author,
-			Version:     meta.Version,
+			Name:        tc.Name,
+			Description: tc.Description,
+			Author:      tc.Author,
+			Version:     tc.Version,
 		})
 	}
 	response.Success(c, themes)
@@ -774,10 +766,11 @@ func (h *Handler) ActivateTheme(c *gin.Context) {
 
 	// For platform/custom themes, validate the theme directory exists and
 	// ensure we store the filesystem slug, not a display name.
+	// Supports theme.toml (Hugo community themes), theme.yaml, and theme.yml.
 	if req.ThemeMode == "platform" || req.ThemeMode == "custom" {
-		cfgPath := filepath.Join(h.themesDir, req.ThemeName, "theme.yaml")
-		if _, err := os.Stat(cfgPath); err != nil {
-			response.BadRequest(c, "主题不存在或路径无效，请使用主题目录名称（如 platform-docs）而非显示名称: "+req.ThemeName)
+		themeDir := filepath.Join(h.themesDir, req.ThemeName)
+		if _, err := tmpl.FindThemeDescriptorPath(themeDir); err != nil {
+			response.BadRequest(c, "主题不存在或路径无效，请使用主题目录名称（如 my-theme）而非显示名称: "+req.ThemeName)
 			return
 		}
 	}
@@ -1510,9 +1503,10 @@ func (h *Handler) AdminUpdateTenantTheme(c *gin.Context) {
 	}
 
 	// For platform/custom modes, validate that the theme exists in local themes dir.
+	// Supports theme.toml (Hugo community themes), theme.yaml, and theme.yml.
 	if req.ThemeMode == "platform" || req.ThemeMode == "custom" {
-		cfgPath := filepath.Join(h.themesDir, req.ThemeName, "theme.yaml")
-		if _, err := os.Stat(cfgPath); err != nil {
+		themeDir := filepath.Join(h.themesDir, req.ThemeName)
+		if _, err := tmpl.FindThemeDescriptorPath(themeDir); err != nil {
 			response.BadRequest(c, "主题不存在: "+req.ThemeName)
 			return
 		}

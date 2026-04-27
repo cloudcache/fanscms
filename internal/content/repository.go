@@ -128,10 +128,18 @@ func (r *ContentRepository) List(params ContentListParams) ([]Content, int64, er
 }
 
 // ListPublished returns published and visible contents for public access.
+// Branch bundles (_index / index used as Hugo section metadata) are excluded
+// because they are structural records, not readable articles.
 func (r *ContentRepository) ListPublished(page, perPage int, contentType string, tenantID uint64) ([]Content, int64, error) {
 	q := r.db.Model(&Content{}).
 		Where("status = ?", "published").
-		Where("visibility IN (?)", []string{"public", "login_required"})
+		Where("visibility IN (?)", []string{"public", "login_required"}).
+		// Exclude Hugo branch bundles: root-level (_index / index) and
+		// section-level (any/path/_index or any/path/index).
+		Where("slug NOT IN ? AND slug NOT LIKE ? AND slug NOT LIKE ?",
+			[]string{"_index", "index", ""},
+			"%/_index",
+			"%/index")
 
 	if tenantID > 0 {
 		q = q.Where("tenant_id = ?", tenantID)

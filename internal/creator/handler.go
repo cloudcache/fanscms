@@ -452,13 +452,17 @@ func (h *CreatorHandler) UpdateMyContentStatus(c *gin.Context) {
 	}
 
 	// Trigger SSG rebuild whenever published state changes.
-	// published → * (unpublish): list pages need regeneration to drop the entry.
-	// * → published  (publish):  new single page + list updates must be rendered.
 	wasPublished := oldStatus == "published"
 	isPublished := ct.Status == "published"
 	if (wasPublished || isPublished) && h.buildPublisher != nil {
-		h.buildPublisher.PublishBuild(c.Request.Context(), ct.TenantID, "publish",
-			build.WithContentIDs([]uint64{ct.ID}))
+		if wasPublished && !isPublished {
+			// Unpublish: full rebuild to atomically remove the stale static page file.
+			h.buildPublisher.PublishBuild(c.Request.Context(), ct.TenantID, "unpublish",
+				build.WithFullRebuild())
+		} else {
+			h.buildPublisher.PublishBuild(c.Request.Context(), ct.TenantID, "publish",
+				build.WithContentIDs([]uint64{ct.ID}))
+		}
 	}
 
 	response.Success(c, ct)
@@ -973,9 +977,10 @@ func (h *CreatorHandler) BatchUpdateMyContentStatus(c *gin.Context) {
 		h.buildPublisher.PublishBuild(c.Request.Context(), tenantID, "batch_publish",
 			build.WithContentIDs(publishedIDs))
 	}
-	// Full rebuild when hiding in batch (pages must be removed from output)
-	if h.buildPublisher != nil && req.Status == "hidden" && success > 0 {
-		h.buildPublisher.PublishBuild(c.Request.Context(), tenantID, "batch_hide",
+	// Full rebuild when moving content OUT of published state (draft/hidden/archived/scheduled)
+	// so that stale single-page files are removed from the static output via atomic swap.
+	if h.buildPublisher != nil && req.Status != "published" && success > 0 {
+		h.buildPublisher.PublishBuild(c.Request.Context(), tenantID, "batch_unpublish",
 			build.WithFullRebuild())
 	}
 

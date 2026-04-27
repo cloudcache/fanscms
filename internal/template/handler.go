@@ -4,16 +4,20 @@ import (
 	"archive/zip"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"cms/pkg/response"
 	"cms/pkg/tenantfs"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // ThemeHandler exposes admin API endpoints for theme management.
@@ -194,7 +198,8 @@ func (h *ThemeHandler) UploadTheme(c *gin.Context) {
 
 	// Reload theme config using the multi-format loader so theme.toml themes
 	// are also correctly parsed and returned to the caller.
-	tc, err := loadThemeDescriptor(filepath.Join(h.themesDir, dirName))
+	themeDir := filepath.Join(h.themesDir, dirName)
+	tc, err := loadThemeDescriptor(themeDir)
 	if err != nil {
 		// This should not happen — extractThemeZip already verified a descriptor exists.
 		tc = &ThemeConfig{}
@@ -202,6 +207,47 @@ func (h *ThemeHandler) UploadTheme(c *gin.Context) {
 	tc.DirName = dirName
 	if tc.Name == "" {
 		tc.Name = dirName
+	}
+
+	// Upsert a theme_marketplace record so the uploaded theme is immediately
+	// visible in the marketplace and can be installed by creators.
+	// Conflict on slug: update metadata + mark as published.
+	if h.db != nil {
+		now := time.Now()
+		desc := tc.Description
+		upsertErr := h.db.Table("theme_marketplace").Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "slug"}},
+			DoUpdates: clause.Assignments(map[string]interface{}{
+				"name":         tc.Name,
+				"description":  desc,
+				"version":      tc.Version,
+				"author_name":  tc.Author,
+				"package_path": themeDir,
+				"status":       "published",
+				"published_at": now,
+				"updated_at":   now,
+			}),
+		}).Create(map[string]interface{}{
+			"uuid":         uuid.New().String(),
+			"name":         tc.Name,
+			"slug":         dirName,
+			"description":  desc,
+			"version":      tc.Version,
+			"author_name":  tc.Author,
+			"engine_type":  "go",
+			"source_format": "hugo",
+			"category":     "blog",
+			"pricing":      "free",
+			"package_path": themeDir,
+			"status":       "published",
+			"published_at": now,
+			"created_at":   now,
+			"updated_at":   now,
+		}).Error
+		if upsertErr != nil {
+			// Non-fatal: theme files are already extracted, just log the warning.
+			log.Printf("[template] WARNING: failed to upsert marketplace record for theme %q: %v", dirName, upsertErr)
+		}
 	}
 
 	response.Success(c, tc)
@@ -232,6 +278,11 @@ func (h *ThemeHandler) DeleteTheme(c *gin.Context) {
 	if err := os.RemoveAll(themePath); err != nil {
 		response.InternalError(c, "删除主题失败: "+err.Error())
 		return
+	}
+
+	// Remove the corresponding marketplace record if it exists.
+	if h.db != nil {
+		h.db.Table("theme_marketplace").Where("slug = ?", dirName).Delete(nil)
 	}
 
 	response.Success(c, gin.H{"dir_name": dirName, "deleted": true})
