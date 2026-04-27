@@ -1556,6 +1556,14 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 	fmParams, mdBody := parseFrontMatter(rawMD)
 	rawMD = mdBody // use body-only for rendering
 
+	// Respect Hugo-style draft flag in front matter.
+	// If `draft: true` is set, skip building this page so draft content
+	// is not included in the static output even if the DB status is 'published'.
+	if isDraft, _ := fmParams["draft"].(bool); isDraft {
+		log.Printf("[ssg] skip draft page %q (front matter draft=true)", c.Slug)
+		return nil
+	}
+
 	// Fall back to front-matter fields when the DB record is missing them.
 	// This covers content imported from Hugo sites where the title/description
 	// was only in the markdown front matter and the importer left DB columns empty.
@@ -3087,6 +3095,12 @@ func (b *SSGBuilder) toPageSummaries(contents []ContentRecord) []template.PageSu
 	for _, c := range contents {
 		// Branch bundles (_index.md / index.md) are metadata carriers, not pages.
 		if isBranchBundle(c) {
+			continue
+		}
+		// Defensive: skip non-published content.  The DB query already filters
+		// by status='published', but this guard ensures that stale pre-fetched data
+		// or test fixtures with draft records never surface in list pages.
+		if c.Status != "" && c.Status != "published" {
 			continue
 		}
 		pa := time.Time{}

@@ -438,7 +438,11 @@ func (h *Handler) detectChangedContentIDs(tenantID uint64) ([]uint64, error) {
 	}
 
 	query := h.db.Table("contents").
-		Where("tenant_id = ? AND deleted_at IS NULL", tenantID)
+		// Only published content is eligible for incremental SSG rendering.
+		// Draft / scheduled / archived content is excluded — including them would
+		// cause the builder to waste cycles trying to render pages that must not
+		// appear in the static output.
+		Where("tenant_id = ? AND status = ? AND deleted_at IS NULL", tenantID, "published")
 
 	// If we have a successful build baseline, use it for incremental scan.
 	if !since.IsZero() {

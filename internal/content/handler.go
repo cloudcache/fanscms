@@ -238,13 +238,22 @@ func (h *ContentHandler) UpdateContentStatus(c *gin.Context) {
 		return
 	}
 
+	// Capture old status BEFORE the update so we can detect "unpublish" transitions.
+	oldStatus := content.Status
+
 	if err := h.svc.UpdateStatus(content, req, true); err != nil {
 		response.UnprocessableEntity(c, 42201, err.Error())
 		return
 	}
 
-	// Trigger build when content is published
-	if content.Status == "published" && h.buildPublisher != nil {
+	// Trigger an SSG rebuild whenever the content's published state changes:
+	//   published → * (unpublish): list/taxonomy pages must be regenerated to remove the entry.
+	//   * → published  (publish):  the new single page + list updates must be rendered.
+	// An incremental build with the content ID is sufficient; even incremental builds
+	// always regenerate list/taxonomy pages from the full set of currently-published content.
+	wasPublished := oldStatus == "published"
+	isPublished := content.Status == "published"
+	if (wasPublished || isPublished) && h.buildPublisher != nil {
 		h.buildPublisher.PublishBuild(c.Request.Context(), content.TenantID, "publish",
 			build.WithContentIDs([]uint64{content.ID}))
 	}
@@ -271,7 +280,10 @@ func (h *ContentHandler) BatchUpdateContentStatus(c *gin.Context) {
 	}
 	var failed []failedItem
 	success := 0
-	publishedByTenant := map[uint64][]uint64{}
+	// affectedByTenant collects content IDs that need an SSG rebuild — either
+	// because they just became published OR because they were previously published
+	// and are now being moved to a non-published status (unpublish case).
+	affectedByTenant := map[uint64][]uint64{}
 
 	for _, id := range req.IDs {
 		content, err := h.svc.GetByUUID(id)
@@ -284,6 +296,8 @@ func (h *ContentHandler) BatchUpdateContentStatus(c *gin.Context) {
 			continue
 		}
 
+		oldStatus := content.Status
+
 		if err := h.svc.UpdateStatus(content, UpdateStatusRequest{
 			Status:      req.Status,
 			ScheduledAt: req.ScheduledAt,
@@ -294,13 +308,15 @@ func (h *ContentHandler) BatchUpdateContentStatus(c *gin.Context) {
 		}
 
 		success++
-		if content.Status == "published" {
-			publishedByTenant[content.TenantID] = append(publishedByTenant[content.TenantID], content.ID)
+		wasPublished := oldStatus == "published"
+		isPublished := content.Status == "published"
+		if wasPublished || isPublished {
+			affectedByTenant[content.TenantID] = append(affectedByTenant[content.TenantID], content.ID)
 		}
 	}
 
 	if h.buildPublisher != nil {
-		for tenantID, contentIDs := range publishedByTenant {
+		for tenantID, contentIDs := range affectedByTenant {
 			if len(contentIDs) == 0 {
 				continue
 			}
@@ -330,9 +346,19 @@ func (h *ContentHandler) DeleteContent(c *gin.Context) {
 		return
 	}
 
+	wasPublished := content.Status == "published"
+	tenantID := content.TenantID
+
 	if err := h.svc.Delete(content.ID); err != nil {
 		response.InternalError(c, "删除内容失败")
 		return
+	}
+
+	// Deleting a published page requires a rebuild so list/taxonomy pages no longer
+	// reference the removed content (and to clean up the single-page static file).
+	if wasPublished && h.buildPublisher != nil {
+		h.buildPublisher.PublishBuild(c.Request.Context(), tenantID, "content_delete",
+			build.WithFullRebuild())
 	}
 
 	response.Success(c, nil)

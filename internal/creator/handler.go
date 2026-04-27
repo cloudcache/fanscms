@@ -434,6 +434,9 @@ func (h *CreatorHandler) UpdateMyContentStatus(c *gin.Context) {
 		return
 	}
 
+	// Capture old status BEFORE the update so we can detect "unpublish" transitions.
+	oldStatus := ct.Status
+
 	if err := h.contentSvc.UpdateStatus(ct, req, false); err != nil {
 		if err == content.ErrModerationRequired {
 			// Content was redirected to review — save succeeded, inform creator
@@ -448,8 +451,12 @@ func (h *CreatorHandler) UpdateMyContentStatus(c *gin.Context) {
 		return
 	}
 
-	// Trigger build when content is actually published (not redirected to review)
-	if ct.Status == "published" && h.buildPublisher != nil {
+	// Trigger SSG rebuild whenever published state changes.
+	// published → * (unpublish): list pages need regeneration to drop the entry.
+	// * → published  (publish):  new single page + list updates must be rendered.
+	wasPublished := oldStatus == "published"
+	isPublished := ct.Status == "published"
+	if (wasPublished || isPublished) && h.buildPublisher != nil {
 		h.buildPublisher.PublishBuild(c.Request.Context(), ct.TenantID, "publish",
 			build.WithContentIDs([]uint64{ct.ID}))
 	}

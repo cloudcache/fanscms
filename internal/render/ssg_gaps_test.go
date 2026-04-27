@@ -621,3 +621,122 @@ func TestDynamicRenderer_NoCaching(t *testing.T) {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// 5. Draft filtering — front matter draft:true + Status != "published"
+// ---------------------------------------------------------------------------
+
+// TestDraftFrontMatter_SkippedFromSinglePage verifies that a content record
+// whose markdown file has "draft: true" in its front matter is NOT rendered
+// to disk, even though the DB record has status = "published".
+func TestDraftFrontMatter_SkippedFromSinglePage(t *testing.T) {
+	themeDir := t.TempDir()
+	contentDir := t.TempDir()
+	outDir := t.TempDir()
+
+	layoutDir := filepath.Join(themeDir, "layouts", "_default")
+	os.MkdirAll(layoutDir, 0o755)
+	os.WriteFile(filepath.Join(layoutDir, "single.html"),
+		[]byte(`<html><body>{{ .Title }}</body></html>`), 0o644)
+	os.WriteFile(filepath.Join(layoutDir, "list.html"),
+		[]byte(`{{ range .Pages }}<p>{{ .Title }}</p>{{ end }}`), 0o644)
+	os.WriteFile(filepath.Join(themeDir, "theme.yaml"),
+		[]byte("name: draft-test\n"), 0o644)
+
+	cfg := &SSGConfig{
+		ThemesDir:   filepath.Dir(themeDir),
+		ActiveTheme: filepath.Base(themeDir),
+		OutputDir:   outDir,
+		BaseURL:     "https://example.com",
+		ContentDir:  contentDir,
+		PerPage:     10,
+	}
+	b := NewSSGBuilder(nil, cfg)
+
+	ts := time.Now()
+	// "published" record — but front matter says draft: true
+	draftRec := ContentRecord{
+		ID: 1, Slug: "my-draft", Title: "My Draft Post", Type: "article",
+		Status: "published", PublishedAt: &ts, BlockFilePath: "my-draft.md",
+	}
+	// Normal published record — should be rendered
+	pubRec := ContentRecord{
+		ID: 2, Slug: "real-post", Title: "Real Post", Type: "article",
+		Status: "published", PublishedAt: &ts, BlockFilePath: "real-post.md",
+	}
+
+	// Write files: draft page has draft: true in front matter
+	writeContentFileDeep(t, contentDir, "my-draft",
+		"---\ntitle: My Draft Post\ndraft: true\n---\nDraft body.")
+	writeContentFileDeep(t, contentDir, "real-post",
+		"---\ntitle: Real Post\n---\nPublished body.")
+
+	buildFullSite(t, b, &PreFetchedData{Contents: []ContentRecord{draftRec, pubRec}})
+
+	// real-post must be rendered
+	if _, err := os.Stat(filepath.Join(outDir, "real-post", "index.html")); err != nil {
+		t.Errorf("real-post/index.html should exist: %v", err)
+	}
+	// my-draft must NOT be rendered
+	if _, err := os.Stat(filepath.Join(outDir, "my-draft", "index.html")); err == nil {
+		t.Error("my-draft/index.html must not exist when front matter draft=true")
+	}
+}
+
+// TestDraftStatus_ExcludedFromList verifies the defensive status check in
+// toPageSummaries: content with Status != "published" must not appear in the
+// rendered list page, even when it somehow slips into the contents slice.
+func TestDraftStatus_ExcludedFromList(t *testing.T) {
+	themeDir := t.TempDir()
+	contentDir := t.TempDir()
+	outDir := t.TempDir()
+
+	layoutDir := filepath.Join(themeDir, "layouts", "_default")
+	os.MkdirAll(layoutDir, 0o755)
+	os.WriteFile(filepath.Join(layoutDir, "single.html"),
+		[]byte(`{{ .Title }}`), 0o644)
+	os.WriteFile(filepath.Join(layoutDir, "list.html"),
+		[]byte(`{{ range .Pages }}<item>{{ .Title }}</item>{{ end }}`), 0o644)
+	os.WriteFile(filepath.Join(themeDir, "theme.yaml"),
+		[]byte("name: status-test\n"), 0o644)
+
+	cfg := &SSGConfig{
+		ThemesDir:   filepath.Dir(themeDir),
+		ActiveTheme: filepath.Base(themeDir),
+		OutputDir:   outDir,
+		BaseURL:     "https://example.com",
+		ContentDir:  contentDir,
+		PerPage:     10,
+	}
+	b := NewSSGBuilder(nil, cfg)
+
+	ts := time.Now()
+	contents := []ContentRecord{
+		{ID: 1, Slug: "live-post", Title: "Live Post", Type: "article",
+			Status: "published", PublishedAt: &ts, BlockFilePath: "live-post.md"},
+		// draft record that should not appear in list
+		{ID: 2, Slug: "draft-post", Title: "Draft Post", Type: "article",
+			Status: "draft", PublishedAt: &ts, BlockFilePath: "draft-post.md"},
+		// scheduled record — also not published yet
+		{ID: 3, Slug: "sched-post", Title: "Scheduled Post", Type: "article",
+			Status: "scheduled", PublishedAt: &ts, BlockFilePath: "sched-post.md"},
+	}
+	for _, c := range contents {
+		writeContentFileDeep(t, contentDir, c.Slug,
+			"---\ntitle: "+c.Title+"\n---\nBody.")
+	}
+
+	buildFullSite(t, b, &PreFetchedData{Contents: contents})
+
+	html := readOutput(t, outDir, "index.html")
+
+	if !strings.Contains(html, "<item>Live Post</item>") {
+		t.Error("Live Post should appear in list")
+	}
+	if strings.Contains(html, "Draft Post") {
+		t.Error("Draft Post must not appear in list (Status=draft)")
+	}
+	if strings.Contains(html, "Scheduled Post") {
+		t.Error("Scheduled Post must not appear in list (Status=scheduled)")
+	}
+}
+
