@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -60,6 +61,12 @@ type GoEngine struct {
 	// cache. Call ClearPartialCache() between full site builds if needed.
 	partialCache   map[string]gotemplate.HTML
 	partialCacheMu sync.RWMutex
+
+	// currentSite is updated atomically before each Render call so the
+	// top-level {{ site }} template function can return live site data.
+	// atomic.Pointer is used because concurrent list / single page renders
+	// (even if currently sequential) must not race on this field.
+	currentSite atomic.Pointer[SiteContext]
 }
 
 // ClearPartialCache discards all cached partial renders. Call between site
@@ -314,6 +321,18 @@ func (e *GoEngine) registerBuiltinFuncs() {
 			varStrs[i] = fmt.Sprint(v)
 		}
 		return e.renderPartialCached(name, ctx, varStrs...)
+	}
+
+	// site: top-level function returning the current SiteContext (Hugo 0.117+).
+	// Community themes use {{ site.GetPage "kind" "slug" }}, {{ site.Params }},
+	// {{ site.Title }}, etc. as alternatives to the {{ .Site }} dot-accessor.
+	// The closure reads from e.currentSite which is set atomically before each
+	// Render call, so it always reflects the current rendering context.
+	e.funcMap["site"] = func() *SiteContext {
+		if s := e.currentSite.Load(); s != nil {
+			return s
+		}
+		return &SiteContext{} // empty stub: {{ with site.GetPage ... }} → false
 	}
 
 	// hugo: namespace for Hugo meta-information used by community themes.
@@ -604,6 +623,13 @@ func (e *GoEngine) loadI18nDir(themePath string) {
 // Cloning per render ensures that different layouts' {{ define "main" }} blocks
 // never collide inside the same template set.
 func (e *GoEngine) Render(name string, ctx interface{}) (string, error) {
+	// Update currentSite atomically so the {{ site }} function reflects the
+	// context being rendered right now.  This runs before the read lock so
+	// there's no possibility of a deadlock with the site() closure.
+	if sc := extractSiteCtx(ctx); sc != nil {
+		e.currentSite.Store(sc)
+	}
+
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 
@@ -711,6 +737,30 @@ func (e *GoEngine) HasTemplate(name string) bool {
 		return e.base.Lookup(name) != nil
 	}
 	return false
+}
+
+// FindLayoutBySuffix scans rawLayouts and returns the first key whose path
+// ends with suffix.  The scan order is alphabetical for determinism.
+// Returns "" when no match is found.
+//
+// Example: FindLayoutBySuffix("/single.html") might return "docs/single.html"
+// for a theme that only ships a docs-type single layout.
+func (e *GoEngine) FindLayoutBySuffix(suffix string) string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+
+	// Collect matching keys and sort for deterministic selection.
+	var matches []string
+	for name := range e.rawLayouts {
+		if strings.HasSuffix(name, suffix) {
+			matches = append(matches, name)
+		}
+	}
+	if len(matches) == 0 {
+		return ""
+	}
+	sort.Strings(matches)
+	return matches[0]
 }
 
 // RegisterFunc registers a custom template function.
@@ -2732,6 +2782,26 @@ func jsonUnmarshal(data []byte, v interface{}) error {
 
 // suppress unused import warnings for packages used only via nolint comments
 var _ = shortcodeCloseRE
+
+// extractSiteCtx extracts a *SiteContext from the ctx passed to Render.
+// It handles the three context types that carry a Site field:
+// *PageContext, *ListContext, and *SiteContext itself.
+// Returns nil when ctx is none of these types or has no Site.
+func extractSiteCtx(ctx interface{}) *SiteContext {
+	switch v := ctx.(type) {
+	case *PageContext:
+		if v != nil {
+			return v.Site
+		}
+	case *ListContext:
+		if v != nil {
+			return v.Site
+		}
+	case *SiteContext:
+		return v
+	}
+	return nil
+}
 
 // ---------------------------------------------------------------------------
 // Hugo utility function implementations

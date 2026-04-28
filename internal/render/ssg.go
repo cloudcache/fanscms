@@ -961,15 +961,18 @@ func resolveLayout(eng template.Engine, candidates ...string) string {
 // resolveListLayout returns the best available list template for the engine,
 // following Hugo's full fallback chain for list / section pages:
 //
-//	_default/list.html  →  _default/single.html
+//	extra...  →  list.html (root-level)  →  _default/list.html  →  _default/single.html
+//
+// The root-level layouts/list.html is tried before _default/ because some
+// community themes place their layouts directly in layouts/ without _default/.
 //
 // Returns "" when the theme provides no usable list template at all — the
 // caller should log a warning and skip writing the list page rather than
 // returning an error.
 func resolveListLayout(eng template.Engine, extra ...string) string {
-	candidates := make([]string, 0, len(extra)+2)
+	candidates := make([]string, 0, len(extra)+3)
 	candidates = append(candidates, extra...)
-	candidates = append(candidates, "_default/list.html", "_default/single.html")
+	candidates = append(candidates, "list.html", "_default/list.html", "_default/single.html")
 	return resolveLayout(eng, candidates...)
 }
 
@@ -1540,14 +1543,21 @@ func (b *SSGBuilder) renderPageHTML(
 		ctx.PrevPost = &template.PageSummary{Title: n.Title, Slug: n.Slug, PublishedAt: na}
 	}
 
-	// Hugo single-page lookup order:
-	//   layouts/{type}/single.html  →  layouts/_default/single.html
+	// Hugo single-page lookup order (most-specific → least-specific):
+	//   layouts/{type}/single.html
+	//   layouts/single.html          ← root-level (no _default/)
+	//   layouts/_default/single.html
+	//   any */single.html in theme   ← last-resort scan
 	layoutName := resolveLayout(b.engine,
 		c.Type+"/single.html",
+		"single.html",
 		"_default/single.html",
 	)
 	if layoutName == "" {
-		return "", fmt.Errorf("no single-page template found (tried %s/single.html, _default/single.html)", c.Type)
+		layoutName = b.engine.FindLayoutBySuffix("/single.html")
+	}
+	if layoutName == "" {
+		return "", fmt.Errorf("no single-page template found (tried %s/single.html, single.html, _default/single.html)", c.Type)
 	}
 	return b.engine.Render(layoutName, ctx)
 }
@@ -1752,14 +1762,21 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 		ctx.PrevPost = &template.PageSummary{Title: n.Title, Slug: n.Slug, PublishedAt: na}
 	}
 
-	// Hugo single-page lookup order:
-	//   layouts/{type}/single.html  →  layouts/_default/single.html
+	// Hugo single-page lookup order (most-specific → least-specific):
+	//   layouts/{type}/single.html
+	//   layouts/single.html          ← root-level (no _default/)
+	//   layouts/_default/single.html
+	//   any */single.html in theme   ← last-resort scan
 	layoutName := resolveLayout(b.engine,
 		c.Type+"/single.html",
+		"single.html",
 		"_default/single.html",
 	)
 	if layoutName == "" {
-		return fmt.Errorf("no single-page template found (tried %s/single.html, _default/single.html)", c.Type)
+		layoutName = b.engine.FindLayoutBySuffix("/single.html")
+	}
+	if layoutName == "" {
+		return fmt.Errorf("no single-page template found (tried %s/single.html, single.html, _default/single.html)", c.Type)
 	}
 
 	relPath := filepath.Join(c.Slug, "index.html")

@@ -62,28 +62,35 @@ type SiteContext struct {
 }
 
 // GetPage returns the PageSummary for a given slug or path, mirroring Hugo's
-// .Site.GetPage.  Returns nil when the page is not found.
+// .Site.GetPage and the top-level {{ site.GetPage }} function.
 //
-// Template usage:
+// Accepts both Hugo call forms:
 //
-//	{{ $p := .Site.GetPage "/blog/my-post" }}
-//	{{ if $p }}<a href="{{ $p.RelPermalink }}">{{ $p.Title }}</a>{{ end }}
+//	{{ .Site.GetPage "/blog/my-post" }}          — 1-arg: lookup by slug/path
+//	{{ site.GetPage "page" "faq" }}              — 2-arg: kind + slug (kind is ignored)
 //
-// The lookup is case-sensitive and supports the common key forms:
+// The lookup supports common key forms:
 //
 //	"blog/my-post"    bare slug
 //	"/blog/my-post"   with leading slash
 //	"/blog/my-post/"  with trailing slash
-func (s *SiteContext) GetPage(key string) *PageSummary {
-	if s == nil || s.pageIndex == nil {
+func (s *SiteContext) GetPage(args ...string) *PageSummary {
+	if s == nil || s.pageIndex == nil || len(args) == 0 {
 		return nil
 	}
+	// Hugo 2-arg form: GetPage "kind" "slug" — use the last arg as the slug.
+	key := args[len(args)-1]
 	if p, ok := s.pageIndex[key]; ok {
 		return p
 	}
 	// Normalise to /slug/ form and retry.
 	norm := "/" + strings.Trim(key, "/") + "/"
-	return s.pageIndex[norm]
+	if p, ok := s.pageIndex[norm]; ok {
+		return p
+	}
+	// Try bare slug without leading/trailing slashes.
+	bare := strings.Trim(key, "/")
+	return s.pageIndex[bare]
 }
 
 // SetPageIndex stores the page lookup map produced by SSGBuilder.buildPageIndex.

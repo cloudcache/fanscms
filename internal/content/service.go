@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"time"
 
 	"cms/internal/moderation"
@@ -157,11 +158,26 @@ func (s *ContentService) Update(content *Content, req UpdateContentRequest, edit
 		content.Title = req.Title
 	}
 	if req.Slug != "" && req.Slug != content.Slug {
+		// Explicit slug change requested by the editor.
 		uniqueSlug, err := s.ensureUniqueSlug(content.TenantID, req.Slug, content.ID)
 		if err != nil {
 			return fmt.Errorf("slug generation failed: %w", err)
 		}
 		content.Slug = uniqueSlug
+	} else if req.Title != "" && isUntitledSlug(content.Slug) {
+		// Auto-upgrade: content was created without a title ("untitled-N" slug).
+		// Now that a real title is being set for the first time, derive a proper
+		// slug from it so the published URL reflects the actual content title.
+		// Only do this when no explicit slug was provided in the request — if the
+		// editor wants to keep the old slug they can set req.Slug explicitly.
+		newSlug := utils.Slugify(req.Title)
+		if !isUntitledSlug(newSlug) { // only upgrade if new slug is meaningful
+			uniqueSlug, err := s.ensureUniqueSlug(content.TenantID, newSlug, content.ID)
+			if err != nil {
+				return fmt.Errorf("slug generation failed: %w", err)
+			}
+			content.Slug = uniqueSlug
+		}
 	}
 	if req.Excerpt != nil {
 		content.Excerpt = req.Excerpt
@@ -384,6 +400,16 @@ func (s *ContentService) isValidTransition(from, to string) bool {
 		}
 	}
 	return false
+}
+
+// untitledSlugRE matches auto-generated placeholder slugs produced when content
+// is created without a title: "untitled", "untitled-1", "untitled-2", etc.
+var untitledSlugRE = regexp.MustCompile(`^untitled(-\d+)?$`)
+
+// isUntitledSlug reports whether slug is an auto-generated placeholder that
+// should be replaced with a real title-derived slug once a title is set.
+func isUntitledSlug(slug string) bool {
+	return untitledSlugRE.MatchString(slug)
 }
 
 // ensureUniqueSlug makes a slug unique within a tenant by appending a numeric suffix if needed.
