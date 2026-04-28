@@ -942,19 +942,35 @@ func (b *SSGBuilder) buildSiteContext() (*template.SiteContext, error) {
 }
 
 // resolveLayout returns the first layout name from candidates that exists in
-// the given engine.  This implements Hugo's template lookup order cascade.
-// Falls back to the last candidate if none exist (callers guarantee at least
-// one candidate is always present in a valid theme).
+// resolveLayout walks the candidate list and returns the first template that
+// exists in the engine.  Returns "" when none of the candidates are present —
+// callers must check for the empty string and handle gracefully (warn+skip
+// for optional list pages, hard-error for required single pages).
+//
+// Hugo's full lookup order is respected: callers should pass candidates from
+// most-specific to least-specific so the first match wins.
 func resolveLayout(eng template.Engine, candidates ...string) string {
 	for _, c := range candidates {
-		if eng.HasTemplate(c) {
+		if c != "" && eng.HasTemplate(c) {
 			return c
 		}
 	}
-	if len(candidates) > 0 {
-		return candidates[len(candidates)-1] // fallback: last in list
-	}
-	return "_default/single.html"
+	return ""
+}
+
+// resolveListLayout returns the best available list template for the engine,
+// following Hugo's full fallback chain for list / section pages:
+//
+//	_default/list.html  →  _default/single.html
+//
+// Returns "" when the theme provides no usable list template at all — the
+// caller should log a warning and skip writing the list page rather than
+// returning an error.
+func resolveListLayout(eng template.Engine, extra ...string) string {
+	candidates := make([]string, 0, len(extra)+2)
+	candidates = append(candidates, extra...)
+	candidates = append(candidates, "_default/list.html", "_default/single.html")
+	return resolveLayout(eng, candidates...)
 }
 
 // loadTenantNavigation parses the navigation array from tenant settings JSON.
@@ -1524,10 +1540,15 @@ func (b *SSGBuilder) renderPageHTML(
 		ctx.PrevPost = &template.PageSummary{Title: n.Title, Slug: n.Slug, PublishedAt: na}
 	}
 
+	// Hugo single-page lookup order:
+	//   layouts/{type}/single.html  →  layouts/_default/single.html
 	layoutName := resolveLayout(b.engine,
 		c.Type+"/single.html",
 		"_default/single.html",
 	)
+	if layoutName == "" {
+		return "", fmt.Errorf("no single-page template found (tried %s/single.html, _default/single.html)", c.Type)
+	}
 	return b.engine.Render(layoutName, ctx)
 }
 
@@ -1731,12 +1752,15 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 		ctx.PrevPost = &template.PageSummary{Title: n.Title, Slug: n.Slug, PublishedAt: na}
 	}
 
-	// Choose layout — Hugo template lookup order for single pages:
+	// Hugo single-page lookup order:
 	//   layouts/{type}/single.html  →  layouts/_default/single.html
 	layoutName := resolveLayout(b.engine,
 		c.Type+"/single.html",
 		"_default/single.html",
 	)
+	if layoutName == "" {
+		return fmt.Errorf("no single-page template found (tried %s/single.html, _default/single.html)", c.Type)
+	}
 
 	relPath := filepath.Join(c.Slug, "index.html")
 
@@ -1869,11 +1893,24 @@ func (b *SSGBuilder) buildListPages(site *template.SiteContext, contents []Conte
 	site.RegularPages = summaries
 	site.Pages = summaries
 
-	// Prefer a dedicated homepage template over the generic list template.
-	// Themes that define _default/index.html get a full hero+posts homepage;
-	// themes without it fall back cleanly to _default/list.html.
-	const homeTemplate = "_default/index.html"
-	const listTemplate = "_default/list.html"
+	// Hugo homepage template lookup order (most-specific → least-specific):
+	//   layouts/index.html          – root-level (most Hugo community themes)
+	//   layouts/home.html           – alias
+	//   layouts/_default/index.html – _default variant
+	//   layouts/_default/home.html  – alias
+	//   layouts/_default/list.html  – generic list fallback
+	//   layouts/_default/single.html – last resort (docs themes often only have this)
+	homeTmpl := resolveLayout(b.engine,
+		"index.html",
+		"home.html",
+		"_default/index.html",
+		"_default/home.html",
+		"_default/list.html",
+		"_default/single.html",
+	)
+
+	// The list template is used for /list/ root and paginated /page/N/ pages.
+	listTmpl := resolveListLayout(b.engine)
 
 	homeRelPermalink := "/"
 	homePermalink := strings.TrimRight(b.baseURL, "/") + "/"
@@ -1916,43 +1953,49 @@ func (b *SSGBuilder) buildListPages(site *template.SiteContext, contents []Conte
 				Sections:       rootChildSections,
 			}
 
-			// Homepage: render with dedicated index template (fallback to list).
-			homeTmpl := listTemplate
-			if b.engine.HasTemplate(homeTemplate) {
-				homeTmpl = homeTemplate
-			}
-			homeOut, err := b.engine.Render(homeTmpl, homeCtx)
-			if err != nil {
-				return fmt.Errorf("render homepage: %w", err)
-			}
-			if err := writeFile(filepath.Join(b.outputDir, "index.html"), homeOut); err != nil {
-				return err
+			if homeTmpl == "" {
+				log.Printf("[ssg] warn: no homepage template found (tried index.html, home.html, _default/index.html, _default/list.html, _default/single.html) — skipping homepage")
+			} else {
+				homeOut, err := b.engine.Render(homeTmpl, homeCtx)
+				if err != nil {
+					return fmt.Errorf("render homepage: %w", err)
+				}
+				if err := writeFile(filepath.Join(b.outputDir, "index.html"), homeOut); err != nil {
+					return err
+				}
 			}
 
-			// Always write a /list/ stable copy using the list template so
-			// paginated browsing from /list/page/2/ etc. has a consistent root.
-			listCtx := &template.ListContext{
-				Site:           site,
-				Title:          site.Title,
-				Excerpt:        site.Description,
-				CoverImage:     site.Cover,
-				Pages:          summaries[start:end],
-				Paginator:      paginator,
-				Kind:           "section",
-				IsSection:      true,
-				Permalink:      strings.TrimRight(b.baseURL, "/") + "/list/",
-				RelPermalink:   "/list/",
-				CurrentSection: rootSectionCtx,
-				Sections:       rootChildSections,
-			}
-			listOut, err := b.engine.Render(listTemplate, listCtx)
-			if err != nil {
-				return fmt.Errorf("render list page 1: %w", err)
-			}
-			if err := writeFile(filepath.Join(b.outputDir, "list", "index.html"), listOut); err != nil {
-				return err
+			// Write a /list/ stable copy for paginated browsing (/list/page/2/ etc.).
+			// Skip gracefully when the theme provides no list template.
+			if listTmpl == "" {
+				log.Printf("[ssg] warn: no list template found — skipping /list/ index")
+			} else {
+				listCtx := &template.ListContext{
+					Site:           site,
+					Title:          site.Title,
+					Excerpt:        site.Description,
+					CoverImage:     site.Cover,
+					Pages:          summaries[start:end],
+					Paginator:      paginator,
+					Kind:           "section",
+					IsSection:      true,
+					Permalink:      strings.TrimRight(b.baseURL, "/") + "/list/",
+					RelPermalink:   "/list/",
+					CurrentSection: rootSectionCtx,
+					Sections:       rootChildSections,
+				}
+				listOut, err := b.engine.Render(listTmpl, listCtx)
+				if err != nil {
+					return fmt.Errorf("render list page 1: %w", err)
+				}
+				if err := writeFile(filepath.Join(b.outputDir, "list", "index.html"), listOut); err != nil {
+					return err
+				}
 			}
 		} else {
+			if listTmpl == "" {
+				continue // no list template — skip paginated pages silently
+			}
 			pagePermalink := fmt.Sprintf("/page/%d/", page)
 			ctx := &template.ListContext{
 				Site:           site,
@@ -1968,7 +2011,7 @@ func (b *SSGBuilder) buildListPages(site *template.SiteContext, contents []Conte
 				CurrentSection: rootSectionCtx,
 				Sections:       rootChildSections,
 			}
-			out, err := b.engine.Render(listTemplate, ctx)
+			out, err := b.engine.Render(listTmpl, ctx)
 			if err != nil {
 				return fmt.Errorf("render list page %d: %w", page, err)
 			}
@@ -2003,8 +2046,6 @@ func (b *SSGBuilder) buildSectionListPages(site *template.SiteContext) (int, err
 	if b.sectionTree == nil {
 		return 0, nil
 	}
-
-	const listTemplate = "_default/list.html"
 
 	written := 0
 
@@ -2054,12 +2095,17 @@ func (b *SSGBuilder) buildSectionListPages(site *template.SiteContext) (int, err
 		sc := b.toSectionContext(node)
 		sectionCtxPtr := &sc
 
-		// Layout lookup: layouts/{secSlug}/list.html → layouts/section/list.html → _default/list.html
-		layoutName := resolveLayout(b.engine,
+		// Layout lookup (Hugo-compatible):
+		//   layouts/{secSlug}/list.html  →  layouts/section/list.html
+		//   →  _default/list.html  →  _default/single.html
+		layoutName := resolveListLayout(b.engine,
 			secSlug+"/list.html",
 			"section/list.html",
-			listTemplate,
 		)
+		if layoutName == "" {
+			log.Printf("[ssg] warn: no list template for section %q — skipping section list page", secSlug)
+			continue
+		}
 
 		for page := 1; page <= totalPages; page++ {
 			start := (page - 1) * b.perPage
@@ -2341,8 +2387,6 @@ func (b *SSGBuilder) buildCustomTaxonomyPages(site *template.SiteContext, conten
 		site.Taxonomies = make(map[string][]template.TaxonomyTerm, len(defs))
 	}
 
-	const defaultListTmpl = "_default/list.html"
-
 	// Iterate in deterministic order.
 	plurals := make([]string, 0, len(defs))
 	for _, p := range defs {
@@ -2383,31 +2427,34 @@ func (b *SSGBuilder) buildCustomTaxonomyPages(site *template.SiteContext, conten
 		// Layout lookup (Hugo-compatible):
 		//   layouts/{plural}/list.html
 		//   layouts/taxonomy/list.html
-		//   layouts/_default/list.html
-		taxListLayout := resolveLayout(b.engine,
+		//   layouts/_default/list.html  →  _default/single.html
+		taxListLayout := resolveListLayout(b.engine,
 			plural+"/list.html",
 			"taxonomy/list.html",
-			defaultListTmpl,
 		)
 		taxRelPermalink := "/" + plural + "/"
-		taxListCtx := &template.ListContext{
-			Site:         site,
-			Title:        strings.Title(plural), //nolint:staticcheck // acceptable for display names
-			Excerpt:      site.Description,
-			Slug:         plural,
-			Taxonomy:     plural,
-			Kind:         "taxonomy",
-			IsSection:    true,
-			RelPermalink: taxRelPermalink,
-			Permalink:    strings.TrimRight(b.baseURL, "/") + taxRelPermalink,
-			Terms:        siteTerms,
-		}
-		taxListOut, err := b.engine.Render(taxListLayout, taxListCtx)
-		if err != nil {
-			return fmt.Errorf("render taxonomy list %q: %w", plural, err)
-		}
-		if err := writeFile(filepath.Join(b.outputDir, plural, "index.html"), taxListOut); err != nil {
-			return err
+		if taxListLayout == "" {
+			log.Printf("[ssg] warn: no list template for taxonomy %q — skipping taxonomy list page", plural)
+		} else {
+			taxListCtx := &template.ListContext{
+				Site:         site,
+				Title:        strings.Title(plural), //nolint:staticcheck // acceptable for display names
+				Excerpt:      site.Description,
+				Slug:         plural,
+				Taxonomy:     plural,
+				Kind:         "taxonomy",
+				IsSection:    true,
+				RelPermalink: taxRelPermalink,
+				Permalink:    strings.TrimRight(b.baseURL, "/") + taxRelPermalink,
+				Terms:        siteTerms,
+			}
+			taxListOut, err := b.engine.Render(taxListLayout, taxListCtx)
+			if err != nil {
+				return fmt.Errorf("render taxonomy list %q: %w", plural, err)
+			}
+			if err := writeFile(filepath.Join(b.outputDir, plural, "index.html"), taxListOut); err != nil {
+				return err
+			}
 		}
 
 		// --- Taxonomy term pages: /{plural}/{term}/ ---
@@ -2415,12 +2462,15 @@ func (b *SSGBuilder) buildCustomTaxonomyPages(site *template.SiteContext, conten
 		// Layout lookup (Hugo-compatible):
 		//   layouts/{plural}/terms.html
 		//   layouts/taxonomy/terms.html
-		//   layouts/_default/list.html
-		termLayout := resolveLayout(b.engine,
+		//   layouts/_default/list.html  →  _default/single.html
+		termLayout := resolveListLayout(b.engine,
 			plural+"/terms.html",
 			"taxonomy/terms.html",
-			defaultListTmpl,
 		)
+		if termLayout == "" {
+			log.Printf("[ssg] warn: no term template for taxonomy %q — skipping term pages", plural)
+			continue
+		}
 
 		for _, termSlug := range termSlugs {
 			acc := bySlug[termSlug]
@@ -2583,10 +2633,13 @@ func (b *SSGBuilder) buildTaxonomyPages(site *template.SiteContext, contents []C
 				Permalink:    strings.TrimRight(b.baseURL, "/") + catRelPermalink,
 			}
 
-			layoutName := resolveLayout(b.engine,
+			layoutName := resolveListLayout(b.engine,
 				"taxonomy/category.html",
-				"_default/list.html",
 			)
+			if layoutName == "" {
+				log.Printf("[ssg] warn: no category template — skipping category %q", slug)
+				break // skip all pages for this category
+			}
 
 			out, err := b.engine.Render(layoutName, ctx)
 			if err != nil {
@@ -2649,10 +2702,13 @@ func (b *SSGBuilder) buildTaxonomyPages(site *template.SiteContext, contents []C
 				Permalink:    strings.TrimRight(b.baseURL, "/") + tagRelPermalink,
 			}
 
-			layoutName := resolveLayout(b.engine,
+			layoutName := resolveListLayout(b.engine,
 				"taxonomy/tag.html",
-				"_default/list.html",
 			)
+			if layoutName == "" {
+				log.Printf("[ssg] warn: no tag template — skipping tag %q", slug)
+				break // skip all pages for this tag
+			}
 
 			out, err := b.engine.Render(layoutName, ctx)
 			if err != nil {

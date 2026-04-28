@@ -273,6 +273,72 @@ func (e *GoEngine) registerBuiltinFuncs() {
 
 	// ── Scratch — per-template mutable key-value store ───────────────────────
 	e.registerScratchFuncs()
+
+	// ── Hugo utility functions ────────────────────────────────────────────────
+	// cond: ternary conditional — {{ cond condition trueVal falseVal }}
+	// Hugo docs: https://gohugo.io/functions/cond/
+	e.funcMap["cond"] = func(condition bool, trueVal, falseVal interface{}) interface{} {
+		if condition {
+			return trueVal
+		}
+		return falseVal
+	}
+
+	// countwords: count whitespace-delimited words in a string.
+	e.funcMap["countwords"] = func(s string) int {
+		return len(strings.Fields(s))
+	}
+
+	// countrunes: count Unicode code points (runes) in a string.
+	e.funcMap["countrunes"] = func(s string) int {
+		return utf8.RuneCountInString(s)
+	}
+
+	// countBytes: count raw bytes in a string.
+	e.funcMap["countBytes"] = func(s string) int {
+		return len(s)
+	}
+
+	// querify: build a URL query string from alternating key/value pairs.
+	// {{ querify "key1" "val1" "key2" "val2" }} → "key1=val1&key2=val2"
+	e.funcMap["querify"] = funcQuerify
+
+	// getenv: get an OS environment variable by name (returns "" if unset).
+	e.funcMap["getenv"] = os.Getenv
+
+	// partialCached: top-level alias for partials.IncludeCached.
+	// Many Hugo themes call {{ partialCached "name" . }} directly.
+	e.funcMap["partialCached"] = func(name string, ctx interface{}, variants ...interface{}) (gotemplate.HTML, error) {
+		varStrs := make([]string, len(variants))
+		for i, v := range variants {
+			varStrs[i] = fmt.Sprint(v)
+		}
+		return e.renderPartialCached(name, ctx, varStrs...)
+	}
+
+	// hugo: namespace for Hugo meta-information used by community themes.
+	// {{ hugo.Version }}, {{ hugo.IsProduction }}, {{ hugo.IsServer }}, etc.
+	e.funcMap["hugo"] = func() interface{} { return hugoMetaFuncs{} }
+
+	// os: namespace for safe filesystem helpers used by some themes.
+	// Only exposes non-destructive, read-only operations.
+	e.funcMap["os"] = func() interface{} { return osFuncs{} }
+
+	// ── i18n / T — placeholder registered early so Hugo themes can be parsed ─
+	// Go html/template validates function names at parse time, so i18n must be
+	// in the funcMap before any template files are parsed. loadI18nDir (called
+	// from LoadTheme) replaces these no-ops with real translation closures once
+	// the theme's i18n/ directory has been read.
+	e.funcMap["i18n"] = func(args ...interface{}) string {
+		// Return the first string argument as the translation key fallback.
+		for _, a := range args {
+			if s, ok := a.(string); ok {
+				return s
+			}
+		}
+		return ""
+	}
+	e.funcMap["T"] = e.funcMap["i18n"]
 }
 
 // ---------------------------------------------------------------------------
@@ -305,6 +371,12 @@ func (e *GoEngine) LoadTheme(themePath string) error {
 
 	e.themePath = themePath
 	e.rawLayouts = make(map[string]string)
+
+	// Load i18n translations BEFORE creating the template set so that the real
+	// translation closures are captured by Funcs(). Go html/template copies
+	// function values at Funcs() time — mutations to e.funcMap afterwards are
+	// not seen by the template set.
+	e.loadI18nDir(themePath)
 
 	// base holds the shared template set: partials + baseof.html.
 	// It is cloned for every layout render so that {{ define "main" }} blocks
@@ -384,9 +456,6 @@ func (e *GoEngine) LoadTheme(themePath string) error {
 	// The caller is responsible for populating SiteContext.Data from the
 	// returned map; LoadTheme just returns it via GetSiteData().
 	e.siteData = e.loadDataDir(themePath)
-
-	// Load i18n/ directory (Hugo: i18n "key" or T "key").
-	e.loadI18nDir(themePath)
 
 	return nil
 }
@@ -2663,3 +2732,84 @@ func jsonUnmarshal(data []byte, v interface{}) error {
 
 // suppress unused import warnings for packages used only via nolint comments
 var _ = shortcodeCloseRE
+
+// ---------------------------------------------------------------------------
+// Hugo utility function implementations
+// ---------------------------------------------------------------------------
+
+// funcQuerify builds a URL query string from alternating key/value args.
+// {{ querify "name" "Alice" "age" "30" }} → "name=Alice&age=30"
+func funcQuerify(pairs ...interface{}) (string, error) {
+	if len(pairs)%2 != 0 {
+		return "", fmt.Errorf("querify: odd number of arguments (need key/value pairs)")
+	}
+	var parts []string
+	for i := 0; i < len(pairs); i += 2 {
+		k := fmt.Sprint(pairs[i])
+		v := fmt.Sprint(pairs[i+1])
+		parts = append(parts, k+"="+v)
+	}
+	return strings.Join(parts, "&"), nil
+}
+
+// ---------------------------------------------------------------------------
+// hugoMetaFuncs — {{ hugo.Version }}, {{ hugo.IsProduction }}, etc.
+// ---------------------------------------------------------------------------
+
+// hugoMetaFuncs is the namespace object for {{ hugo.X }} calls in community
+// themes.  It exposes the subset of Hugo's meta API that themes actually use.
+type hugoMetaFuncs struct{}
+
+// Version returns a placeholder version string so themes that check
+// {{ hugo.Version }} don't panic.  We report ourselves as Hugo-compatible.
+func (hugoMetaFuncs) Version() string { return "0.120.0-cms-compat" }
+
+// IsProduction reports whether this is a production build.  Always true for
+// SSG output — themes use this to omit analytics in dev mode.
+func (hugoMetaFuncs) IsProduction() bool { return true }
+
+// IsServer reports whether Hugo's dev server is running.  Always false for
+// SSG builds — themes use this to enable live-reload scripts.
+func (hugoMetaFuncs) IsServer() bool { return false }
+
+// IsDevelopment is the inverse of IsProduction.
+func (hugoMetaFuncs) IsDevelopment() bool { return false }
+
+// Generator returns the HTML <meta> generator tag string.
+func (hugoMetaFuncs) Generator() string { return "CMS SSG (Hugo-compatible)" }
+
+// ---------------------------------------------------------------------------
+// osFuncs — {{ os.Stat }}, {{ os.FileExists }}, etc.
+// ---------------------------------------------------------------------------
+
+// osFuncs is the namespace object for {{ os.X }} calls.  Only exposes
+// read-only, non-destructive operations that themes legitimately need.
+type osFuncs struct{}
+
+// FileExists reports whether the given path exists as a regular file.
+func (osFuncs) FileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
+// Stat wraps os.Stat and returns the fs.FileInfo or nil.
+func (osFuncs) Stat(path string) os.FileInfo {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil
+	}
+	return info
+}
+
+// Getenv wraps os.Getenv.
+func (osFuncs) Getenv(key string) string { return os.Getenv(key) }
+
+// ReadFile reads a file and returns its content as a string.
+// Returns "" on error so templates don't panic on missing files.
+func (osFuncs) ReadFile(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
