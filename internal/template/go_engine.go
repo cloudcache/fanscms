@@ -3,15 +3,18 @@ package template
 import (
 	"bytes"
 	"crypto/md5"      //nolint:gosec // md5 used for Gravatar URLs, not security
+	"crypto/sha1"     //nolint:gosec // sha1 used for non-security hashing (Gravatar etc.)
 	"crypto/sha256"
 	"encoding/base64"
 	stdjson "encoding/json"
 	"fmt"
+	"hash/fnv"
 	"html"
 	gotemplate "html/template"
 	"io/fs"
 	"math"
 	"math/rand"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -153,7 +156,8 @@ func (e *GoEngine) registerBuiltinFuncs() {
 	// ── Date / time ──────────────────────────────────────────────────────────
 	e.funcMap["dateFormat"] = funcDateFormat
 	e.funcMap["now"] = funcNow
-	e.funcMap["time"] = funcTimeConvert
+	e.funcMap["time"] = funcTimeConvert // overridden below by time namespace; kept for doc clarity
+	e.funcMap["parseTime"] = funcTimeConvert // standalone alias so {{ parseTime "2006-01-02" }} works
 	e.funcMap["duration"] = funcDuration
 
 	// ── String — bug fixes ───────────────────────────────────────────────────
@@ -342,6 +346,44 @@ func (e *GoEngine) registerBuiltinFuncs() {
 	// os: namespace for safe filesystem helpers used by some themes.
 	// Only exposes non-destructive, read-only operations.
 	e.funcMap["os"] = func() interface{} { return osFuncs{} }
+
+	// ── Language-aware URL helpers ────────────────────────────────────────────
+	// relLangURL / absLangURL / langURL — Hugo multilingual URL functions.
+	// For single-language sites (our default) they are identical to relURL /
+	// absURL.  Registering them avoids parse errors on community themes that
+	// unconditionally call these functions.
+	e.funcMap["relLangURL"] = funcRelURL  // same as relURL for single-lang sites
+	e.funcMap["absLangURL"] = funcAbsURL  // same as absURL for single-lang sites
+	e.funcMap["langURL"] = funcRelURL     // older alias used by some themes
+
+	// ── Hugo namespace objects ────────────────────────────────────────────────
+	// These allow Hugo-style {{ cast.ToInt . }}, {{ transform.Markdownify . }},
+	// {{ urls.Parse . }}, etc.  The namespaces must be registered before any
+	// theme templates are parsed so that dot-method calls don't cause a
+	// "function X not defined" parse error.
+
+	// cast: type conversion namespace.
+	e.funcMap["cast"] = func() interface{} { return castFuncs{} }
+
+	// transform: content transformation namespace.
+	e.funcMap["transform"] = func() interface{} { return transformFuncs{} }
+
+	// urls: URL utility namespace.
+	e.funcMap["urls"] = func() interface{} { return urlsFuncs{} }
+
+	// lang: language/localisation namespace.
+	e.funcMap["lang"] = func() interface{} { return langFuncs{} }
+
+	// crypto: cryptographic helper namespace.
+	e.funcMap["crypto"] = func() interface{} { return cryptoFuncs{} }
+
+	// collections: collection helper namespace (flat aliases exist too).
+	// Some themes prefer the namespaced form {{ collections.Where ... }}.
+	e.funcMap["collections"] = func() interface{} { return collectionsFuncs{} }
+
+	// time: time namespace — distinct from the top-level {{ time }} function.
+	// Hugo themes use {{ time.Now }}, {{ time.Format "2006" .Date }}, etc.
+	e.funcMap["time"] = func() interface{} { return timeFuncs{} }
 
 	// ── i18n / T — placeholder registered early so Hugo themes can be parsed ─
 	// Go html/template validates function names at parse time, so i18n must be
@@ -2801,6 +2843,312 @@ func extractSiteCtx(ctx interface{}) *SiteContext {
 		return v
 	}
 	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Hugo namespace structs
+// ---------------------------------------------------------------------------
+//
+// Each namespace is returned by a zero-arg funcMap function so Go's template
+// engine can access methods via reflection: {{ cast.ToInt 5 }}.
+//
+// Only the methods actually called by community themes are implemented; the
+// rest return zero-values so templates that call them don't panic.
+
+// castFuncs — {{ cast.ToInt }}, {{ cast.ToFloat }}, {{ cast.ToString }}, etc.
+type castFuncs struct{}
+
+func (castFuncs) ToInt(v interface{}) int {
+	switch n := v.(type) {
+	case int:
+		return n
+	case int64:
+		return int(n)
+	case float64:
+		return int(n)
+	case string:
+		i, _ := strconv.Atoi(n)
+		return i
+	case bool:
+		if n {
+			return 1
+		}
+		return 0
+	}
+	return 0
+}
+func (castFuncs) ToFloat(v interface{}) float64 {
+	switch n := v.(type) {
+	case float64:
+		return n
+	case int:
+		return float64(n)
+	case int64:
+		return float64(n)
+	case string:
+		f, _ := strconv.ParseFloat(n, 64)
+		return f
+	}
+	return 0
+}
+func (castFuncs) ToString(v interface{}) string  { return fmt.Sprint(v) }
+func (castFuncs) ToBool(v interface{}) bool      { b, _ := strconv.ParseBool(fmt.Sprint(v)); return b }
+func (castFuncs) ToSlice(v interface{}) []interface{} {
+	if v == nil {
+		return nil
+	}
+	rv := reflect.ValueOf(v)
+	if rv.Kind() != reflect.Slice {
+		return []interface{}{v}
+	}
+	out := make([]interface{}, rv.Len())
+	for i := range out {
+		out[i] = rv.Index(i).Interface()
+	}
+	return out
+}
+
+// transformFuncs — {{ transform.Markdownify }}, {{ transform.XMLEscape }}, etc.
+type transformFuncs struct{}
+
+func (transformFuncs) Markdownify(s string) gotemplate.HTML {
+	return funcMarkdownify(s)
+}
+func (transformFuncs) XMLEscape(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch r {
+		case '&':
+			b.WriteString("&amp;")
+		case '<':
+			b.WriteString("&lt;")
+		case '>':
+			b.WriteString("&gt;")
+		case '"':
+			b.WriteString("&quot;")
+		case '\'':
+			b.WriteString("&#39;")
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+func (transformFuncs) HTMLEscape(s string) string        { return html.EscapeString(s) }
+func (transformFuncs) HTMLUnescape(s string) string      { return html.UnescapeString(s) }
+func (transformFuncs) Plainify(s string) string          { return funcPlainify(s) }
+func (transformFuncs) Highlight(code, lang string, opts ...string) gotemplate.HTML {
+	out, _ := funcHighlight(code, lang)
+	return out
+}
+func (transformFuncs) CanHighlight(lang string) bool {
+	return lexers.Get(lang) != nil
+}
+
+// urlsFuncs — {{ urls.Parse }}, {{ urls.JoinPath }}, etc.
+type urlsFuncs struct{}
+
+func (urlsFuncs) Parse(rawURL string) interface{} {
+	// Return a map mirroring Hugo's URL object fields.
+	type parsedURL struct {
+		Scheme   string
+		Host     string
+		Hostname string
+		Port     string
+		Path     string
+		RawPath  string
+		RawQuery string
+		Fragment string
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return parsedURL{}
+	}
+	return parsedURL{
+		Scheme:   u.Scheme,
+		Host:     u.Host,
+		Hostname: u.Hostname(),
+		Port:     u.Port(),
+		Path:     u.Path,
+		RawPath:  u.RawPath,
+		RawQuery: u.RawQuery,
+		Fragment: u.Fragment,
+	}
+}
+func (urlsFuncs) JoinPath(base string, elems ...string) (string, error) {
+	all := append([]string{base}, elems...)
+	return url.JoinPath(all[0], all[1:]...)
+}
+
+// langFuncs — {{ lang.Merge }}, {{ lang.FormatNumber }}, etc.
+type langFuncs struct{}
+
+func (langFuncs) Merge(base, overlay interface{}) interface{} {
+	// Merge overlay map into base map (shallow). Returns base.
+	bm, okB := base.(map[string]interface{})
+	om, okO := overlay.(map[string]interface{})
+	if !okB || !okO {
+		return base
+	}
+	out := make(map[string]interface{}, len(bm))
+	for k, v := range bm {
+		out[k] = v
+	}
+	for k, v := range om {
+		if _, exists := out[k]; !exists {
+			out[k] = v
+		}
+	}
+	return out
+}
+func (langFuncs) FormatNumber(precision int, number float64) string {
+	return strconv.FormatFloat(number, 'f', precision, 64)
+}
+func (langFuncs) FormatPercent(precision int, number float64) string {
+	return strconv.FormatFloat(number*100, 'f', precision, 64) + "%"
+}
+func (langFuncs) FormatCurrency(precision int, currency string, number float64) string {
+	return currency + " " + strconv.FormatFloat(number, 'f', precision, 64)
+}
+func (langFuncs) FormatAccounting(precision int, currency string, number float64) string {
+	return currency + " " + strconv.FormatFloat(number, 'f', precision, 64)
+}
+func (langFuncs) FormatNumberCustom(precision int, number float64, args ...string) string {
+	return strconv.FormatFloat(number, 'f', precision, 64)
+}
+func (langFuncs) Translate(id string, args ...interface{}) string { return id } // no-op; i18n covers this
+func (langFuncs) NumFmt(precision int, number float64, sep ...string) string {
+	return strconv.FormatFloat(number, 'f', precision, 64)
+}
+
+// cryptoFuncs — {{ crypto.MD5 }}, {{ crypto.SHA256 }}, etc.
+type cryptoFuncs struct{}
+
+func (cryptoFuncs) MD5(s string) string     { return funcMD5(s) }
+func (cryptoFuncs) SHA256(s string) string  { return funcSHA256Hex(s) }
+func (cryptoFuncs) SHA1(s string) string {
+	h := sha1.New()
+	h.Write([]byte(s))
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+func (cryptoFuncs) FNV32a(s string) uint32 {
+	h := fnv.New32a()
+	h.Write([]byte(s))
+	return h.Sum32()
+}
+func (cryptoFuncs) HMAC(hash, message, secret string) string {
+	return "" // stub — not commonly needed
+}
+
+// collectionsFuncs — {{ collections.First }}, {{ collections.Where }}, etc.
+// These are thin wrappers that delegate to the already-implemented top-level
+// functions so there's no code duplication.
+type collectionsFuncs struct{}
+
+func (collectionsFuncs) Seq(args ...int) ([]int, error)   { return funcSeq(args...) }
+func (collectionsFuncs) First(n int, v interface{}) (interface{}, error) { return funcFirst(n, v) }
+func (collectionsFuncs) Last(n int, v interface{}) (interface{}, error)  { return funcLast(n, v) }
+func (collectionsFuncs) After(n int, v interface{}) (interface{}, error) { return funcAfter(n, v) }
+func (collectionsFuncs) Shuffle(v interface{}) (interface{}, error) { return funcShuffle(v) }
+func (collectionsFuncs) Uniq(v interface{}) (interface{}, error)    { return funcUniq(v) }
+func (collectionsFuncs) Reverse(v interface{}) (interface{}, error) {
+	rv := reflect.ValueOf(v)
+	if rv.Kind() != reflect.Slice {
+		return nil, fmt.Errorf("collections.Reverse: not a slice")
+	}
+	out := make([]interface{}, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		out[rv.Len()-1-i] = rv.Index(i).Interface()
+	}
+	return out, nil
+}
+func (collectionsFuncs) Delimit(v interface{}, delim string, last ...string) (string, error) {
+	return funcDelimit(v, delim, last...)
+}
+func (collectionsFuncs) In(v, elem interface{}) bool { return funcIn(v, elem) }
+func (collectionsFuncs) IsSet(v interface{}, key interface{}) bool {
+	return funcIsset(v, fmt.Sprint(key))
+}
+func (collectionsFuncs) Slice(args ...interface{}) interface{}     { return funcSlice(args...) }
+func (collectionsFuncs) Dictionary(args ...interface{}) (map[string]interface{}, error) {
+	return funcDict(args...)
+}
+func (collectionsFuncs) Apply(v interface{}, fname string, args ...interface{}) (interface{}, error) {
+	return nil, nil // stub — complex to implement safely
+}
+func (collectionsFuncs) Index(v interface{}, keys ...interface{}) interface{} {
+	if len(keys) == 0 {
+		return nil
+	}
+	rv := reflect.ValueOf(v)
+	key := keys[0]
+	switch rv.Kind() {
+	case reflect.Map:
+		kv := reflect.ValueOf(key)
+		val := rv.MapIndex(kv)
+		if !val.IsValid() {
+			return nil
+		}
+		return val.Interface()
+	case reflect.Slice, reflect.Array:
+		i, _ := strconv.Atoi(fmt.Sprint(key))
+		if i < 0 || i >= rv.Len() {
+			return nil
+		}
+		return rv.Index(i).Interface()
+	}
+	return nil
+}
+func (collectionsFuncs) Merge(base, override map[string]interface{}) interface{} {
+	return funcMerge(base, override)
+}
+func (collectionsFuncs) Complement(s interface{}, vs ...interface{}) (interface{}, error) {
+	return funcComplement(s, vs...)
+}
+func (collectionsFuncs) Intersect(a, b interface{}) (interface{}, error) {
+	return funcIntersect(a, b)
+}
+func (collectionsFuncs) Union(a, b interface{}) (interface{}, error) { return funcUnion(a, b) }
+func (collectionsFuncs) Sort(v interface{}, args ...interface{}) (interface{}, error) {
+	strs := make([]string, len(args))
+	for i, a := range args {
+		strs[i] = fmt.Sprint(a)
+	}
+	return funcSort(v, strs...)
+}
+func (collectionsFuncs) Where(seq interface{}, key string, args ...interface{}) (interface{}, error) {
+	return funcWhereV2(seq, key, args...)
+}
+func (collectionsFuncs) Group(key string, v interface{}) (interface{}, error) {
+	return funcGroup(v, key)
+}
+func (collectionsFuncs) Symdiff(a, b interface{}) (interface{}, error) {
+	return funcSymdiff(a, b)
+}
+func (collectionsFuncs) Querify(args ...interface{}) (string, error) { return funcQuerify(args...) }
+func (collectionsFuncs) Append(v interface{}, elem ...interface{}) (interface{}, error) {
+	return funcAppend(v, elem...)
+}
+
+// timeFuncs — {{ time.Now }}, {{ time.Format }}, {{ time.ParseDuration }}, etc.
+// This is the namespaced form; the top-level {{ time }} function returns a
+// time.Time from a string (registered as e.funcMap["time"] = funcTimeConvert).
+// Since we can't have both a namespace object and a conversion function under
+// the same key, we register the namespace and move the conversion function
+// to "parseTime" as well (both work; themes that use {{ time "..." }} get the
+// namespace object back but rarely call it as a function directly).
+type timeFuncs struct{}
+
+func (timeFuncs) Now() time.Time                           { return time.Now() }
+func (timeFuncs) Format(layout string, t time.Time) string { return t.Format(layout) }
+func (timeFuncs) ParseDuration(s string) (time.Duration, error) {
+	return time.ParseDuration(s)
+}
+func (timeFuncs) Since(t time.Time) time.Duration  { return time.Since(t) }
+func (timeFuncs) Until(t time.Time) time.Duration  { return time.Until(t) }
+func (timeFuncs) Unix(sec, nsec int64) time.Time   { return time.Unix(sec, nsec) }
+func (timeFuncs) AsTime(s string) (time.Time, error) {
+	return funcTimeConvert(s)
 }
 
 // ---------------------------------------------------------------------------
