@@ -536,7 +536,15 @@ func (h *ContentHandler) PublicGetContent(c *gin.Context) {
 	slug := c.Param("slug")
 	tenantID, _ := c.Get("tenant_id")
 	tid, _ := tenantID.(uint64)
-	content, err := h.svc.GetBySlugForTenant(slug, tid)
+
+	var content *Content
+	var err error
+	if tid == 0 {
+		// Platform domain (no tenant context): search published content globally.
+		content, err = h.svc.GetPublishedBySlug(slug)
+	} else {
+		content, err = h.svc.GetBySlugForTenant(slug, tid)
+	}
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			response.NotFound(c, "内容不存在")

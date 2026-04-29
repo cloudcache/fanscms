@@ -938,6 +938,20 @@ func (b *SSGBuilder) buildSiteContext() (*template.SiteContext, error) {
 		}
 	}
 
+	// Populate Hugo-compatible URL fields on categories and tags so templates
+	// can use {{ .RelPermalink }} / {{ .URL }} without hardcoding path prefixes.
+	base := strings.TrimRight(b.baseURL, "/")
+	for i := range site.Categories {
+		rel := "/categories/" + site.Categories[i].Slug + "/"
+		site.Categories[i].RelPermalink = rel
+		site.Categories[i].URL = base + rel
+	}
+	for i := range site.Tags {
+		rel := "/tags/" + site.Tags[i].Slug + "/"
+		site.Tags[i].RelPermalink = rel
+		site.Tags[i].URL = base + rel
+	}
+
 	return site, nil
 }
 
@@ -1480,6 +1494,28 @@ func (b *SSGBuilder) renderPageHTML(
 		}
 	}
 
+	// Populate Hugo-compatible URL fields on per-content tags and categories
+	// so templates can use {{ range .Params.tags }}{{ .RelPermalink }}{{ end }}.
+	siteBase := strings.TrimRight(b.baseURL, "/")
+	cats := make([]template.CategoryContext, len(c.Categories))
+	copy(cats, c.Categories)
+	for i := range cats {
+		if cats[i].RelPermalink == "" {
+			rel := "/categories/" + cats[i].Slug + "/"
+			cats[i].RelPermalink = rel
+			cats[i].URL = siteBase + rel
+		}
+	}
+	tags := make([]template.TagContext, len(c.Tags))
+	copy(tags, c.Tags)
+	for i := range tags {
+		if tags[i].RelPermalink == "" {
+			rel := "/tags/" + tags[i].Slug + "/"
+			tags[i].RelPermalink = rel
+			tags[i].URL = siteBase + rel
+		}
+	}
+
 	ctx := &template.PageContext{
 		Site:       site,
 		Title:      c.Title,
@@ -1496,8 +1532,8 @@ func (b *SSGBuilder) renderPageHTML(
 		Type:              c.Type,
 		PublishedAt:       publishedAt,
 		UpdatedAt:         c.UpdatedAt,
-		Categories:        c.Categories,
-		Tags:              c.Tags,
+		Categories:        cats,
+		Tags:              tags,
 		ReadTime:          estimateReadTime(rawMD),
 		Reactions:         c.Reactions,
 		CommentCount:      c.CommentCount,
@@ -1543,16 +1579,34 @@ func (b *SSGBuilder) renderPageHTML(
 		ctx.PrevPost = &template.PageSummary{Title: n.Title, Slug: n.Slug, PublishedAt: na}
 	}
 
-	// Hugo single-page lookup order (most-specific → least-specific):
+	// Front-matter layout override: Hugo lets content specify `layout: foo` to
+	// use layouts/foo.html instead of the default single-page template.
+	// Lookup order: {type}/foo.html → foo.html → _default/foo.html.
+	var layoutName string
+	if fmLayoutVal, ok := fmParams["layout"].(string); ok && fmLayoutVal != "" {
+		layoutName = resolveLayout(b.engine,
+			c.Type+"/"+fmLayoutVal+".html",
+			fmLayoutVal+".html",
+			"_default/"+fmLayoutVal+".html",
+		)
+		if layoutName == "" {
+			// Direct name match (theme may store it at root level without _default/).
+			layoutName = b.engine.FindLayoutBySuffix("/"+fmLayoutVal+".html")
+		}
+	}
+
+	// Default Hugo single-page lookup order (most-specific → least-specific):
 	//   layouts/{type}/single.html
 	//   layouts/single.html          ← root-level (no _default/)
 	//   layouts/_default/single.html
 	//   any */single.html in theme   ← last-resort scan
-	layoutName := resolveLayout(b.engine,
-		c.Type+"/single.html",
-		"single.html",
-		"_default/single.html",
-	)
+	if layoutName == "" {
+		layoutName = resolveLayout(b.engine,
+			c.Type+"/single.html",
+			"single.html",
+			"_default/single.html",
+		)
+	}
 	if layoutName == "" {
 		layoutName = b.engine.FindLayoutBySuffix("/single.html")
 	}
@@ -1695,6 +1749,27 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 		}
 	}
 
+	// Populate Hugo-compatible URL fields on per-content tags and categories.
+	siteBase2 := strings.TrimRight(b.baseURL, "/")
+	cats2 := make([]template.CategoryContext, len(c.Categories))
+	copy(cats2, c.Categories)
+	for i2 := range cats2 {
+		if cats2[i2].RelPermalink == "" {
+			rel := "/categories/" + cats2[i2].Slug + "/"
+			cats2[i2].RelPermalink = rel
+			cats2[i2].URL = siteBase2 + rel
+		}
+	}
+	tags2 := make([]template.TagContext, len(c.Tags))
+	copy(tags2, c.Tags)
+	for i2 := range tags2 {
+		if tags2[i2].RelPermalink == "" {
+			rel := "/tags/" + tags2[i2].Slug + "/"
+			tags2[i2].RelPermalink = rel
+			tags2[i2].URL = siteBase2 + rel
+		}
+	}
+
 	ctx := &template.PageContext{
 		Site:       site,
 		Title:      c.Title,
@@ -1711,8 +1786,8 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 		Type:          c.Type,
 		PublishedAt:   publishedAt,
 		UpdatedAt:     c.UpdatedAt,
-		Categories:    c.Categories,
-		Tags:          c.Tags,
+		Categories:    cats2,
+		Tags:          tags2,
 		ReadTime:      estimateReadTime(rawMD),
 		Reactions:     c.Reactions,
 		CommentCount:  c.CommentCount,
@@ -1762,16 +1837,31 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 		ctx.PrevPost = &template.PageSummary{Title: n.Title, Slug: n.Slug, PublishedAt: na}
 	}
 
-	// Hugo single-page lookup order (most-specific → least-specific):
+	// Front-matter layout override: Hugo lets content specify `layout: foo`.
+	var layoutName string
+	if fmLayoutVal, ok := fmParams["layout"].(string); ok && fmLayoutVal != "" {
+		layoutName = resolveLayout(b.engine,
+			c.Type+"/"+fmLayoutVal+".html",
+			fmLayoutVal+".html",
+			"_default/"+fmLayoutVal+".html",
+		)
+		if layoutName == "" {
+			layoutName = b.engine.FindLayoutBySuffix("/" + fmLayoutVal + ".html")
+		}
+	}
+
+	// Default Hugo single-page lookup order (most-specific → least-specific):
 	//   layouts/{type}/single.html
 	//   layouts/single.html          ← root-level (no _default/)
 	//   layouts/_default/single.html
 	//   any */single.html in theme   ← last-resort scan
-	layoutName := resolveLayout(b.engine,
-		c.Type+"/single.html",
-		"single.html",
-		"_default/single.html",
-	)
+	if layoutName == "" {
+		layoutName = resolveLayout(b.engine,
+			c.Type+"/single.html",
+			"single.html",
+			"_default/single.html",
+		)
+	}
 	if layoutName == "" {
 		layoutName = b.engine.FindLayoutBySuffix("/single.html")
 	}
@@ -2634,16 +2724,17 @@ func (b *SSGBuilder) buildTaxonomyPages(site *template.SiteContext, contents []C
 				end = len(summaries)
 			}
 
-			catRelPermalink := "/category/" + slug + "/"
+			// Hugo standard: categories live under /categories/ (plural).
+			catRelPermalink := "/categories/" + slug + "/"
 			ctx := &template.ListContext{
 				Site:         site,
 				Title:        meta.Name,
 				Excerpt:      site.Description,
 				CoverImage:   site.Cover,
 				Pages:        summaries[start:end],
-				Paginator:    b.buildPaginator(page, totalPages, "category/"+slug),
+				Paginator:    b.buildPaginator(page, totalPages, "categories/"+slug),
 				Term:         meta.Name,
-				Taxonomy:     "category",
+				Taxonomy:     "categories",
 				Kind:         "term",
 				IsSection:    true,
 				RelPermalink: catRelPermalink,
@@ -2652,6 +2743,7 @@ func (b *SSGBuilder) buildTaxonomyPages(site *template.SiteContext, contents []C
 
 			layoutName := resolveListLayout(b.engine,
 				"taxonomy/category.html",
+				"categories/category.html",
 			)
 			if layoutName == "" {
 				log.Printf("[ssg] warn: no category template — skipping category %q", slug)
@@ -2665,9 +2757,9 @@ func (b *SSGBuilder) buildTaxonomyPages(site *template.SiteContext, contents []C
 
 			var outPath string
 			if page == 1 {
-				outPath = filepath.Join(b.outputDir, "category", slug, "index.html")
+				outPath = filepath.Join(b.outputDir, "categories", slug, "index.html")
 			} else {
-				outPath = filepath.Join(b.outputDir, "category", slug, "page", fmt.Sprintf("%d", page), "index.html")
+				outPath = filepath.Join(b.outputDir, "categories", slug, "page", fmt.Sprintf("%d", page), "index.html")
 			}
 			if err := writeFile(outPath, out); err != nil {
 				return err
@@ -2703,16 +2795,17 @@ func (b *SSGBuilder) buildTaxonomyPages(site *template.SiteContext, contents []C
 				end = len(summaries)
 			}
 
-			tagRelPermalink := "/tag/" + slug + "/"
+			// Hugo standard: tags live under /tags/ (plural).
+			tagRelPermalink := "/tags/" + slug + "/"
 			ctx := &template.ListContext{
 				Site:         site,
 				Title:        meta.Name,
 				Excerpt:      site.Description,
 				CoverImage:   site.Cover,
 				Pages:        summaries[start:end],
-				Paginator:    b.buildPaginator(page, totalPages, "tag/"+slug),
+				Paginator:    b.buildPaginator(page, totalPages, "tags/"+slug),
 				Term:         meta.Name,
-				Taxonomy:     "tag",
+				Taxonomy:     "tags",
 				Kind:         "term",
 				IsSection:    true,
 				RelPermalink: tagRelPermalink,
@@ -2721,6 +2814,7 @@ func (b *SSGBuilder) buildTaxonomyPages(site *template.SiteContext, contents []C
 
 			layoutName := resolveListLayout(b.engine,
 				"taxonomy/tag.html",
+				"tags/tag.html",
 			)
 			if layoutName == "" {
 				log.Printf("[ssg] warn: no tag template — skipping tag %q", slug)
@@ -2734,9 +2828,9 @@ func (b *SSGBuilder) buildTaxonomyPages(site *template.SiteContext, contents []C
 
 			var outPath string
 			if page == 1 {
-				outPath = filepath.Join(b.outputDir, "tag", slug, "index.html")
+				outPath = filepath.Join(b.outputDir, "tags", slug, "index.html")
 			} else {
-				outPath = filepath.Join(b.outputDir, "tag", slug, "page", fmt.Sprintf("%d", page), "index.html")
+				outPath = filepath.Join(b.outputDir, "tags", slug, "page", fmt.Sprintf("%d", page), "index.html")
 			}
 			if err := writeFile(outPath, out); err != nil {
 				return err

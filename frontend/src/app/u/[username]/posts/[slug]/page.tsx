@@ -16,10 +16,20 @@ interface Props {
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { username, slug } = await params;
   try {
-    const apiBase =
-      process.env.NEXT_PUBLIC_API_BASE?.startsWith('/')
-        ? `${process.env.NEXT_PUBLIC_INTERNAL_API_BASE ?? 'http://localhost:8080'}${process.env.NEXT_PUBLIC_API_BASE}`
-        : (process.env.NEXT_PUBLIC_API_BASE ?? 'http://localhost:8080/api/v1');
+    // Server-side fetch — Next.js rewrites (/api/* → localhost:8080) do NOT
+    // apply here.  We build an absolute URL using explicit env vars.
+    //   BACKEND_ORIGIN          — preferred: the backend's internal origin
+    //                             e.g. "http://backend:8080" in Docker deployments
+    //   NEXT_PUBLIC_INTERNAL_API_BASE — legacy alias (same purpose)
+    //   fallback                — http://localhost:8080 (single-server setups)
+    const backendBase =
+      process.env.BACKEND_ORIGIN ??
+      process.env.NEXT_PUBLIC_INTERNAL_API_BASE ??
+      'http://localhost:8080';
+    const apiPath = process.env.NEXT_PUBLIC_API_BASE?.startsWith('/')
+      ? process.env.NEXT_PUBLIC_API_BASE
+      : '/api/v1';
+    const apiBase = `${backendBase}${apiPath}`;
 
     const res = await fetch(
       `${apiBase}/site/${username}/contents/${slug}`,

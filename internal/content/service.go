@@ -152,6 +152,13 @@ func (s *ContentService) GetBySlugForTenant(slug string, tenantID uint64) (*Cont
 	return s.repo.FindBySlugAndTenant(slug, tenantID)
 }
 
+// GetPublishedBySlug searches for the first published content with the given
+// slug across all tenants.  Used when there is no tenant context (e.g. a
+// server-side metadata fetch from Next.js using localhost as the Host header).
+func (s *ContentService) GetPublishedBySlug(slug string) (*Content, error) {
+	return s.repo.FindPublishedBySlug(slug)
+}
+
 // Update modifies an existing content and creates a version snapshot.
 func (s *ContentService) Update(content *Content, req UpdateContentRequest, editorID uint64) error {
 	if req.Title != "" {

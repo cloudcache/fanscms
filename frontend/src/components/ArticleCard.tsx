@@ -51,8 +51,20 @@ export default function ArticleCard({ content, linkPrefix }: ArticleCardProps) {
   const likeCount = reaction_counts?.like ?? 0;
   const comments = comment_count ?? 0;
 
+  // Build the article link.
+  // Priority: explicit linkPrefix > author-derived /u/{username}/posts/{slug}
+  // Falling back to /{slug} only when author info is unavailable.
+  // Using the full /u/{username}/posts/{slug} path ensures generateMetadata
+  // on the target page can call /site/{username}/contents/{slug} and get the
+  // real article title for browser tabs and social-sharing previews.
+  const href = linkPrefix
+    ? `${linkPrefix}/${slug}`
+    : author?.username
+      ? `/u/${author.username}/posts/${slug}`
+      : `/${slug}`;
+
   return (
-    <Link href={linkPrefix ? `${linkPrefix}/${slug}` : `/${slug}`} className="block group">
+    <Link href={href} className="block group">
       <article className="py-6 flex gap-5">
         {/* Text content */}
         <div className="flex-1 min-w-0">

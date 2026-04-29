@@ -51,6 +51,21 @@ func (r *ContentRepository) FindBySlug(slug string) (*Content, error) {
 	return &content, nil
 }
 
+// FindPublishedBySlug searches for the first published content with the given
+// slug across all tenants.  This is used by the platform-domain public endpoint
+// (/contents/:slug) so that server-side metadata fetches (which carry a
+// localhost Host header and therefore have no tenant context) can still resolve
+// the correct article title.
+func (r *ContentRepository) FindPublishedBySlug(slug string) (*Content, error) {
+	var content Content
+	err := r.db.Where("slug = ? AND status = 'published' AND deleted_at IS NULL", slug).
+		First(&content).Error
+	if err != nil {
+		return nil, err
+	}
+	return &content, nil
+}
+
 // FindBySlugAndTenant retrieves a content by slug within a tenant.
 func (r *ContentRepository) FindBySlugAndTenant(slug string, tenantID uint64) (*Content, error) {
 	var content Content

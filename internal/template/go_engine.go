@@ -72,6 +72,10 @@ type GoEngine struct {
 	currentSite atomic.Pointer[SiteContext]
 }
 
+// returnSignal is panicked by the {{ return }} template function and caught by
+// renderPartial so a partial can return a value to its caller (Hugo ≥ 0.112).
+type returnSignal struct{ value interface{} }
+
 // ClearPartialCache discards all cached partial renders. Call between site
 // builds when the same engine instance is reused.
 func (e *GoEngine) ClearPartialCache() {
@@ -384,6 +388,16 @@ func (e *GoEngine) registerBuiltinFuncs() {
 	// time: time namespace — distinct from the top-level {{ time }} function.
 	// Hugo themes use {{ time.Now }}, {{ time.Format "2006" .Date }}, etc.
 	e.funcMap["time"] = func() interface{} { return timeFuncs{} }
+
+	// ── return — Hugo partial return (≥ 0.112) ────────────────────────────────
+	// {{ return .Value }} inside a partial causes it to return a typed value to
+	// the caller instead of rendered HTML.  We implement this via panic/recover
+	// in renderPartial; the panic payload is a returnSignal struct.
+	// Registering it here prevents "function "return" not defined" parse errors
+	// in community themes like pang that use this pattern.
+	e.funcMap["return"] = func(v interface{}) interface{} {
+		panic(returnSignal{value: v})
+	}
 
 	// ── i18n / T — placeholder registered early so Hugo themes can be parsed ─
 	// Go html/template validates function names at parse time, so i18n must be
@@ -1015,8 +1029,36 @@ func (e *GoEngine) renderPartial(name string, ctx interface{}) (gotemplate.HTML,
 	for _, candidate := range candidates {
 		if clone.Lookup(candidate) != nil {
 			var buf bytes.Buffer
-			if err := clone.ExecuteTemplate(&buf, candidate, ctx); err != nil {
-				return "", fmt.Errorf("executing partial %q: %w", name, err)
+			var returnVal interface{}
+			execErr := func() (execErrInner error) {
+				defer func() {
+					if r := recover(); r != nil {
+						if rs, ok := r.(returnSignal); ok {
+							// Hugo's {{ return .Value }} — capture the value and
+							// suppress the panic; the buffer output is discarded.
+							returnVal = rs.value
+						} else {
+							// Real panic — re-raise so callers see it.
+							panic(r)
+						}
+					}
+				}()
+				return clone.ExecuteTemplate(&buf, candidate, ctx)
+			}()
+
+			if returnVal != nil {
+				// Partial used {{ return value }}: emit the value, not the buffer.
+				switch v := returnVal.(type) {
+				case gotemplate.HTML:
+					return v, nil
+				case string:
+					return gotemplate.HTML(v), nil
+				default:
+					return gotemplate.HTML(fmt.Sprint(v)), nil
+				}
+			}
+			if execErr != nil {
+				return "", fmt.Errorf("executing partial %q: %w", name, execErr)
 			}
 			return gotemplate.HTML(buf.String()), nil
 		}

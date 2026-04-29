@@ -108,19 +108,27 @@ type MenuItem struct {
 
 // CategoryContext holds category data for templates
 type CategoryContext struct {
-	ID       uint   `json:"id"`
-	Name     string `json:"name"`
-	Slug     string `json:"slug"`
-	ParentID *uint  `json:"parent_id,omitempty"`
-	Count    int    `json:"count"`
+	ID           uint   `json:"id"`
+	Name         string `json:"name"`
+	Slug         string `json:"slug"`
+	ParentID     *uint  `json:"parent_id,omitempty"`
+	Count        int    `json:"count"`
+	// Hugo-compatible URL fields.  RelPermalink is the path relative to the
+	// site root (e.g. "/categories/go/"); URL is an alias for the same value.
+	RelPermalink string `json:"rel_permalink"`
+	URL          string `json:"url"`
 }
 
 // TagContext holds tag data for templates
 type TagContext struct {
-	ID    uint   `json:"id"`
-	Name  string `json:"name"`
-	Slug  string `json:"slug"`
-	Count int    `json:"count"`
+	ID           uint   `json:"id"`
+	Name         string `json:"name"`
+	Slug         string `json:"slug"`
+	Count        int    `json:"count"`
+	// Hugo-compatible URL fields.  RelPermalink is the path relative to the
+	// site root (e.g. "/tags/golang/"); URL is an alias for the same value.
+	RelPermalink string `json:"rel_permalink"`
+	URL          string `json:"url"`
 }
 
 // TaxonomyTerm represents one term within a custom taxonomy.
@@ -259,6 +267,13 @@ type ListContext struct {
 	Term      string // for taxonomy: the category/tag name
 	Taxonomy  string // "category", "tag", or a custom taxonomy plural (e.g. "series")
 	Type      string // content type filter
+
+	// Params holds front matter from the section's _index.md (if any).
+	// Many Hugo themes (e.g. hextra, docsy) read .Params.something on list and
+	// home pages to display custom metadata defined in _index.md files.
+	// When no _index.md is present, Params is an empty (non-nil) map so that
+	// template expressions like {{ .Params.logo }} don't panic.
+	Params map[string]interface{} `json:"params,omitempty"`
 
 	// Terms is populated for taxonomy list pages (Kind="taxonomy").
 	// Each entry is one term within this taxonomy (e.g. all "series" values).
