@@ -3503,8 +3503,14 @@ func enrichListContext(ctx *template.ListContext, baseURL string) {
 	if ctx.Description == "" {
 		ctx.Description = ctx.Excerpt
 	}
+	if ctx.Summary == "" {
+		ctx.Summary = ctx.Excerpt
+	}
 	if ctx.LinkTitle == "" {
 		ctx.LinkTitle = ctx.Title
+	}
+	if ctx.UniqueID == "" && ctx.Slug != "" {
+		ctx.UniqueID = ctx.Slug
 	}
 	if ctx.RSSLink == "" {
 		ctx.RSSLink = strings.TrimRight(baseURL, "/") + "/index.xml"

@@ -497,8 +497,12 @@ type ListContext struct {
 	Date        time.Time `json:"date,omitempty"`        // first published page date
 	Lastmod     time.Time `json:"lastmod,omitempty"`     // most recent page update
 	Description string    `json:"description,omitempty"` // from _index.md or Excerpt
+	Summary     string    `json:"summary,omitempty"`     // alias: Excerpt (Hugo: .Summary)
 	LinkTitle   string    `json:"link_title,omitempty"`  // alias: Title
+	Weight      int       `json:"weight,omitempty"`      // ordering weight
 	RSSLink     string    `json:"rss_link,omitempty"`    // RSS feed for this section
+	// UniqueID is a stable identifier for this list page (Hugo: .UniqueID).
+	UniqueID string `json:"unique_id,omitempty"`
 
 	// Scratch is a per-render mutable key-value store (Hugo: .Scratch).
 	Scratch *ScratchPad `json:"-"`
