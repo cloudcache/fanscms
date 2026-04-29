@@ -17,6 +17,7 @@ import (
 	"time"
 
 	gittransport "github.com/go-git/go-git/v5/plumbing/transport"
+	"github.com/go-git/go-git/v5/plumbing"
 	"gorm.io/gorm"
 )
 
@@ -296,7 +297,17 @@ func shouldBypassCheckout(msg mq.BuildMessage, checkoutErr error) bool {
 	if strings.TrimSpace(msg.CommitHash) != "" {
 		return false
 	}
-	return errors.Is(checkoutErr, gittransport.ErrEmptyRemoteRepository)
+	// Accept both the old PlainClone-based error (ErrEmptyRemoteRepository) and
+	// the new tree-extract-based error (ErrReferenceNotFound / "head: …") so that
+	// an empty local repo still triggers the ephemeral-workdir fallback correctly.
+	if errors.Is(checkoutErr, gittransport.ErrEmptyRemoteRepository) {
+		return true
+	}
+	if errors.Is(checkoutErr, plumbing.ErrReferenceNotFound) {
+		return true
+	}
+	// "head: reference not found" wrapped string form from p.repo.Head()
+	return strings.Contains(checkoutErr.Error(), "reference not found")
 }
 
 func newEphemeralWorkDir(tenantID uint64) (string, func(), error) {

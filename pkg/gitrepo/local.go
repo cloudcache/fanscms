@@ -199,6 +199,19 @@ func (p *LocalGitProvider) Diff(fromCommit, toCommit string) ([]DiffEntry, error
 	return entries, nil
 }
 
+// Checkout exports the repository tree at the given commit to a fresh temp
+// directory and returns its path.  Pass an empty commitHash to use HEAD.
+//
+// Implementation note: we deliberately avoid git.PlainClone here because it
+// internally invokes the system git binary via the local transport protocol
+// (git-upload-pack), which in Git ≥ 2.35.2 enforces the "safe.directory"
+// ownership check.  When the on-disk repo was created by a different OS user
+// (e.g. root during initial deployment) the system git binary refuses to
+// serve it, producing "fatal: detected dubious ownership …".
+//
+// By working directly through the already-opened p.repo handle and using
+// go-git's tree/blob APIs we extract files without ever spawning an external
+// git process, so the ownership check is never triggered.
 func (p *LocalGitProvider) Checkout(commitHash string) (string, func(), error) {
 	tmpDir, err := os.MkdirTemp("", fmt.Sprintf("build-tenant-%d-*", p.tenantID))
 	if err != nil {
@@ -206,29 +219,52 @@ func (p *LocalGitProvider) Checkout(commitHash string) (string, func(), error) {
 	}
 	cleanup := func() { os.RemoveAll(tmpDir) }
 
-	// Clone from local repo to temp dir
-	cloned, err := git.PlainClone(tmpDir, false, &git.CloneOptions{
-		URL: p.repoPath,
-	})
-	if err != nil {
-		cleanup()
-		return "", nil, fmt.Errorf("clone to tmpdir: %w", err)
+	// Resolve target commit hash.
+	var targetHash plumbing.Hash
+	if commitHash != "" {
+		targetHash = plumbing.NewHash(commitHash)
+	} else {
+		ref, err := p.repo.Head()
+		if err != nil {
+			// Empty repo (no commits yet) — return the sentinel error so the
+			// caller can fall back to an ephemeral build directory.
+			cleanup()
+			return "", nil, fmt.Errorf("head: %w", err)
+		}
+		targetHash = ref.Hash()
 	}
 
-	// If a specific commit was requested, checkout to it
-	if commitHash != "" {
-		w, err := cloned.Worktree()
+	commit, err := p.repo.CommitObject(targetHash)
+	if err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("commit %s: %w", targetHash, err)
+	}
+
+	tree, err := commit.Tree()
+	if err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("tree: %w", err)
+	}
+
+	// Walk every file in the tree and write it to tmpDir.
+	if err := tree.Files().ForEach(func(f *object.File) error {
+		content, err := f.Contents()
 		if err != nil {
-			cleanup()
-			return "", nil, fmt.Errorf("worktree: %w", err)
+			return fmt.Errorf("read %s: %w", f.Name, err)
 		}
-		err = w.Checkout(&git.CheckoutOptions{
-			Hash: plumbing.NewHash(commitHash),
-		})
-		if err != nil {
-			cleanup()
-			return "", nil, fmt.Errorf("checkout %s: %w", commitHash, err)
+		outPath := filepath.Join(tmpDir, f.Name)
+		if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+			return fmt.Errorf("mkdir %s: %w", filepath.Dir(outPath), err)
 		}
+		// filemode.FileMode.ToOSFileMode() returns (os.FileMode, error).
+		perm := os.FileMode(0o644)
+		if osMode, err := f.Mode.ToOSFileMode(); err == nil {
+			perm = osMode.Perm()
+		}
+		return os.WriteFile(outPath, []byte(content), perm)
+	}); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("extract tree: %w", err)
 	}
 
 	return tmpDir, cleanup, nil
