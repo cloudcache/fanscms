@@ -414,6 +414,32 @@ func (e *GoEngine) registerBuiltinFuncs() {
 		return ""
 	}
 	e.funcMap["T"] = e.funcMap["i18n"]
+
+	// ── errorf / warnf / debugf — Hugo logging stubs ──────────────────────────
+	// Hugo themes (e.g. hextra, docsy, Congo) call these to emit build warnings.
+	// We log to stderr so build operators can see them; they never cause a panic.
+	e.funcMap["errorf"] = func(format string, args ...interface{}) string {
+		fmt.Fprintf(os.Stderr, "[template errorf] "+format+"\n", args...)
+		return ""
+	}
+	e.funcMap["warnf"] = func(format string, args ...interface{}) string {
+		fmt.Fprintf(os.Stderr, "[template warnf] "+format+"\n", args...)
+		return ""
+	}
+	e.funcMap["debugf"] = func(format string, args ...interface{}) string {
+		return ""
+	}
+	e.funcMap["warnidf"] = func(id, format string, args ...interface{}) string {
+		return ""
+	}
+
+	// ── templates namespace — {{ templates.Exists "partials/foo.html" }} ──────
+	// Used by themes to conditionally include partials / layouts.
+	e.funcMap["templates"] = func() interface{} { return &templatesFuncs{engine: e} }
+
+	// ── page — top-level {{ page }} function (some themes call it) ────────────
+	// Returns the current page context if set, or nil.
+	e.funcMap["page"] = func() interface{} { return nil }
 }
 
 // ---------------------------------------------------------------------------
@@ -1183,6 +1209,45 @@ type partialsFuncs struct {
 
 func (ns *partialsFuncs) IncludeCached(name string, ctx interface{}, variant ...string) (gotemplate.HTML, error) {
 	return ns.engine.renderPartialCached(name, ctx, variant...)
+}
+
+// templatesFuncs is the namespace object for {{ templates.X }} calls.
+// Hugo themes use {{ templates.Exists "partials/foo.html" }} to guard optional
+// partial includes so that themes work without every optional partial file.
+type templatesFuncs struct {
+	engine *GoEngine
+}
+
+// Exists reports whether a named template (layout or partial) is available in
+// the current theme.  Name forms accepted:
+//
+//	"partials/foo.html"       — a parsed partial
+//	"_default/single.html"    — a layout file
+//	"foo.html"                — bare name, checked in both partials and layouts
+func (ns *templatesFuncs) Exists(name string) bool {
+	if ns.engine == nil {
+		return false
+	}
+	ns.engine.mu.RLock()
+	defer ns.engine.mu.RUnlock()
+
+	// Check parsed template set (partials + baseof).
+	if ns.engine.base != nil {
+		if t := ns.engine.base.Lookup(name); t != nil {
+			return true
+		}
+		// Also check with "partials/" prefix if not already prefixed.
+		if !strings.HasPrefix(name, "partials/") {
+			if t := ns.engine.base.Lookup("partials/" + name); t != nil {
+				return true
+			}
+		}
+	}
+	// Check raw layouts map.
+	if _, ok := ns.engine.rawLayouts[name]; ok {
+		return true
+	}
+	return false
 }
 
 // ---------------------------------------------------------------------------

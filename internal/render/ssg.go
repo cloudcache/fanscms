@@ -12,7 +12,9 @@ import (
 	"log"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -96,6 +98,7 @@ type TenantBuildConfig struct {
 // published piece of content.
 type ContentRecord struct {
 	ID            uint64
+	UUID          string // content UUID for Hugo .UniqueID
 	Title         string
 	Slug          string
 	Type          string
@@ -861,9 +864,9 @@ func (b *SSGBuilder) buildSiteContext() (*template.SiteContext, error) {
 		site.Favicon = tcfg.FaviconURL
 		site.Cover = tcfg.CoverURL
 		site.AccentColor = tcfg.AccentColor
-		site.Language = tcfg.Language
-		if site.Language == "" {
-			site.Language = "zh"
+		site.Language = template.SiteLanguage{Lang: tcfg.Language, LanguageName: langDisplayName(tcfg.Language)}
+		if site.Language.Lang == "" {
+			site.Language = template.SiteLanguage{Lang: "zh", LanguageName: "中文"}
 		}
 
 		// Parse navigation from tenant settings JSON
@@ -884,24 +887,26 @@ func (b *SSGBuilder) buildSiteContext() (*template.SiteContext, error) {
 			case "site_description":
 				site.Description = kv.Value
 			case "language":
-				site.Language = kv.Value
+				site.Language = template.SiteLanguage{Lang: kv.Value, LanguageName: langDisplayName(kv.Value)}
 			}
 		}
 		if site.Title == "" {
 			site.Title = "My Site"
 		}
-		if site.Language == "" {
-			site.Language = "en"
+		if site.Language.Lang == "" {
+			site.Language = template.SiteLanguage{Lang: "en", LanguageName: "English"}
 		}
 	} else {
 		// Pre-fetched / no-DB mode without tenantCfg: use safe defaults.
 		if site.Title == "" {
 			site.Title = "My Site"
 		}
-		if site.Language == "" {
-			site.Language = "en"
+		if site.Language.Lang == "" {
+			site.Language = template.SiteLanguage{Lang: "en", LanguageName: "English"}
 		}
 	}
+	// Sync LanguageCode alias (Hugo: .Site.LanguageCode == .Site.Language.Lang)
+	site.LanguageCode = site.Language.Lang
 
 	// Populate .Site.Data from theme data/ directory (Hugo-compatible).
 	if len(b.themeData) > 0 {
@@ -1266,6 +1271,7 @@ func (b *SSGBuilder) queryByIDs(ids []uint64) ([]ContentRecord, error) {
 func (b *SSGBuilder) queryContents(where string, args []interface{}) ([]ContentRecord, error) {
 	type row struct {
 		ID            uint64     `gorm:"column:id"`
+		UUID          string     `gorm:"column:uuid"`
 		Title         string     `gorm:"column:title"`
 		Slug          string     `gorm:"column:slug"`
 		Type          string     `gorm:"column:type"`
@@ -1285,7 +1291,7 @@ func (b *SSGBuilder) queryContents(where string, args []interface{}) ([]ContentR
 	}
 
 	query := `
-		SELECT c.id, c.title, c.slug, c.type, c.excerpt,
+		SELECT c.id, c.uuid, c.title, c.slug, c.type, c.excerpt,
 		       c.cover_image_url AS cover_image,
 		       c.author_id, u.display_name AS author_name, u.avatar_url,
 		       c.status, c.visibility,
@@ -1310,6 +1316,7 @@ func (b *SSGBuilder) queryContents(where string, args []interface{}) ([]ContentR
 	for _, r := range rows {
 		cr := ContentRecord{
 			ID:            r.ID,
+			UUID:          r.UUID,
 			Title:         r.Title,
 			Slug:          r.Slug,
 			Type:          r.Type,
@@ -1561,6 +1568,54 @@ func (b *SSGBuilder) renderPageHTML(
 		ctx.Taxonomies = b.pageCustomTaxonomies(fmParams, taxDefs)
 	}
 
+	// Populate Hugo-standard alias fields so community themes work without changes.
+	ctx.Date = ctx.PublishedAt
+	ctx.Lastmod = ctx.UpdatedAt
+	ctx.Summary = ctx.Excerpt
+	ctx.LinkTitle = ctx.Title
+	ctx.ReadingTime = ctx.ReadTime
+	ctx.UniqueID = c.UUID // content UUID from DB
+	ctx.Next = ctx.NextPost
+	ctx.Prev = ctx.PrevPost
+	ctx.Scratch = template.NewScratchForTest() // per-page Scratch pad
+	ctx.Draft = c.Status != "published"
+	ctx.RSSLink = strings.TrimRight(b.baseURL, "/") + "/index.xml"
+	// Description: prefer Params["description"], fall back to Excerpt.
+	if d, ok := ctx.Params["description"].(string); ok && d != "" {
+		ctx.Description = d
+	} else {
+		ctx.Description = ctx.Excerpt
+	}
+	// Word count (rough: split by whitespace; adequate for CJK + Latin mix).
+	words := strings.Fields(rawMD)
+	ctx.WordCount = len(words)
+	ctx.FuzzyWordCount = ((ctx.WordCount + 99) / 100) * 100
+	// Plain: strip HTML tags for themes that render plaintext previews.
+	ctx.Plain = stripHTMLTags(string(htmltemplate.HTML(contentHTML)))
+	// File metadata: derive from slug path so .File.Path etc. work.
+	{
+		slugPath := strings.TrimPrefix(c.Slug, "/")
+		dir := path.Dir(slugPath)
+		if dir == "." {
+			dir = ""
+		} else {
+			dir += "/"
+		}
+		base := path.Base(slugPath)
+		ctx.File = template.PageFileInfo{
+			Path:                slugPath + ".md",
+			Dir:                 dir,
+			Filename:            base + ".md",
+			BaseFileName:        base,
+			Ext:                 "md",
+			LogicalName:         base + ".md",
+			TranslationBaseName: base,
+			ContentBaseName:     base,
+			Lang:                c.Language,
+			UniqueID:            c.UUID,
+		}
+	}
+
 	// Prev / next navigation links (from allContents position).
 	if idx > 0 && idx < len(allContents) {
 		p := allContents[idx-1]
@@ -1569,6 +1624,7 @@ func (b *SSGBuilder) renderPageHTML(
 			pa = *p.PublishedAt
 		}
 		ctx.NextPost = &template.PageSummary{Title: p.Title, Slug: p.Slug, PublishedAt: pa}
+		ctx.Next = ctx.NextPost
 	}
 	if idx >= 0 && idx < len(allContents)-1 {
 		n := allContents[idx+1]
@@ -1577,6 +1633,7 @@ func (b *SSGBuilder) renderPageHTML(
 			na = *n.PublishedAt
 		}
 		ctx.PrevPost = &template.PageSummary{Title: n.Title, Slug: n.Slug, PublishedAt: na}
+		ctx.Prev = ctx.PrevPost
 	}
 
 	// Front-matter layout override: Hugo lets content specify `layout: foo` to
@@ -2060,6 +2117,7 @@ func (b *SSGBuilder) buildListPages(site *template.SiteContext, contents []Conte
 				Sections:       rootChildSections,
 			}
 
+			enrichListContext(homeCtx, b.baseURL)
 			if homeTmpl == "" {
 				log.Printf("[ssg] warn: no homepage template found (tried index.html, home.html, _default/index.html, _default/list.html, _default/single.html) — skipping homepage")
 			} else {
@@ -2091,6 +2149,7 @@ func (b *SSGBuilder) buildListPages(site *template.SiteContext, contents []Conte
 					CurrentSection: rootSectionCtx,
 					Sections:       rootChildSections,
 				}
+				enrichListContext(listCtx, b.baseURL)
 				listOut, err := b.engine.Render(listTmpl, listCtx)
 				if err != nil {
 					return fmt.Errorf("render list page 1: %w", err)
@@ -2118,6 +2177,7 @@ func (b *SSGBuilder) buildListPages(site *template.SiteContext, contents []Conte
 				CurrentSection: rootSectionCtx,
 				Sections:       rootChildSections,
 			}
+			enrichListContext(ctx, b.baseURL)
 			out, err := b.engine.Render(listTmpl, ctx)
 			if err != nil {
 				return fmt.Errorf("render list page %d: %w", page, err)
@@ -2246,6 +2306,7 @@ func (b *SSGBuilder) buildSectionListPages(site *template.SiteContext) (int, err
 				CurrentSection: sectionCtxPtr,
 				Sections:       sc.Sections,
 			}
+			enrichListContext(ctx, b.baseURL)
 
 			out, err := b.engine.Render(layoutName, ctx)
 			if err != nil {
@@ -2555,6 +2616,7 @@ func (b *SSGBuilder) buildCustomTaxonomyPages(site *template.SiteContext, conten
 				Permalink:    strings.TrimRight(b.baseURL, "/") + taxRelPermalink,
 				Terms:        siteTerms,
 			}
+			enrichListContext(taxListCtx, b.baseURL)
 			taxListOut, err := b.engine.Render(taxListLayout, taxListCtx)
 			if err != nil {
 				return fmt.Errorf("render taxonomy list %q: %w", plural, err)
@@ -2622,6 +2684,7 @@ func (b *SSGBuilder) buildCustomTaxonomyPages(site *template.SiteContext, conten
 					RelPermalink: relPermalink,
 					Permalink:    strings.TrimRight(b.baseURL, "/") + relPermalink,
 				}
+				enrichListContext(termCtx, b.baseURL)
 
 				out, err := b.engine.Render(termLayout, termCtx)
 				if err != nil {
@@ -2740,6 +2803,7 @@ func (b *SSGBuilder) buildTaxonomyPages(site *template.SiteContext, contents []C
 				RelPermalink: catRelPermalink,
 				Permalink:    strings.TrimRight(b.baseURL, "/") + catRelPermalink,
 			}
+			enrichListContext(ctx, b.baseURL)
 
 			layoutName := resolveListLayout(b.engine,
 				"taxonomy/category.html",
@@ -2811,6 +2875,7 @@ func (b *SSGBuilder) buildTaxonomyPages(site *template.SiteContext, contents []C
 				RelPermalink: tagRelPermalink,
 				Permalink:    strings.TrimRight(b.baseURL, "/") + tagRelPermalink,
 			}
+			enrichListContext(ctx, b.baseURL)
 
 			layoutName := resolveListLayout(b.engine,
 				"taxonomy/tag.html",
@@ -2974,7 +3039,7 @@ func (b *SSGBuilder) resolveHomeEntry(site *template.SiteContext, contents []Con
 		}
 	}
 
-	defaultLang := normalizeLangCode(site.Language)
+	defaultLang := normalizeLangCode(site.Language.Lang)
 	if defaultLang == "" {
 		defaultLang = "zh"
 	}
@@ -3045,6 +3110,39 @@ func normalizeLangCode(raw string) string {
 	lang := strings.TrimSpace(strings.ToLower(raw))
 	lang = strings.ReplaceAll(lang, "_", "-")
 	return lang
+}
+
+// langDisplayName returns a human-readable display name for a BCP47 language tag.
+func langDisplayName(lang string) string {
+	switch strings.ToLower(strings.TrimSpace(lang)) {
+	case "zh", "zh-cn", "zh-hans":
+		return "中文"
+	case "zh-tw", "zh-hk", "zh-hant":
+		return "繁體中文"
+	case "en", "en-us", "en-gb":
+		return "English"
+	case "ja":
+		return "日本語"
+	case "ko":
+		return "한국어"
+	case "fr":
+		return "Français"
+	case "de":
+		return "Deutsch"
+	case "es":
+		return "Español"
+	case "pt", "pt-br":
+		return "Português"
+	case "ru":
+		return "Русский"
+	case "ar":
+		return "العربية"
+	default:
+		if lang == "" {
+			return ""
+		}
+		return lang
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -3382,4 +3480,51 @@ func copyFile(src, dst string) error {
 
 	_, err = io.Copy(out, in)
 	return err
+}
+
+// enrichListContext fills in Hugo-compatible alias fields on a ListContext after
+// the core fields have been set.  Call this before rendering every list page so
+// community themes can use .Date, .Lastmod, .Description, .Scratch, .LinkTitle
+// and .RSSLink without hitting nil-pointer errors.
+func enrichListContext(ctx *template.ListContext, baseURL string) {
+	if ctx == nil {
+		return
+	}
+	// Date / Lastmod: derive from the first/last page if available.
+	if len(ctx.Pages) > 0 {
+		if ctx.Date.IsZero() {
+			ctx.Date = ctx.Pages[0].PublishedAt
+		}
+		last := ctx.Pages[len(ctx.Pages)-1]
+		if ctx.Lastmod.IsZero() {
+			ctx.Lastmod = last.PublishedAt
+		}
+	}
+	if ctx.Description == "" {
+		ctx.Description = ctx.Excerpt
+	}
+	if ctx.LinkTitle == "" {
+		ctx.LinkTitle = ctx.Title
+	}
+	if ctx.RSSLink == "" {
+		ctx.RSSLink = strings.TrimRight(baseURL, "/") + "/index.xml"
+	}
+	if ctx.Scratch == nil {
+		ctx.Scratch = template.NewScratchForTest()
+	}
+	// Ensure Params is never nil so {{ .Params.foo }} doesn't panic.
+	if ctx.Params == nil {
+		ctx.Params = make(map[string]interface{})
+	}
+}
+
+// htmlTagRE matches HTML tags for plain-text extraction.
+var htmlTagRE = regexp.MustCompile(`<[^>]+>`)
+
+// stripHTMLTags removes all HTML tags from s, returning plain text.
+// Used to populate PageContext.Plain for themes that need plain-text snippets.
+func stripHTMLTags(s string) string {
+	plain := htmlTagRE.ReplaceAllString(s, "")
+	// Decode HTML entities (&amp; → &, &lt; → <, etc.)
+	return stdhtml.UnescapeString(plain)
 }

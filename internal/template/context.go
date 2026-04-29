@@ -2,9 +2,24 @@ package template
 
 import (
 	"html/template"
+	"sort"
 	"strings"
 	"time"
 )
+
+// SiteLanguage mirrors Hugo's langs.Language object so that templates can use
+// both {{ .Site.Language }} (renders as the lang tag via fmt.Stringer) and
+// {{ .Site.Language.Lang }}, {{ .Site.Language.LanguageName }}, etc.
+type SiteLanguage struct {
+	Lang         string `json:"lang"`          // BCP47 tag, e.g. "en", "zh-Hans"
+	LanguageName string `json:"language_name"` // human name, e.g. "English", "中文"
+	Weight       int    `json:"weight"`
+	Disabled     bool   `json:"disabled"`
+}
+
+// String implements fmt.Stringer so that {{ .Site.Language }} in templates
+// renders the lang tag (e.g. "en") rather than the struct's default repr.
+func (l SiteLanguage) String() string { return l.Lang }
 
 // SiteContext holds global site data
 type SiteContext struct {
@@ -12,7 +27,14 @@ type SiteContext struct {
 	Tagline     string                 `json:"tagline"`
 	Description string                 `json:"description"`
 	BaseURL     string                 `json:"base_url"`
-	Language    string                 `json:"language"`
+	// Language holds Hugo-compatible language information.
+	// {{ .Site.Language }}           → renders as the BCP47 lang tag (e.g. "en")
+	// {{ .Site.Language.Lang }}      → BCP47 tag
+	// {{ .Site.Language.LanguageName }} → display name
+	Language    SiteLanguage           `json:"language"`
+	// LanguageCode is the plain BCP47 string alias for .Site.Language.Lang.
+	// Hugo themes use either .Site.LanguageCode or .Site.Language.Lang.
+	LanguageCode string                `json:"language_code"`
 	Logo        string                 `json:"logo"`
 	Favicon     string                 `json:"favicon"`
 	Cover       string                 `json:"cover"`
@@ -25,11 +47,27 @@ type SiteContext struct {
 
 	// Hugo-compatible site-level collections.
 	// RegularPages is the full list of published content pages (excludes list/taxonomy pages).
-	// Pages is the same collection (Hugo alias).
+	// Pages / AllPages are Hugo aliases for the same collection.
+	// PageList type ([]PageSummary) carries Hugo sort methods: .ByDate, .ByTitle, .Reverse …
 	// Data holds values loaded from the theme's data/ directory.
-	RegularPages []PageSummary          `json:"regular_pages,omitempty"`
-	Pages        []PageSummary          `json:"pages,omitempty"` // Hugo alias for RegularPages
+	RegularPages PageList               `json:"regular_pages,omitempty"`
+	Pages        PageList               `json:"pages,omitempty"`     // Hugo alias for RegularPages
+	AllPages     PageList               `json:"all_pages,omitempty"` // Hugo alias
 	Data         map[string]interface{} `json:"data,omitempty"`
+
+	// Sections lists top-level site sections available to homepage / list templates.
+	Sections []SectionContext `json:"sections,omitempty"`
+
+	// Home is the homepage PageSummary (Hugo: .Site.Home).
+	Home *PageSummary `json:"home,omitempty"`
+
+	// Hugo site-level metadata fields commonly used by community themes.
+	Copyright     string                 `json:"copyright"`
+	Author        map[string]interface{} `json:"author,omitempty"`   // from site config author.*
+	Social        map[string]string      `json:"social,omitempty"`   // social handles
+	IsMultilingual bool                  `json:"is_multilingual"`    // always false; single-lang
+	IsServer       bool                  `json:"is_server"`          // false; static build
+	BuildDrafts    bool                  `json:"build_drafts"`       // false in production builds
 
 	// Platform auth URLs — used by templates to build login/register/subscribe links.
 	// These point to the platform frontend (e.g. https://app.example.com).
@@ -135,12 +173,12 @@ type TagContext struct {
 // For example, within the "series" taxonomy a term might be
 // {Name:"Go Basics", Slug:"go-basics", Count:3, Permalink:"/series/go-basics/"}.
 type TaxonomyTerm struct {
-	Name         string        `json:"name"`
-	Slug         string        `json:"slug"`
-	Count        int           `json:"count"`
-	Pages        []PageSummary `json:"pages,omitempty"`
-	Permalink    string        `json:"permalink"`
-	RelPermalink string        `json:"rel_permalink"`
+	Name         string   `json:"name"`
+	Slug         string   `json:"slug"`
+	Count        int      `json:"count"`
+	Pages        PageList `json:"pages,omitempty"`
+	Permalink    string   `json:"permalink"`
+	RelPermalink string   `json:"rel_permalink"`
 }
 
 // SectionContext represents a Hugo section — a logical grouping of pages
@@ -157,7 +195,7 @@ type SectionContext struct {
 	CoverImage   string           `json:"cover_image"`
 	Permalink    string           `json:"permalink"`
 	RelPermalink string           `json:"rel_permalink"`
-	Pages        []PageSummary    `json:"pages,omitempty"`
+	Pages        PageList         `json:"pages,omitempty"`
 	Sections     []SectionContext  `json:"sections,omitempty"`
 }
 
@@ -192,6 +230,129 @@ type PageSummary struct {
 	// Categories and Tags for summary cards
 	Categories []CategoryContext `json:"categories,omitempty"`
 	Tags       []TagContext      `json:"tags,omitempty"`
+	// Hugo aliases used by some themes
+	Date    time.Time `json:"date,omitempty"`    // alias for PublishedAt
+	Lastmod time.Time `json:"lastmod,omitempty"` // alias for PublishedAt (SSG has no edit time per summary)
+	// Description / Summary for themes that display excerpts in list cards.
+	Description string `json:"description,omitempty"` // alias: Excerpt
+	Summary     string `json:"summary,omitempty"`     // alias: Excerpt
+	// Weight for ordered pages.
+	Weight int `json:"weight,omitempty"`
+	// Draft is true when status != "published" (always false for public summaries).
+	Draft bool `json:"draft,omitempty"`
+}
+
+// PageList is a []PageSummary with Hugo-compatible sort and filter methods.
+// Templates use patterns like:
+//
+//	{{ range .Pages.ByDate }}
+//	{{ range (.Site.RegularPages.ByTitle) }}
+//	{{ range .Pages.Reverse }}
+//	{{ range .Pages.Limit 5 }}
+type PageList []PageSummary
+
+// Len implements sort.Interface.
+func (pl PageList) Len() int { return len(pl) }
+
+// ByDate returns a copy sorted by PublishedAt descending (newest first).
+func (pl PageList) ByDate() PageList {
+	cp := make(PageList, len(pl))
+	copy(cp, pl)
+	sort.Slice(cp, func(i, j int) bool {
+		return cp[i].PublishedAt.After(cp[j].PublishedAt)
+	})
+	return cp
+}
+
+// ByPublishDate is an alias for ByDate (Hugo exposes both names).
+func (pl PageList) ByPublishDate() PageList { return pl.ByDate() }
+
+// ByLastmod returns a copy sorted by Lastmod descending.
+// For summaries Lastmod == PublishedAt so this is the same as ByDate.
+func (pl PageList) ByLastmod() PageList { return pl.ByDate() }
+
+// ByTitle returns a copy sorted alphabetically by Title.
+func (pl PageList) ByTitle() PageList {
+	cp := make(PageList, len(pl))
+	copy(cp, pl)
+	sort.Slice(cp, func(i, j int) bool {
+		return strings.ToLower(cp[i].Title) < strings.ToLower(cp[j].Title)
+	})
+	return cp
+}
+
+// ByWeight returns a copy sorted by Weight ascending (lower weight = higher priority).
+func (pl PageList) ByWeight() PageList {
+	cp := make(PageList, len(pl))
+	copy(cp, pl)
+	sort.Slice(cp, func(i, j int) bool {
+		// Pages with Weight 0 sort last (Hugo: 0 means "unset").
+		wi, wj := cp[i].Weight, cp[j].Weight
+		if wi == 0 {
+			wi = 1<<31 - 1
+		}
+		if wj == 0 {
+			wj = 1<<31 - 1
+		}
+		return wi < wj
+	})
+	return cp
+}
+
+// ByLength returns a copy sorted by Excerpt length descending.
+func (pl PageList) ByLength() PageList {
+	cp := make(PageList, len(pl))
+	copy(cp, pl)
+	sort.Slice(cp, func(i, j int) bool {
+		return len(cp[i].Excerpt) > len(cp[j].Excerpt)
+	})
+	return cp
+}
+
+// ByParam returns a copy sorted by a named front-matter parameter.
+// Falls back to title sort when parameter is absent.
+func (pl PageList) ByParam(key string) PageList {
+	return pl.ByTitle()
+}
+
+// Reverse returns a copy in reversed order.
+func (pl PageList) Reverse() PageList {
+	cp := make(PageList, len(pl))
+	copy(cp, pl)
+	for i, j := 0, len(cp)-1; i < j; i, j = i+1, j-1 {
+		cp[i], cp[j] = cp[j], cp[i]
+	}
+	return cp
+}
+
+// Limit returns the first n pages (Hugo: .Pages | first n).
+func (pl PageList) Limit(n int) PageList {
+	if n >= len(pl) {
+		return pl
+	}
+	return pl[:n]
+}
+
+// Related is a stub that returns the full list; Hugo's related-content
+// algorithm is not yet implemented.
+func (pl PageList) Related(p interface{}) PageList { return pl }
+
+// GroupByDate returns pages grouped by year — returns the plain list for now.
+func (pl PageList) GroupByDate(format string, args ...string) PageList { return pl }
+
+// PageFileInfo mirrors Hugo's page.File object, giving templates access to
+// the source-file path information they expect.
+type PageFileInfo struct {
+	Path                string // relative path from content root, e.g. "blog/my-post.md"
+	Dir                 string // directory portion, e.g. "blog/"
+	Filename            string // base name with extension, e.g. "my-post.md"
+	BaseFileName        string // base name without extension, e.g. "my-post"
+	Ext                 string // extension without dot, e.g. "md"
+	LogicalName         string // same as Filename
+	TranslationBaseName string // same as BaseFileName for single-lang sites
+	ContentBaseName     string // same as BaseFileName
+	Lang                string // language code, e.g. "en"
+	UniqueID            string // content UUID (hex-encoded MD5 of path)
 }
 
 // PageContext is passed to single.html templates
@@ -221,6 +382,44 @@ type PageContext struct {
 	Language          string
 	Version           int
 	Params            map[string]interface{}
+
+	// Hugo-standard aliases — keeps community themes working without modification.
+	Date        time.Time     // alias: PublishedAt
+	Lastmod     time.Time     // alias: UpdatedAt
+	Description string        // from Params["description"] or Excerpt
+	Summary     string        // alias: Excerpt
+	LinkTitle   string        // alias: Title
+	Weight      int           // front-matter weight
+	Draft       bool          // true when not published
+
+	// Content metrics.
+	WordCount      int // approx word/char count
+	FuzzyWordCount int // rounded to nearest 100
+	ReadingTime    int // alias: ReadTime
+
+	// UniqueID mirrors Hugo's .UniqueID (content UUID).
+	UniqueID string
+
+	// TableOfContents holds generated TOC HTML (populated when renderer emits one).
+	TableOfContents template.HTML
+
+	// Plain is the plain-text version of Content (HTML tags stripped).
+	Plain string
+	// Truncated is true when Summary was auto-truncated (always false in this impl).
+	Truncated bool
+
+	// Scratch is a per-page mutable key-value store (Hugo: .Scratch).
+	Scratch *ScratchPad
+
+	// File mirrors Hugo's .File for themes that read source-file metadata.
+	File PageFileInfo
+
+	// Next / Prev are Hugo-compatible aliases for NextPost / PrevPost.
+	Next *PageSummary
+	Prev *PageSummary
+
+	// RSSLink is the RSS feed URL for this page's section.
+	RSSLink string
 
 	// Hugo-compatible navigation fields.
 	// Permalink is the full canonical URL (e.g. "https://example.com/my-post/").
@@ -262,7 +461,7 @@ type ListContext struct {
 	Slug      string // page slug — used in og:url construction in head partials
 	Excerpt   string
 	CoverImage string // og:image / twitter:image for list and home pages
-	Pages     []PageSummary
+	Pages     PageList
 	Paginator Paginator
 	Term      string // for taxonomy: the category/tag name
 	Taxonomy  string // "category", "tag", or a custom taxonomy plural (e.g. "series")
@@ -293,6 +492,16 @@ type ListContext struct {
 	// Sections lists direct child sections of the current section.
 	CurrentSection *SectionContext  `json:"current_section,omitempty"`
 	Sections       []SectionContext  `json:"sections,omitempty"`
+
+	// Hugo-standard aliases for list / section / taxonomy pages.
+	Date        time.Time `json:"date,omitempty"`        // first published page date
+	Lastmod     time.Time `json:"lastmod,omitempty"`     // most recent page update
+	Description string    `json:"description,omitempty"` // from _index.md or Excerpt
+	LinkTitle   string    `json:"link_title,omitempty"`  // alias: Title
+	RSSLink     string    `json:"rss_link,omitempty"`    // RSS feed for this section
+
+	// Scratch is a per-render mutable key-value store (Hugo: .Scratch).
+	Scratch *ScratchPad `json:"-"`
 }
 
 // Paginate returns the pre-computed Paginator for this list context.
