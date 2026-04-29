@@ -1,0 +1,229 @@
+package build
+
+// hugo_plugin.go — BuildPlugin implementation that delegates to the Hugo binary
+//
+// HugoPlugin mounts the tenant's theme into the Hugo workspace and invokes
+// `hugo --source=<contentDir> --destination=<outputDir>`.  It is intentionally
+// thin: it owns only the "call Hugo, capture output" step; everything else
+// (content export, paid-content post-processing, atomic swap) lives in the
+// BuildFramework (framework.go).
+//
+// Theme mounting
+// ──────────────
+// Hugo requires themes to live at <contentDir>/themes/<name>/.
+// We create a symlink from that path to ThemeDir so we never copy theme files.
+// If the filesystem does not support symlinks (rare in containers), we fall back
+// to a recursive copy.
+//
+// Output streaming
+// ────────────────
+// Hugo's combined stdout+stderr is streamed line-by-line to ctx.Log (if set).
+// Every line is simultaneously captured in an in-memory buffer so we can:
+//   a) extract the "Pages | N" count from the stats table Hugo prints
+//   b) collect WARN lines as non-fatal build warnings
+//   c) include the full output in the error when Hugo exits non-zero
+//
+// Output parsing
+// ──────────────
+// Hugo writes a stats table at the end of a successful build:
+//
+//   | EN
+//   Pages            |  42
+//   Paginator pages  |   0
+//   Non-page files   |   0
+//
+// We extract the "Pages" count with a simple regex so BuildFramework can report
+// pagesBuilt without an extra file-system walk.
+
+import (
+	"bufio"
+	"bytes"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// HugoPlugin implements BuildPlugin using the system Hugo binary.
+type HugoPlugin struct {
+	// HugoBin is the path to the hugo executable.
+	// Defaults to "hugo" (resolved via $PATH).
+	// Override when hugo lives at a specific path, e.g. /usr/local/bin/hugo.
+	HugoBin string
+
+	// ExtraArgs are appended to every `hugo` invocation after the built-in flags.
+	// Example: []string{"--minify"} or []string{"--gc", "--cleanDestinationDir"}.
+	ExtraArgs []string
+}
+
+// NewHugoPlugin returns a HugoPlugin with default settings.
+func NewHugoPlugin() *HugoPlugin {
+	return &HugoPlugin{HugoBin: "hugo"}
+}
+
+// NewHugoPluginFromConfig creates a HugoPlugin from the build configuration.
+func NewHugoPluginFromConfig(cfg HugoConfig) *HugoPlugin {
+	bin := cfg.Bin
+	if bin == "" {
+		bin = "hugo"
+	}
+	return &HugoPlugin{
+		HugoBin:   bin,
+		ExtraArgs: cfg.ExtraArgs,
+	}
+}
+
+// Name returns "hugo".
+func (h *HugoPlugin) Name() string { return "hugo" }
+
+// Available reports whether the hugo binary can be found and executed.
+func (h *HugoPlugin) Available() bool {
+	bin := h.hugoBin()
+	_, err := exec.LookPath(bin)
+	return err == nil
+}
+
+// Build mounts the theme, runs Hugo, and returns the result.
+//
+// Hugo's stdout+stderr is streamed to ctx.Log line-by-line in real time.
+// On failure the full output (up to 8 KB) is embedded in the returned error
+// so it survives the call stack and lands in the build notification.
+func (h *HugoPlugin) Build(ctx PluginBuildContext) (*PluginBuildResult, error) {
+	start := time.Now()
+
+	// 1. Mount theme at <contentDir>/themes/<name>/
+	if ctx.ThemeName != "" && ctx.ThemeDir != "" {
+		if err := h.mountTheme(ctx.ContentDir, ctx.ThemeName, ctx.ThemeDir); err != nil {
+			return nil, fmt.Errorf("hugo: mount theme %q: %w", ctx.ThemeName, err)
+		}
+	}
+
+	// 2. Build the hugo command.
+	args := []string{
+		"--source", ctx.ContentDir,
+		"--destination", ctx.OutputDir,
+		// "warn" suppresses INFO noise but lets ERROR/WARN through.
+		"--logLevel", "warn",
+	}
+	if ctx.BaseURL != "" {
+		args = append(args, "--baseURL", ctx.BaseURL)
+	}
+	args = append(args, h.ExtraArgs...)
+
+	bin := h.hugoBin()
+	cmd := exec.CommandContext(ctx.Ctx, bin, args...)
+	cmd.Dir = ctx.ContentDir
+
+	// 3. Wire up output streaming.
+	//    We want every line to go to both:
+	//      a) ctx.Log (real-time, for build log UI)
+	//      b) outBuf  (post-process: page count, warnings, error snippet)
+	pr, pw := io.Pipe()
+	var outBuf bytes.Buffer
+	cmd.Stdout = pw
+	cmd.Stderr = pw
+
+	// Background goroutine: scan lines, tee to Log and outBuf.
+	logDone := make(chan struct{})
+	go func() {
+		defer close(logDone)
+		scanner := bufio.NewScanner(pr)
+		for scanner.Scan() {
+			line := scanner.Text()
+			outBuf.WriteString(line + "\n")
+			if ctx.Log != nil {
+				ctx.Log("[hugo] " + line)
+			}
+		}
+	}()
+
+	// 4. Run Hugo; close the write-end of the pipe when it exits.
+	runErr := cmd.Run()
+	pw.Close()
+	<-logDone // wait until all output has been scanned
+
+	if runErr != nil {
+		// Embed Hugo output so ParseBuildError can extract file/line info.
+		output := outBuf.String()
+		const maxSnippet = 8 * 1024
+		if len(output) > maxSnippet {
+			output = output[:maxSnippet] + "\n…(output truncated)"
+		}
+		return nil, fmt.Errorf("hugo: build failed: %w\n--- hugo output ---\n%s", runErr, output)
+	}
+
+	// 5. Parse output for page count and warnings.
+	pagesBuilt, warnings := h.parseOutput(outBuf.String())
+
+	return &PluginBuildResult{
+		PagesBuilt: pagesBuilt,
+		Warnings:   warnings,
+		Duration:   time.Since(start),
+	}, nil
+}
+
+// ---------------------------------------------------------------------------
+// Theme mounting
+// ---------------------------------------------------------------------------
+
+func (h *HugoPlugin) mountTheme(contentDir, themeName, themeDir string) error {
+	themesRoot := filepath.Join(contentDir, "themes")
+	if err := os.MkdirAll(themesRoot, 0o755); err != nil {
+		return err
+	}
+	target := filepath.Join(themesRoot, themeName)
+
+	// Remove stale link/dir from a previous run.
+	_ = os.RemoveAll(target)
+
+	// Try symlink first (fast, no disk copy).
+	if err := os.Symlink(themeDir, target); err == nil {
+		return nil
+	}
+
+	// Fallback: recursive copy (needed on some overlay filesystems).
+	return copyDir(themeDir, target)
+}
+
+// ---------------------------------------------------------------------------
+// Output parsing
+// ---------------------------------------------------------------------------
+
+// hugoPageLineRE matches lines like "Pages            |  42"
+var hugoPageLineRE = regexp.MustCompile(`(?i)^\s*pages\s*\|\s*(\d+)`)
+
+// hugoWarnRE matches Hugo WARN / WARNING lines.
+var hugoWarnRE = regexp.MustCompile(`(?i)^(warn|warning)\b`)
+
+func (h *HugoPlugin) parseOutput(output string) (pagesBuilt int, warnings []string) {
+	scanner := bufio.NewScanner(strings.NewReader(output))
+	for scanner.Scan() {
+		line := scanner.Text()
+		if m := hugoPageLineRE.FindStringSubmatch(line); m != nil {
+			if n, err := strconv.Atoi(strings.TrimSpace(m[1])); err == nil {
+				pagesBuilt = n
+			}
+			continue
+		}
+		if hugoWarnRE.MatchString(line) {
+			warnings = append(warnings, strings.TrimSpace(line))
+		}
+	}
+	return pagesBuilt, warnings
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+func (h *HugoPlugin) hugoBin() string {
+	if h.HugoBin != "" {
+		return h.HugoBin
+	}
+	return "hugo"
+}

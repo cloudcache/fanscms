@@ -743,8 +743,15 @@ func (e *GoEngine) Render(name string, ctx interface{}) (string, error) {
 		entryName = "baseof.html"
 	}
 
+	// Convert typed context to a "soft map" so that any field access in the
+	// template ({{ .Keywords }}, {{ .Summary }}, etc.) that we haven't
+	// explicitly implemented returns nil instead of a hard "can't evaluate
+	// field" error.  Real field values are preserved via reflection; method
+	// proxies (Paginate, GetPage, Scratch …) are included as function values.
+	softCtx := ToSoftMap(ctx)
+
 	var buf bytes.Buffer
-	if err := clone.ExecuteTemplate(&buf, entryName, ctx); err != nil {
+	if err := clone.ExecuteTemplate(&buf, entryName, softCtx); err != nil {
 		return "", fmt.Errorf("executing template %q: %w", entryName, err)
 	}
 	return buf.String(), nil
@@ -1052,6 +1059,10 @@ func (e *GoEngine) renderPartial(name string, ctx interface{}) (gotemplate.HTML,
 		"partials/" + name + ".html",
 		"partials/" + name,
 	}
+	// Apply soft-context conversion so partials can also access Hugo fields
+	// that aren't explicitly defined on our structs (same reason as Render).
+	softCtxForPartial := ToSoftMap(ctx)
+
 	for _, candidate := range candidates {
 		if clone.Lookup(candidate) != nil {
 			var buf bytes.Buffer
@@ -1069,7 +1080,7 @@ func (e *GoEngine) renderPartial(name string, ctx interface{}) (gotemplate.HTML,
 						}
 					}
 				}()
-				return clone.ExecuteTemplate(&buf, candidate, ctx)
+				return clone.ExecuteTemplate(&buf, candidate, softCtxForPartial)
 			}()
 
 			if returnVal != nil {

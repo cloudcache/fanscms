@@ -36,6 +36,19 @@ type BuildConfig struct {
 	TmpPath     string        `yaml:"tmp_path"`
 	WorkerCount int           `yaml:"worker_count"`
 	Timeout     time.Duration `yaml:"timeout"`
+	Hugo        HugoConfig    `yaml:"hugo"`
+}
+
+// HugoConfig holds settings specific to the Hugo build plugin.
+type HugoConfig struct {
+	// Bin is the path to the hugo executable.
+	// Defaults to "hugo" (resolved via $PATH).
+	// Override when hugo lives outside $PATH, e.g. /usr/local/bin/hugo.
+	Bin string `yaml:"bin"`
+
+	// ExtraArgs are appended verbatim to every `hugo` invocation.
+	// Useful for flags like ["--minify"] or ["--gc"].
+	ExtraArgs []string `yaml:"extra_args"`
 }
 
 type TemplateSection struct {

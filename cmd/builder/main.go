@@ -68,17 +68,18 @@ func main() {
 
 	tfs := tenantfs.NewManager(cfg.Template.TenantDataRoot, cfg.Template.ThemesDir)
 	executor := build.NewExecutor(build.ExecutorConfig{
-		DB:           db,
-		RepoBasePath: cfg.Git.RepoBasePath,
-		OutputBase:   cfg.Build.OutputPath,
-		ContentBase:  cfg.Build.ContentPath,
-		ThemesDir:    cfg.Template.ThemesDir,
-		BaseURL:        cfg.Template.BaseURL,       // site root URL; SSGBuilder appends /@slug per tenant
-		PlatformURL:    cfg.Template.PlatformURL,   // platform frontend URL for auth/subscribe links
+		DB:             db,
+		RepoBasePath:   cfg.Git.RepoBasePath,
+		OutputBase:     cfg.Build.OutputPath,
+		ContentBase:    cfg.Build.ContentPath,
+		ThemesDir:      cfg.Template.ThemesDir,
+		BaseURL:        cfg.Template.BaseURL,        // site root URL; SSGBuilder appends /@slug per tenant
+		PlatformURL:    cfg.Template.PlatformURL,    // platform frontend URL for auth/subscribe links
 		PlatformDomain: cfg.Template.PlatformDomain, // root domain for cross-subdomain cookie sharing
-		BuildTimeout: cfg.Build.Timeout,
-		WorkerID:     workerID,
-		TenantFS:     tfs,
+		BuildTimeout:   cfg.Build.Timeout,
+		WorkerID:       workerID,
+		TenantFS:       tfs,
+		Hugo:           cfg.Build.Hugo, // Hugo binary path + extra args
 	})
 
 	// Create worker pool

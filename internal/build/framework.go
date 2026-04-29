@@ -1,0 +1,399 @@
+package build
+
+// framework.go — BuildFramework: Plugin orchestration + paid-content post-processing
+//
+// Pipeline (per build)
+// ────────────────────
+//  1. ContentExport  → ExportToHugo writes Hugo-compatible workspace under WorkDir
+//  2. Plugin.Build   → HugoPlugin (or GoEngine fallback) renders workspace → outputDir
+//  3. PostProcess    → paid-content HTML split:
+//                        public/<path>    ← blurred teaser (visible to everyone)
+//                        protected/<path> ← full content (router enforces auth)
+//  4. AtomicSwap     → finalDir.staging → finalDir.live (rename, O(1))
+//
+// Paid-content split
+// ──────────────────
+// Hugo themes wrap gated blocks with HTML comment markers:
+//
+//   <!-- paid-content-start -->
+//   ...full paid block HTML…
+//   <!-- paid-content-end -->
+//
+// For each HTML file that contains at least one such pair:
+//   - A blurred copy (pkg/blur) is written to public/<rel>
+//   - The original full copy is written to protected/<rel>
+// Files without markers are written only to public/<rel>.
+//
+// The router (edge layer) checks session/tier and serves from public/ or
+// protected/ accordingly.
+//
+// Integration with Executor
+// ─────────────────────────
+// Executor.runBuild calls BuildFramework.Run when the tenant's ThemeEngine is
+// "hugo".  The existing SSGBuilder path (GoEngine) is unchanged.
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"cms/internal/render"
+	"cms/pkg/blur"
+)
+
+// Ensure strings is used (for BaseURL construction).
+var _ = strings.TrimRight
+
+// FrameworkConfig holds the global configuration for BuildFramework.
+// Most fields map 1:1 to ExecutorConfig / SSGConfig fields.
+type FrameworkConfig struct {
+	// ContentBase is the base directory where block files (markdown) live.
+	ContentBase string
+
+	// ThemesDir is the directory containing all available themes.
+	ThemesDir string
+
+	// BaseURL is the canonical site root URL (e.g. "https://alice.263x.com").
+	BaseURL string
+
+	// PlatformURL is the platform frontend URL.
+	PlatformURL string
+
+	// CookieDomain is the cross-subdomain cookie domain (e.g. ".263x.com").
+	CookieDomain string
+
+	// HugoCfg holds Hugo-specific settings (binary path, extra args).
+	// Forwarded to NewHugoPluginFromConfig when Plugins is nil.
+	HugoCfg HugoConfig
+
+	// Plugins is the ordered list of build plugins to try.
+	// The first plugin whose Available() returns true is used.
+	// If nil, a HugoPlugin built from HugoCfg is used as the default.
+	Plugins []BuildPlugin
+
+	// BlurConfig controls paid-content obfuscation.
+	// Zero value → blur.DefaultConfig().
+	BlurConfig blur.Config
+}
+
+// BuildFramework orchestrates the full build pipeline.
+type BuildFramework struct {
+	cfg     FrameworkConfig
+	plugins []BuildPlugin
+}
+
+// NewBuildFramework creates a BuildFramework with the given config.
+func NewBuildFramework(cfg FrameworkConfig) *BuildFramework {
+	plugins := cfg.Plugins
+	if len(plugins) == 0 {
+		plugins = []BuildPlugin{NewHugoPluginFromConfig(cfg.HugoCfg)}
+	}
+	return &BuildFramework{cfg: cfg, plugins: plugins}
+}
+
+// FrameworkBuildRequest is the per-build input to BuildFramework.Run.
+type FrameworkBuildRequest struct {
+	// WorkDir is the checked-out repo / ephemeral workspace.
+	// The framework writes the Hugo workspace under WorkDir/hugo-workspace/.
+	WorkDir string
+
+	// TenantCfg is the tenant configuration resolved by the Executor.
+	TenantCfg *render.TenantBuildConfig
+
+	// PreFetched holds content + taxonomy data already loaded from the DB.
+	// If nil, the framework falls back to the GoEngine SSGBuilder path.
+	PreFetched *render.PreFetchedData
+
+	// TenantID / TenantSlug for logging and path construction.
+	TenantID   uint64
+	TenantSlug string
+
+	// PlatformData is injected into data/platform.json.
+	PlatformData PlatformData
+
+	// Timeout limits plugin execution.
+	Timeout time.Duration
+
+	// Ctx carries cancellation.
+	Ctx context.Context
+
+	// Log receives real-time output lines from the plugin.
+	// The executor wires this to its addLog function so lines appear
+	// in the build log stored in build_jobs.error_log.
+	// May be nil — the plugin must nil-check before calling.
+	Log LogSink
+}
+
+// FrameworkBuildResult mirrors render.BuildResult so Executor can use it uniformly.
+type FrameworkBuildResult struct {
+	PagesBuilt int
+	Duration   time.Duration
+	Warnings   []string
+	// OutputDir is the directory where final split output (public/ + protected/)
+	// was written.  This is workDir/_output/ — the Executor performs the atomic
+	// swap to the live directory after Run() returns.
+	OutputDir string
+}
+
+// ---------------------------------------------------------------------------
+// Run
+// ---------------------------------------------------------------------------
+
+// Run executes the full build pipeline for one tenant.
+func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, error) {
+	start := time.Now()
+
+	if req.Ctx == nil {
+		req.Ctx = context.Background()
+	}
+	timeout := req.Timeout
+	if timeout <= 0 {
+		timeout = 10 * time.Minute
+	}
+
+	// Select the first available plugin.
+	plugin := f.selectPlugin()
+	if plugin == nil {
+		return nil, fmt.Errorf("framework: no build plugin available (is hugo installed?)")
+	}
+
+	// ── 1. Content export ──────────────────────────────────────────────────
+	hugoWorkspace := filepath.Join(req.WorkDir, "hugo-workspace")
+	if err := os.MkdirAll(hugoWorkspace, 0o755); err != nil {
+		return nil, fmt.Errorf("framework: create hugo workspace: %w", err)
+	}
+
+	contents := f.extractContents(req.PreFetched)
+	cats, tags := f.extractTaxonomy(req.PreFetched)
+
+	exportOpts := ExportOptions{
+		WorkDir:      hugoWorkspace,
+		ContentBase:  f.cfg.ContentBase,
+		TenantCfg:    req.TenantCfg,
+		Contents:     contents,
+		Categories:   cats,
+		Tags:         tags,
+		PlatformData: req.PlatformData,
+	}
+	if err := ExportToHugo(exportOpts); err != nil {
+		return nil, fmt.Errorf("framework: export to hugo: %w", err)
+	}
+
+	// ── 2. Plugin.Build ────────────────────────────────────────────────────
+	outputDir := filepath.Join(req.WorkDir, "hugo-output")
+	if err := os.MkdirAll(outputDir, 0o755); err != nil {
+		return nil, fmt.Errorf("framework: create output dir: %w", err)
+	}
+
+	themeName := ""
+	themeDir := ""
+	if req.TenantCfg != nil && req.TenantCfg.ThemeName != "" {
+		themeName = req.TenantCfg.ThemeName
+		themeDir = filepath.Join(f.cfg.ThemesDir, themeName)
+	}
+
+	baseURL := f.cfg.BaseURL
+	if req.TenantSlug != "" && baseURL != "" {
+		baseURL = strings.TrimRight(baseURL, "/") + "/@" + req.TenantSlug
+	}
+
+	pluginCtx, cancel := context.WithTimeout(req.Ctx, timeout)
+	defer cancel()
+
+	pluginResult, err := plugin.Build(PluginBuildContext{
+		ContentDir: hugoWorkspace,
+		ThemeDir:   themeDir,
+		ThemeName:  themeName,
+		OutputDir:  outputDir,
+		BaseURL:    baseURL,
+		TenantID:   req.TenantID,
+		TenantSlug: req.TenantSlug,
+		PerPage:    perPageOrDefault(req.TenantCfg),
+		Timeout:    timeout,
+		Ctx:        pluginCtx,
+		Log:        req.Log, // thread real-time output back to the executor's addLog
+	})
+	if err != nil {
+		return nil, fmt.Errorf("framework: plugin %q build: %w", plugin.Name(), err)
+	}
+
+	// ── 3. Paid-content post-processing ────────────────────────────────────
+	// Write split output to workDir/_output/ so the Executor's existing
+	// atomicSwap logic picks it up without modification.
+	finalOutputDir := filepath.Join(req.WorkDir, "_output")
+	if err := f.postProcessPaidContent(outputDir, finalOutputDir); err != nil {
+		return nil, fmt.Errorf("framework: paid-content post-process: %w", err)
+	}
+
+	return &FrameworkBuildResult{
+		PagesBuilt: pluginResult.PagesBuilt,
+		Duration:   time.Since(start),
+		Warnings:   pluginResult.Warnings,
+		OutputDir:  finalOutputDir,
+	}, nil
+}
+
+// ---------------------------------------------------------------------------
+// Paid-content post-processing
+// ---------------------------------------------------------------------------
+
+// paidStartRE / paidEndRE mark the boundaries of gated content blocks.
+var (
+	paidStartRE = regexp.MustCompile(`(?i)<!--\s*paid-content-start\s*-->`)
+	paidEndRE   = regexp.MustCompile(`(?i)<!--\s*paid-content-end\s*-->`)
+)
+
+// postProcessPaidContent walks srcDir and writes the split output to dstDir:
+//
+//	dstDir/public/<rel>    ← all pages (paid blocks blurred)
+//	dstDir/protected/<rel> ← pages that had paid blocks (full content)
+//
+// Pages without paid markers are written only to public/.
+func (f *BuildFramework) postProcessPaidContent(srcDir, dstDir string) error {
+	publicDir := filepath.Join(dstDir, "public")
+	protectedDir := filepath.Join(dstDir, "protected")
+
+	blurCfg := f.cfg.BlurConfig
+	if blurCfg.PreviewChars == 0 {
+		blurCfg = blur.DefaultConfig()
+	}
+
+	return filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+
+		rel, _ := filepath.Rel(srcDir, path)
+
+		if d.IsDir() {
+			if mkErr := os.MkdirAll(filepath.Join(publicDir, rel), 0o755); mkErr != nil {
+				return mkErr
+			}
+			return nil
+		}
+
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+
+		// Only post-process HTML files.
+		if !strings.HasSuffix(strings.ToLower(path), ".html") {
+			// Non-HTML (CSS, JS, images …) → copy to public only.
+			return writeFile(filepath.Join(publicDir, rel), data)
+		}
+
+		html := string(data)
+
+		if !hasPaidMarkers(html) {
+			// No gated content — publish as-is.
+			return writeFile(filepath.Join(publicDir, rel), data)
+		}
+
+		// Has paid blocks → split into blurred (public) + full (protected).
+		blurred := splitAndBlur(html, blurCfg)
+
+		if err := writeFile(filepath.Join(publicDir, rel), []byte(blurred)); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Join(protectedDir, filepath.Dir(rel)), 0o755); err != nil {
+			return err
+		}
+		return writeFile(filepath.Join(protectedDir, rel), data)
+	})
+}
+
+// hasPaidMarkers returns true when the HTML contains at least one paid block.
+func hasPaidMarkers(html string) bool {
+	return paidStartRE.MatchString(html) && paidEndRE.MatchString(html)
+}
+
+// splitAndBlur replaces every paid block with its blurred equivalent.
+// Content outside paid markers is preserved verbatim.
+func splitAndBlur(html string, blurCfg blur.Config) string {
+	var buf bytes.Buffer
+	rest := html
+	for {
+		startLoc := paidStartRE.FindStringIndex(rest)
+		if startLoc == nil {
+			buf.WriteString(rest)
+			break
+		}
+		// Write content before marker (including the marker itself).
+		buf.WriteString(rest[:startLoc[1]])
+		rest = rest[startLoc[1]:]
+
+		endLoc := paidEndRE.FindStringIndex(rest)
+		if endLoc == nil {
+			// Unclosed marker — write remaining as-is.
+			buf.WriteString(rest)
+			break
+		}
+		// Blur the paid block content.
+		paidBlock := rest[:endLoc[0]]
+		buf.WriteString(blur.HTML(paidBlock, blurCfg))
+		// Write closing marker and advance.
+		buf.WriteString(rest[endLoc[0]:endLoc[1]])
+		rest = rest[endLoc[1]:]
+	}
+	return buf.String()
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+// selectPlugin returns the first available plugin, or nil.
+func (f *BuildFramework) selectPlugin() BuildPlugin {
+	for _, p := range f.plugins {
+		if p.Available() {
+			return p
+		}
+	}
+	return nil
+}
+
+// extractContents converts PreFetchedData into render.ContentRecord slice.
+func (f *BuildFramework) extractContents(pf *render.PreFetchedData) []render.ContentRecord {
+	if pf == nil {
+		return nil
+	}
+	return pf.Contents
+}
+
+// extractTaxonomy extracts category and tag metadata from pre-fetched data.
+func (f *BuildFramework) extractTaxonomy(pf *render.PreFetchedData) ([]CategoryMeta, []TagMeta) {
+	if pf == nil {
+		return nil, nil
+	}
+	cats := make([]CategoryMeta, 0, len(pf.Categories))
+	for _, c := range pf.Categories {
+		cats = append(cats, CategoryMeta{Name: c.Name, Slug: c.Slug})
+	}
+	tags := make([]TagMeta, 0, len(pf.Tags))
+	for _, t := range pf.Tags {
+		tags = append(tags, TagMeta{Name: t.Name, Slug: t.Slug})
+	}
+	return cats, tags
+}
+
+func perPageOrDefault(tc *render.TenantBuildConfig) int {
+	if tc != nil && tc.PerPage > 0 {
+		return tc.PerPage
+	}
+	return 10
+}
+
+// writeFile writes data to path, creating parent directories as needed.
+func writeFile(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o644)
+}

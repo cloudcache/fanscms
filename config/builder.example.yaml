@@ -20,6 +20,22 @@ build:
   worker_count: 4
   timeout: 5m
 
+  # Hugo plugin — only used when a tenant's theme_engine is "hugo"
+  hugo:
+    # bin: path to the hugo executable.
+    # Default: "hugo"  (resolved via $PATH)
+    # Override when hugo lives at a specific path, e.g. after manual install:
+    #   bin: /usr/local/bin/hugo
+    #   bin: /home/fanscms/.local/bin/hugo
+    bin: ""
+
+    # extra_args: additional flags appended to every `hugo` invocation.
+    # Examples:
+    #   extra_args: ["--minify"]               # minify HTML/CSS/JS output
+    #   extra_args: ["--gc", "--minify"]        # garbage-collect + minify
+    #   extra_args: ["--cleanDestinationDir"]   # wipe output dir before build
+    extra_args: []
+
 template:
   themes_dir: "./themes"
   tenant_data_root: "./data/tenants"

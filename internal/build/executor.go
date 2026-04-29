@@ -35,6 +35,10 @@ type Executor struct {
 	workerID     string
 	notifier     *Notifier
 	tenantFS     *tenantfs.Manager
+	// framework is the plugin-based build pipeline used when ThemeEngine == "hugo".
+	// It is lazily created on first use so the Hugo binary check happens at build
+	// time, not at startup.
+	framework *BuildFramework
 }
 
 // ExecutorConfig holds configuration for the Executor.
@@ -50,6 +54,9 @@ type ExecutorConfig struct {
 	BuildTimeout   time.Duration
 	WorkerID       string
 	TenantFS       *tenantfs.Manager
+	// Hugo holds configuration for the Hugo build plugin.
+	// Zero value uses defaults (hugo resolved via $PATH, no extra args).
+	Hugo HugoConfig
 }
 
 // NewExecutor creates a new Executor.
@@ -65,6 +72,15 @@ func NewExecutor(cfg ExecutorConfig) *Executor {
 		cookieDomain = "." + strings.ToLower(pd)
 	}
 
+	framework := NewBuildFramework(FrameworkConfig{
+		ContentBase:  contentBase,
+		ThemesDir:    cfg.ThemesDir,
+		BaseURL:      cfg.BaseURL,
+		PlatformURL:  cfg.PlatformURL,
+		CookieDomain: cookieDomain,
+		HugoCfg:      cfg.Hugo,
+	})
+
 	return &Executor{
 		db:           cfg.DB,
 		repoBasePath: cfg.RepoBasePath,
@@ -78,6 +94,7 @@ func NewExecutor(cfg ExecutorConfig) *Executor {
 		workerID:     cfg.WorkerID,
 		notifier:     NewNotifier(cfg.DB),
 		tenantFS:     cfg.TenantFS,
+		framework:    framework,
 	}
 }
 
@@ -141,7 +158,7 @@ func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 	defer buildCancel()
 	addLog("ssg build started")
 
-	result, err := e.runBuild(buildCtx, workDir, msg, tenantCfg)
+	result, err := e.runBuild(buildCtx, workDir, msg, tenantCfg, addLog)
 	if err != nil {
 		return e.fail(msg, start, err, buildLogs)
 	}
@@ -188,7 +205,13 @@ func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 	return nil
 }
 
-func (e *Executor) runBuild(ctx context.Context, workDir string, msg mq.BuildMessage, tenantCfg *render.TenantBuildConfig) (result *render.BuildResult, err error) {
+func (e *Executor) runBuild(ctx context.Context, workDir string, msg mq.BuildMessage, tenantCfg *render.TenantBuildConfig, addLog func(string, ...interface{})) (result *render.BuildResult, err error) {
+	// Route Hugo-engine tenants through the plugin framework.
+	if tenantCfg != nil && tenantCfg.ThemeEngine == "hugo" {
+		return e.runBuildFramework(ctx, workDir, msg, tenantCfg, addLog)
+	}
+
+	// ── GoEngine (SSGBuilder) path ─────────────────────────────────────────
 	type buildOut struct {
 		result *render.BuildResult
 		err    error
@@ -255,6 +278,75 @@ func (e *Executor) runBuild(ctx context.Context, workDir string, msg mq.BuildMes
 		return nil, fmt.Errorf("构建超时 (超过 %v)", e.buildTimeout)
 	case r := <-ch:
 		return r.result, r.err
+	}
+}
+
+// runBuildFramework dispatches a build to the BuildFramework (Hugo plugin path).
+// It adapts the result to *render.BuildResult so the rest of Execute() is unchanged.
+// addLog is the executor's timestamped log sink — Hugo's stderr is streamed into
+// it line-by-line via LogSink so every line appears in build_jobs.error_log.
+func (e *Executor) runBuildFramework(ctx context.Context, workDir string, msg mq.BuildMessage, tenantCfg *render.TenantBuildConfig, addLog func(string, ...interface{})) (*render.BuildResult, error) {
+	var preFetched *render.PreFetchedData
+	if msg.Payload != nil {
+		preFetched = mqPayloadToPreFetched(msg.Payload)
+	}
+
+	platformData := PlatformData{
+		PlatformURL:  e.platformURL,
+		LoginURL:     strings.TrimRight(e.platformURL, "/") + "/login",
+		RegisterURL:  strings.TrimRight(e.platformURL, "/") + "/register",
+		SubscribeURL: strings.TrimRight(e.platformURL, "/") + "/subscribe",
+		CookieDomain: e.cookieDomain,
+		TenantSlug:   tenantCfg.Slug,
+	}
+
+	// Wrap addLog as a LogSink so Hugo's stdout/stderr streams into the build log.
+	logSink := LogSink(func(line string) {
+		addLog("%s", line)
+	})
+
+	fwReq := FrameworkBuildRequest{
+		WorkDir:      workDir,
+		TenantCfg:    tenantCfg,
+		PreFetched:   preFetched,
+		TenantID:     msg.TenantID,
+		TenantSlug:   tenantCfg.Slug,
+		PlatformData: platformData,
+		Timeout:      e.buildTimeout,
+		Ctx:          ctx,
+		Log:          logSink,
+	}
+
+	type buildOut struct {
+		result *FrameworkBuildResult
+		err    error
+	}
+	ch := make(chan buildOut, 1)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				ch <- buildOut{nil, fmt.Errorf("构建过程发生严重错误 (hugo): %v", r)}
+			}
+		}()
+		res, err := e.framework.Run(fwReq)
+		ch <- buildOut{res, err}
+	}()
+
+	select {
+	case <-ctx.Done():
+		return nil, fmt.Errorf("构建超时 (超过 %v)", e.buildTimeout)
+	case out := <-ch:
+		if out.err != nil {
+			return nil, out.err
+		}
+		// Convert to render.BuildResult for uniform handling by Execute().
+		// Warnings (Hugo WARN lines) become non-fatal Errors visible in the build log.
+		return &render.BuildResult{
+			PagesBuilt: out.result.PagesBuilt,
+			Duration:   out.result.Duration,
+			OutputDir:  out.result.OutputDir,
+			Errors:     out.result.Warnings,
+		}, nil
 	}
 }
 
