@@ -8,8 +8,14 @@ import (
 
 // TenantInfo holds the minimal tenant data needed by the router.
 type TenantInfo struct {
-	ID   uint64
-	Slug string
+	ID     uint64
+	Slug   string
+	Status string // "active" | "suspended" | "blocked" | …
+}
+
+// IsServable returns true when the tenant's site should be served normally.
+func (t *TenantInfo) IsServable() bool {
+	return t != nil && t.Status == "active"
 }
 
 // tenantCache is a simple TTL cache for domain→tenant lookups.
@@ -81,9 +87,10 @@ func (r *Router) queryTenant(host string) *TenantInfo {
 func (r *Router) queryTenantBySubdomain(sub string) *TenantInfo {
 	var info TenantInfo
 	err := r.db.Raw(`
-		SELECT id, slug FROM tenants
+		SELECT id, slug, status FROM tenants
 		WHERE (platform_subdomain = ? OR slug = ?)
-		  AND status = 'active' AND deleted_at IS NULL
+		  AND status IN ('active', 'suspended', 'blocked')
+		  AND deleted_at IS NULL
 		LIMIT 1
 	`, sub, sub).Scan(&info).Error
 	if err != nil || info.ID == 0 {
@@ -95,11 +102,11 @@ func (r *Router) queryTenantBySubdomain(sub string) *TenantInfo {
 func (r *Router) queryTenantByDomain(domain string) *TenantInfo {
 	var info TenantInfo
 	err := r.db.Raw(`
-		SELECT t.id, t.slug FROM tenant_domains td
+		SELECT t.id, t.slug, t.status FROM tenant_domains td
 		JOIN tenants t ON t.id = td.tenant_id
 		WHERE td.domain = ?
 		  AND td.ssl_status IN ('active', 'verifying')
-		  AND t.status = 'active'
+		  AND t.status IN ('active', 'suspended', 'blocked')
 		  AND t.deleted_at IS NULL
 		LIMIT 1
 	`, domain).Scan(&info).Error

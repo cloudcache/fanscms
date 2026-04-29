@@ -96,6 +96,19 @@ type ExportOptions struct {
 
 	// PlatformData holds runtime URLs injected via data/platform.json.
 	PlatformData PlatformData
+
+	// Tiers is the list of paid tier definitions for data/tiers.json.
+	// Themes use {{ range .Site.Data.tiers }} to render upgrade CTAs.
+	Tiers []TierMeta
+}
+
+// TierMeta holds the minimal tier data needed for the export.
+type TierMeta struct {
+	Slug        string `json:"slug"`
+	Name        string `json:"name"`
+	TierLevel   uint   `json:"tier_level"`
+	Description string `json:"description,omitempty"`
+	Price       string `json:"price,omitempty"` // display string, e.g. "¥29/mo"
 }
 
 // PlatformData holds platform-level URLs and config injected into every build.
@@ -161,7 +174,17 @@ func ExportToHugo(opts ExportOptions) error {
 		return fmt.Errorf("write site.json: %w", err)
 	}
 
-	// 4. content/_index.md (homepage)
+	// 4. data/tiers.json — paid tier definitions for upgrade CTAs.
+	// Written even when empty so themes can safely range over it without nil checks.
+	tiersData := opts.Tiers
+	if tiersData == nil {
+		tiersData = []TierMeta{}
+	}
+	if err := writeJSON(filepath.Join(wd, "data", "tiers.json"), tiersData); err != nil {
+		return fmt.Errorf("write tiers.json: %w", err)
+	}
+
+	// 5. content/_index.md (homepage)
 	homeFM := map[string]interface{}{
 		"title":       safeStr(tc, func(t *render.TenantBuildConfig) string { return t.Name }),
 		"description": safeStr(tc, func(t *render.TenantBuildConfig) string { return t.Description }),
@@ -170,7 +193,7 @@ func ExportToHugo(opts ExportOptions) error {
 		return fmt.Errorf("write _index.md: %w", err)
 	}
 
-	// 5. content/<slug>/index.md — one leaf bundle per content record.
+	// 6. content/<slug>/index.md — one leaf bundle per content record.
 	for _, c := range opts.Contents {
 		if err := exportContent(wd, opts.ContentBase, c); err != nil {
 			// Non-fatal: log and continue.
@@ -201,18 +224,44 @@ func writeHugoConfig(wd string, tc *render.TenantBuildConfig) error {
 		}
 	}
 
+	// Base params — fixed platform fields every theme can rely on.
+	params := map[string]interface{}{
+		"description": safeStr(tc, func(t *render.TenantBuildConfig) string { return t.Description }),
+		"logo":        safeStr(tc, func(t *render.TenantBuildConfig) string { return t.LogoURL }),
+		"favicon":     safeStr(tc, func(t *render.TenantBuildConfig) string { return t.FaviconURL }),
+		"accent_color": safeStr(tc, func(t *render.TenantBuildConfig) string { return t.AccentColor }),
+	}
+
+	// Merge per-tenant ThemeParams (JSON object) on top of base params.
+	// Tenant-set values override the fixed defaults so theme designers can
+	// expose any arbitrary param (e.g. "primaryColor", "footerText") in their
+	// theme.toml and have them configurable from the Admin UI.
+	if tc != nil && tc.ThemeParams != "" {
+		var extra map[string]interface{}
+		if err := json.Unmarshal([]byte(tc.ThemeParams), &extra); err == nil {
+			for k, v := range extra {
+				params[k] = v
+			}
+		}
+		// Silently ignore malformed JSON — build continues with base params.
+	}
+
+	// CustomCSS: write to static/css/custom.css and expose the path as a param.
+	if tc != nil && tc.CustomCSS != "" {
+		cssDir := filepath.Join(wd, "static", "css")
+		if err := os.MkdirAll(cssDir, 0o755); err == nil {
+			_ = os.WriteFile(filepath.Join(cssDir, "custom.css"), []byte(tc.CustomCSS), 0o644)
+			params["customCSS"] = "/css/custom.css"
+		}
+	}
+
 	cfg := map[string]interface{}{
-		"title":        title,
-		"languageCode": lang,
+		"title":                  title,
+		"languageCode":           lang,
 		"defaultContentLanguage": lang,
-		"theme":        theme,
-		// Disable Hugo's default taxonomy pages — we generate our own.
-		"disableKinds": []string{},
-		"params": map[string]interface{}{
-			"description": safeStr(tc, func(t *render.TenantBuildConfig) string { return t.Description }),
-			"logo":        safeStr(tc, func(t *render.TenantBuildConfig) string { return t.LogoURL }),
-			"favicon":     safeStr(tc, func(t *render.TenantBuildConfig) string { return t.FaviconURL }),
-		},
+		"theme":                  theme,
+		"disableKinds":           []string{},
+		"params":                 params,
 		"taxonomies": map[string]interface{}{
 			"tag":      "tags",
 			"category": "categories",

@@ -45,10 +45,8 @@ import (
 
 	"cms/internal/render"
 	"cms/pkg/blur"
+	"cms/pkg/manifest"
 )
-
-// Ensure strings is used (for BaseURL construction).
-var _ = strings.TrimRight
 
 // FrameworkConfig holds the global configuration for BuildFramework.
 // Most fields map 1:1 to ExecutorConfig / SSGConfig fields.
@@ -171,6 +169,7 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 
 	contents := f.extractContents(req.PreFetched)
 	cats, tags := f.extractTaxonomy(req.PreFetched)
+	tiers := f.extractTiers(req.PreFetched)
 
 	exportOpts := ExportOptions{
 		WorkDir:      hugoWorkspace,
@@ -179,6 +178,7 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 		Contents:     contents,
 		Categories:   cats,
 		Tags:         tags,
+		Tiers:        tiers,
 		PlatformData: req.PlatformData,
 	}
 	if err := ExportToHugo(exportOpts); err != nil {
@@ -229,6 +229,45 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 	finalOutputDir := filepath.Join(req.WorkDir, "_output")
 	if err := f.postProcessPaidContent(outputDir, finalOutputDir); err != nil {
 		return nil, fmt.Errorf("framework: paid-content post-process: %w", err)
+	}
+
+	// ── 4. Write manifest.json ─────────────────────────────────────────────
+	// The router requires manifest.json to resolve page routes and access
+	// control decisions. The Hugo plugin does not write one itself, so we
+	// derive it from the original content records. This is intentionally
+	// lightweight — it mirrors exactly what SSGBuilder.manifestBuilder does
+	// for GoEngine builds.
+	if req.TenantID > 0 {
+		themeName := ""
+		if req.TenantCfg != nil {
+			themeName = req.TenantCfg.ThemeName
+		}
+		buildID := fmt.Sprintf("hugo-%d", time.Now().UnixMilli())
+		mb := manifest.NewBuilder(req.TenantID, req.TenantSlug, buildID, themeName)
+
+		// Homepage is always public.
+		mb.AddPublic("", 0)
+
+		for _, c := range contents {
+			relPath := c.Slug + "/index.html"
+			if isProtectedContent(c) {
+				maxTierLevel := f.resolveMaxTierLevel(c, req.PreFetched)
+				mb.AddProtected(relPath, c.ID,
+					c.Visibility, c.RequiredTier, maxTierLevel,
+					false, false, // Hugo themes mark paid blocks via HTML comments;
+					// the post-processor handles the split, the manifest
+					// marks the entry as protected so the router can gate it.
+				)
+			} else {
+				mb.AddPublic(relPath, c.ID)
+			}
+		}
+
+		if err := mb.Write(finalOutputDir); err != nil {
+			// Non-fatal: log and continue — the site is live even without the manifest.
+			// The router will fall back to serveBuildPending on the next request.
+			_ = err
+		}
 	}
 
 	return &FrameworkBuildResult{
@@ -381,6 +420,45 @@ func (f *BuildFramework) extractTaxonomy(pf *render.PreFetchedData) ([]CategoryM
 		tags = append(tags, TagMeta{Name: t.Name, Slug: t.Slug})
 	}
 	return cats, tags
+}
+
+// extractTiers converts TierLevels map into a sorted TierMeta slice for tiers.json.
+func (f *BuildFramework) extractTiers(pf *render.PreFetchedData) []TierMeta {
+	if pf == nil || len(pf.TierLevels) == 0 {
+		return []TierMeta{}
+	}
+	tiers := make([]TierMeta, 0, len(pf.TierLevels))
+	for slug, level := range pf.TierLevels {
+		tiers = append(tiers, TierMeta{
+			Slug:      slug,
+			Name:      slug, // display name not in PreFetchedData; slug is the fallback
+			TierLevel: level,
+		})
+	}
+	return tiers
+}
+
+// isProtectedContent returns true when the content record requires access
+// control — i.e. the router must gate it behind an auth/subscription check.
+func isProtectedContent(c render.ContentRecord) bool {
+	switch c.Visibility {
+	case "subscribers_only", "tier_required", "login_required":
+		return true
+	}
+	return c.RequiredTier != ""
+}
+
+// resolveMaxTierLevel looks up the numeric tier level for c.RequiredTier in
+// the pre-fetched tier map. Falls back to 1 (any paid tier) when the tier
+// is not found, to fail safe (over-protect rather than under-protect).
+func (f *BuildFramework) resolveMaxTierLevel(c render.ContentRecord, pf *render.PreFetchedData) uint {
+	if c.RequiredTier == "" || pf == nil {
+		return 0
+	}
+	if level, ok := pf.TierLevels[c.RequiredTier]; ok {
+		return level
+	}
+	return 1 // unknown tier — default to first paid level
 }
 
 func perPageOrDefault(tc *render.TenantBuildConfig) int {

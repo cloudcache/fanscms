@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"cms/internal/block"
@@ -53,6 +54,9 @@ func (h *CreatorHandler) RegisterRoutes(
 	authed.GET("/users/:id/following", h.GetFollowing)
 
 	// --- creator group (creator, editor, admin, super_admin) ---
+	creatorGroup.GET("/build-jobs/latest", h.GetLatestBuildJob)
+	creatorGroup.GET("/build-jobs/:id/log", h.GetBuildJobLog)
+
 	creatorGroup.GET("/contents", h.ListMyContents)
 	creatorGroup.POST("/contents", h.CreateContent)
 	creatorGroup.GET("/contents/:id", h.GetMyContent)
@@ -1042,6 +1046,150 @@ func (h *CreatorHandler) BatchDeleteMyContent(c *gin.Context) {
 	}
 
 	response.Success(c, gin.H{"total": len(req.IDs), "success": success, "failed": failed})
+}
+
+// ---------------------------------------------------------------------------
+// Build job endpoints
+// ---------------------------------------------------------------------------
+
+// buildJobSummary is the creator-facing view of a build job.
+// It merges build_jobs fields with the latest build_notifications row for the
+// same job so the frontend gets everything it needs in one response.
+type buildJobSummary struct {
+	ID         uint64                  `json:"id"`
+	Status     string                  `json:"status"`
+	Reason     string                  `json:"reason"`
+	PagesBuilt uint                    `json:"pages_built"`
+	DurationMs *uint                   `json:"duration_ms,omitempty"`
+	StartedAt  *interface{}            `json:"-"` // unused; kept for symmetry
+	FinishedAt *interface{}            `json:"-"`
+	CreatedAt  interface{}             `json:"created_at"`
+
+	// Notification fields — nil when build succeeded or hasn't finished yet.
+	NotifTitle  *string                 `json:"notif_title,omitempty"`
+	NotifDetail *string                 `json:"notif_detail,omitempty"`
+	ErrorDetail *build.BuildErrorDetail `json:"error_detail,omitempty"`
+}
+
+// GetLatestBuildJob handles GET /creator/build-jobs/latest.
+// Returns the most recent build job for this creator's tenant, together with
+// any structured error detail from the failure notification.
+func (h *CreatorHandler) GetLatestBuildJob(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	tenantID := h.getCreatorTenantID(c, userID)
+
+	// Fetch the latest build job for this tenant.
+	var job build.BuildJob
+	if err := h.db.
+		Where("tenant_id = ?", tenantID).
+		Order("id DESC").
+		First(&job).Error; err != nil {
+		// No builds yet — return an empty indicator, not an error.
+		response.Success(c, nil)
+		return
+	}
+
+	summary := buildJobSummaryFromJob(job)
+
+	// Attach the failure notification (error_detail) when available.
+	if job.Status == build.StatusFailed {
+		var notif build.BuildNotification
+		if err := h.db.
+			Where("build_id = ? AND type = 'failure'", job.ID).
+			Order("id DESC").
+			First(&notif).Error; err == nil {
+			summary.NotifTitle = &notif.Title
+			summary.NotifDetail = notif.Detail
+			if notif.ErrorDetail != nil {
+				// Populate the frontend edit URL from the theme name so the
+				// creator can click straight to the right file.
+				detail := *notif.ErrorDetail
+				if detail.File != "" && detail.Category == build.ErrorCategoryTheme {
+					detail.EditURL = buildTemplateEditURL(tenantID, detail.File, detail.Line, h.db)
+				}
+				summary.ErrorDetail = &detail
+			}
+		}
+	}
+
+	response.Success(c, summary)
+}
+
+// GetBuildJobLog handles GET /creator/build-jobs/:id/log.
+// Returns the raw build log lines (build_jobs.error_log) for a specific job.
+// Validates that the job belongs to the requesting creator's tenant.
+func (h *CreatorHandler) GetBuildJobLog(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	tenantID := h.getCreatorTenantID(c, userID)
+
+	jobID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		response.BadRequest(c, "无效的构建 ID")
+		return
+	}
+
+	var job build.BuildJob
+	if err := h.db.
+		Select("id", "tenant_id", "status", "error_log").
+		Where("id = ? AND tenant_id = ?", jobID, tenantID).
+		First(&job).Error; err != nil {
+		response.NotFound(c, "构建记录不存在")
+		return
+	}
+
+	// Parse error_log into individual lines (stored as newline-separated text).
+	var lines []string
+	if job.ErrorLog != nil && *job.ErrorLog != "" {
+		for _, l := range strings.Split(*job.ErrorLog, "\n") {
+			if l != "" {
+				lines = append(lines, l)
+			}
+		}
+	}
+
+	response.Success(c, gin.H{
+		"build_id": job.ID,
+		"status":   job.Status,
+		"lines":    lines,
+	})
+}
+
+// buildJobSummaryFromJob converts a BuildJob into a buildJobSummary.
+func buildJobSummaryFromJob(job build.BuildJob) buildJobSummary {
+	return buildJobSummary{
+		ID:         job.ID,
+		Status:     job.Status,
+		Reason:     job.Reason,
+		PagesBuilt: job.PagesBuilt,
+		DurationMs: job.DurationMs,
+		CreatedAt:  job.CreatedAt,
+	}
+}
+
+// buildTemplateEditURL returns the frontend URL to open a specific template
+// file in the editor.  Looks up the tenant's active theme name from the DB.
+// Returns "" when the theme cannot be resolved.
+func buildTemplateEditURL(tenantID uint64, file string, line int, db *gorm.DB) string {
+	var themeName string
+	db.Table("tenant_theme_config").
+		Where("tenant_id = ?", tenantID).
+		Pluck("theme_name", &themeName)
+	if themeName == "" {
+		return ""
+	}
+	url := fmt.Sprintf("/creator/themes/%s/editor?file=%s", themeName, file)
+	if line > 0 {
+		url += fmt.Sprintf("&line=%d", line)
+	}
+	return url
 }
 
 // getCreatorTenantID resolves the tenant_id for the current creator user.

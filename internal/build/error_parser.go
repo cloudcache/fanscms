@@ -1,11 +1,97 @@
 package build
 
 import (
+	"database/sql/driver"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
 )
+
+// ErrorCategory classifies who is responsible for the build error.
+// The creator dashboard uses this to decide what action to suggest.
+type ErrorCategory string
+
+const (
+	// ErrorCategoryTheme — template/layout error in the theme files.
+	// Action: open the template editor, fix the file, rebuild.
+	ErrorCategoryTheme ErrorCategory = "theme"
+
+	// ErrorCategoryContent — invalid front matter or markdown in a content file.
+	// Action: edit the content record, fix the field, republish.
+	ErrorCategoryContent ErrorCategory = "content"
+
+	// ErrorCategorySystem — infrastructure error (git, timeout, missing binary).
+	// Action: contact platform support.
+	ErrorCategorySystem ErrorCategory = "system"
+)
+
+// BuildErrorDetail is the structured, creator-facing error stored in
+// build_notifications.error_detail.  Every field is optional except Category
+// and Title — the frontend should gracefully handle missing fields.
+type BuildErrorDetail struct {
+	// Category indicates who is responsible and what action to take.
+	Category ErrorCategory `json:"category"`
+
+	// Title is a short, human-readable summary (≤ 60 chars).
+	Title string `json:"title"`
+
+	// File is the relative path of the offending file (template or content).
+	// Populated only when we can extract it from the error output.
+	// For theme errors this is relative to the theme layouts dir,
+	// e.g. "partials/head.html".
+	// For content errors this is the slug, e.g. "blog/my-post".
+	File string `json:"file,omitempty"`
+
+	// Line is the 1-based line number within File.
+	Line int `json:"line,omitempty"`
+
+	// Snippet is the most useful single line from the raw error output —
+	// enough for the creator to understand the problem without reading the
+	// full log.  Max 300 chars; truncated with "…" if longer.
+	Snippet string `json:"snippet,omitempty"`
+
+	// Hint is an actionable suggestion in plain Chinese.
+	Hint string `json:"hint,omitempty"`
+
+	// EditURL is the frontend route the creator can click to open the
+	// relevant file directly in the template editor.
+	// Populated by the API handler (not the notifier) since it requires
+	// knowing the frontend base path.
+	// Example: "/creator/themes/pang/editor?file=partials%2Fhead.html&line=23"
+	EditURL string `json:"edit_url,omitempty"`
+
+	// LogURL is the API endpoint to fetch the full build log.
+	// Example: "/api/creator/build-jobs/1234/log"
+	LogURL string `json:"log_url,omitempty"`
+}
+
+// Value implements driver.Valuer — GORM stores BuildErrorDetail as JSON text.
+func (d BuildErrorDetail) Value() (driver.Value, error) {
+	b, err := json.Marshal(d)
+	if err != nil {
+		return nil, err
+	}
+	return string(b), nil
+}
+
+// Scan implements sql.Scanner — GORM reads JSON text back into BuildErrorDetail.
+func (d *BuildErrorDetail) Scan(src interface{}) error {
+	if src == nil {
+		return nil
+	}
+	var b []byte
+	switch v := src.(type) {
+	case []byte:
+		b = v
+	case string:
+		b = []byte(v)
+	default:
+		return fmt.Errorf("BuildErrorDetail.Scan: unsupported type %T", src)
+	}
+	return json.Unmarshal(b, d)
+}
 
 // FriendlyError is a creator-facing error description.
 type FriendlyError struct {
@@ -179,6 +265,59 @@ func extractHugoErrorDetail(msg string) string {
 		}
 	}
 	return msg
+}
+
+// ParseBuildErrorDetail converts a raw build error into the structured
+// BuildErrorDetail that is stored in build_notifications.error_detail and
+// surfaced directly to the creator dashboard.
+//
+// It reuses the same pattern-matching logic as ParseBuildError but returns
+// a richer, machine-readable type with an ErrorCategory so the frontend can
+// render the appropriate action (edit template / edit content / contact support).
+func ParseBuildErrorDetail(err error, buildJobID uint64) BuildErrorDetail {
+	friendly := ParseBuildError(err)
+	msg := err.Error()
+
+	d := BuildErrorDetail{
+		Title:  friendly.Title,
+		File:   friendly.File,
+		Line:   friendly.Line,
+		Hint:   friendly.Hint,
+	}
+
+	// Derive category from the FriendlyError title / message patterns.
+	switch {
+	case strings.Contains(msg, "hugo: build failed"),
+		strings.Contains(friendly.Title, "Hugo"),
+		strings.Contains(friendly.Title, "模板"):
+		d.Category = ErrorCategoryTheme
+
+	case strings.Contains(msg, "goldmark"),
+		strings.Contains(msg, "markdown"),
+		strings.Contains(friendly.Title, "Markdown"),
+		strings.Contains(friendly.Title, "内容"):
+		d.Category = ErrorCategoryContent
+
+	default:
+		d.Category = ErrorCategorySystem
+	}
+
+	// Snippet: the single most meaningful line, capped at 300 chars.
+	snippet := friendly.Detail
+	if snippet == "" {
+		snippet = extractHugoErrorDetail(msg)
+	}
+	if len(snippet) > 300 {
+		snippet = snippet[:297] + "…"
+	}
+	d.Snippet = snippet
+
+	// Log URL: stable path the frontend can fetch for the full log.
+	if buildJobID > 0 {
+		d.LogURL = fmt.Sprintf("/api/creator/build-jobs/%d/log", buildJobID)
+	}
+
+	return d
 }
 
 func atoi(s string) int {

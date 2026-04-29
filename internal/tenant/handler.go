@@ -1074,9 +1074,11 @@ func (h *Handler) WriteCreatorTemplate(c *gin.Context) {
 		return
 	}
 
-	// Trigger build after template edit
+	// Template edits change shared layouts — always do a full rebuild so every
+	// page picks up the change, not just recently-modified content.
 	if h.buildPublisher != nil {
-		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "template_edit")
+		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "template_edit",
+			build.WithFullRebuild())
 	}
 
 	response.Success(c, gin.H{"path": relPath})

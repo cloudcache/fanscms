@@ -74,6 +74,13 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	// 2a. Suspended / blocked tenants — serve a friendly unavailable page
+	// instead of routing normally (which would either show stale content or 404).
+	if !tenant.IsServable() {
+		r.serveTenantUnavailable(w, tenant)
+		return
+	}
+
 	p := cleanPath(req.URL.Path)
 
 	// 3. API requests → proxy to cms-server
@@ -268,11 +275,61 @@ func (r *Router) serveBuildPending(w http.ResponseWriter, tenant *TenantInfo) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusServiceUnavailable)
 	fmt.Fprintf(w, `<!doctype html>
-<html><head><meta charset="utf-8"><title>%s</title>
-<style>body{display:flex;justify-content:center;align-items:center;min-height:100vh;margin:0;font-family:system-ui;background:#f5f5f5;color:#333}
-.box{text-align:center;padding:2rem}h1{font-size:1.5rem}p{color:#666}</style></head>
-<body><div class="box"><h1>🚧 站点正在建设中</h1><p>%s 的站点尚未发布，请稍后再试。</p></div></body></html>`,
+<html><head><meta charset="utf-8"><title>即将上线 · %s</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{display:flex;justify-content:center;align-items:center;min-height:100vh;
+     font-family:system-ui,-apple-system,sans-serif;background:#f9fafb;color:#111}
+.card{text-align:center;padding:3rem 2rem;max-width:420px}
+.icon{font-size:3rem;margin-bottom:1.25rem}
+h1{font-size:1.5rem;font-weight:600;margin-bottom:.75rem}
+p{color:#6b7280;line-height:1.6;font-size:.95rem}
+</style></head>
+<body><div class="card">
+  <div class="icon">✨</div>
+  <h1>即将上线</h1>
+  <p>这里是 <strong>%s</strong> 的站点，内容正在准备中，敬请期待。</p>
+</div></body></html>`,
 		tenant.Slug, tenant.Slug)
+}
+
+// serveTenantUnavailable renders a friendly "site unavailable" page for
+// suspended or blocked tenants. It returns HTTP 451 (Unavailable For Legal
+// Reasons) for blocked accounts and 503 for temporarily suspended ones so
+// search-engine crawlers handle them correctly.
+func (r *Router) serveTenantUnavailable(w http.ResponseWriter, tenant *TenantInfo) {
+	statusCode := http.StatusServiceUnavailable // 503 — suspended
+	icon := "🔒"
+	heading := "站点已暂停"
+	body := "该站点目前暂时无法访问，请稍后再试。"
+
+	if tenant.Status == "blocked" {
+		statusCode = http.StatusUnavailableForLegalReasons // 451
+		icon = "🚫"
+		heading = "站点已停止服务"
+		body = "根据平台规定，该站点已被停止服务。"
+	}
+
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(statusCode)
+	fmt.Fprintf(w, `<!doctype html>
+<html><head><meta charset="utf-8"><title>%s · %s</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{display:flex;justify-content:center;align-items:center;min-height:100vh;
+     font-family:system-ui,-apple-system,sans-serif;background:#f9fafb;color:#111}
+.card{text-align:center;padding:3rem 2rem;max-width:420px}
+.icon{font-size:3rem;margin-bottom:1.25rem}
+h1{font-size:1.5rem;font-weight:600;margin-bottom:.75rem}
+p{color:#6b7280;line-height:1.6;font-size:.95rem}
+</style></head>
+<body><div class="card">
+  <div class="icon">%s</div>
+  <h1>%s</h1>
+  <p>%s</p>
+</div></body></html>`,
+		heading, tenant.Slug,
+		icon, heading, body)
 }
 
 // ---------------------------------------------------------------------------

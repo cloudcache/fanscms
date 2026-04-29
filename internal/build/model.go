@@ -39,14 +39,18 @@ func (BuildJob) TableName() string { return "build_jobs" }
 
 // BuildNotification is the GORM model for the build_notifications table.
 type BuildNotification struct {
-	ID        uint64    `gorm:"primaryKey;autoIncrement" json:"id"`
-	TenantID  uint64    `gorm:"not null" json:"tenant_id"`
-	BuildID   uint64    `gorm:"not null" json:"build_id"`
-	Type      string    `gorm:"type:varchar(20)" json:"type"`
-	Title     string    `gorm:"type:varchar(255);not null" json:"title"`
-	Detail    *string   `gorm:"type:text" json:"detail,omitempty"`
-	IsRead    bool      `gorm:"default:false" json:"is_read"`
-	CreatedAt time.Time `json:"created_at"`
+	ID        uint64             `gorm:"primaryKey;autoIncrement" json:"id"`
+	TenantID  uint64             `gorm:"not null" json:"tenant_id"`
+	BuildID   uint64             `gorm:"not null" json:"build_id"`
+	Type      string             `gorm:"type:varchar(20)" json:"type"`
+	Title     string             `gorm:"type:varchar(255);not null" json:"title"`
+	Detail    *string            `gorm:"type:text" json:"detail,omitempty"`
+	// ErrorDetail holds structured error information for failure notifications.
+	// Stored as JSON in the DB; the frontend uses it to render actionable error
+	// cards with file:line links into the template editor.
+	ErrorDetail *BuildErrorDetail `gorm:"type:json" json:"error_detail,omitempty"`
+	IsRead      bool              `gorm:"default:false" json:"is_read"`
+	CreatedAt   time.Time         `json:"created_at"`
 }
 
 func (BuildNotification) TableName() string { return "build_notifications" }
