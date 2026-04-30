@@ -259,13 +259,21 @@ func writeHugoConfig(wd string, tc *render.TenantBuildConfig) error {
 		"title":                  title,
 		"languageCode":           lang,
 		"defaultContentLanguage": lang,
-		"theme":                  theme,
-		"disableKinds":           []string{},
-		"params":                 params,
+		// NOTE: do NOT write theme: "" — an empty theme key causes a nil pointer
+		// panic inside Hugo's loadConfig on older releases (≤0.90).
+		// The theme is also passed as --theme on the command line (hugo_plugin.go)
+		// so Hugo always has an authoritative source regardless of config parsing.
+		//
+		// NOTE: do NOT include disableKinds — an empty YAML sequence (disableKinds: [])
+		// is unmarshalled as nil by some Hugo versions, triggering a panic downstream.
+		"params": params,
 		"taxonomies": map[string]interface{}{
 			"tag":      "tags",
 			"category": "categories",
 		},
+	}
+	if theme != "" {
+		cfg["theme"] = theme
 	}
 
 	data, err := yaml.Marshal(cfg)

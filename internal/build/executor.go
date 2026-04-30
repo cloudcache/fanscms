@@ -88,6 +88,7 @@ func NewExecutor(cfg ExecutorConfig) *Executor {
 		PlatformURL:  cfg.PlatformURL,
 		CookieDomain: cookieDomain,
 		HugoCfg:      cfg.Hugo,
+		TenantFS:     cfg.TenantFS,
 	})
 
 	return &Executor{
@@ -156,17 +157,23 @@ func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 		}
 		addLog("tenant config from db: slug=%s theme=%s per_page=%d", tenantCfg.Slug, tenantCfg.ThemeName, tenantCfg.PerPage)
 	}
-	// Resolve SiteURL: primary custom domain wins; fall back to platform subdomain.
-	// This is the URL Hugo receives as --baseURL and embedded in generated links.
+	// Resolve SiteURL: the canonical URL Hugo will use as --baseURL.
+	// Priority: (1) active primary custom domain from DB, (2) platform subdomain,
+	// (3) platform base URL + /@slug as last resort.
+	siteURLSource := "db:custom_domain"
 	if tenantCfg.SiteURL == "" && tenantCfg.Slug != "" {
 		if e.platformDomain != "" {
 			tenantCfg.SiteURL = e.siteScheme + "://" + tenantCfg.Slug + "." + e.platformDomain
+			siteURLSource = "subdomain:" + e.platformDomain
 		} else {
-			// Last resort: platform base URL (no tenant-specific URL configured).
-			tenantCfg.SiteURL = strings.TrimRight(e.baseURL, "/")
+			// PlatformDomain not configured — construct from BaseURL + /@slug.
+			// This only happens when the operator has not set platform_domain in
+			// the server config. It is imperfect; configure platform_domain to fix.
+			tenantCfg.SiteURL = strings.TrimRight(e.baseURL, "/") + "/@" + tenantCfg.Slug
+			siteURLSource = "fallback:baseURL+slug"
 		}
 	}
-	addLog("tenant site_url: %s", tenantCfg.SiteURL)
+	addLog("tenant site_url=%s (source=%s)", tenantCfg.SiteURL, siteURLSource)
 	addLog("build paths: output_base=%s content_base=%s", e.outputBase, e.contentBase)
 
 	workDir, cleanup, err := e.prepareWorkDir(msg, addLog)

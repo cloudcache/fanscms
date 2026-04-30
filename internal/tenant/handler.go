@@ -801,6 +801,26 @@ func (h *Handler) ActivateTheme(c *gin.Context) {
 		return
 	}
 
+	// Copy theme files into the tenant's isolated directory so the builder
+	// finds them at data/tenants/{slug}/themes/{name}/.
+	// Source resolution: marketplace PackagePath > platform themes dir.
+	if h.tenantFS != nil && req.ThemeName != "" {
+		srcDir := h.tenantFS.PlatformThemeDir(req.ThemeName)
+		if req.ThemeMode == "marketplace" && req.ThemeID != nil {
+			var mpTheme ThemeMarketplace
+			if dbErr := h.db.Select("slug", "package_path").First(&mpTheme, *req.ThemeID).Error; dbErr == nil {
+				if mpTheme.PackagePath != "" {
+					if info, statErr := os.Stat(mpTheme.PackagePath); statErr == nil && info.IsDir() {
+						srcDir = mpTheme.PackagePath
+					}
+				}
+			}
+		}
+		if fsErr := h.tenantFS.InstallTheme(tenant.Slug, req.ThemeName, srcDir, false); fsErr != nil {
+			log.Printf("[theme] WARNING: copy theme %q to tenant %s failed: %v", req.ThemeName, tenant.Slug, fsErr)
+		}
+	}
+
 	// Trigger full rebuild after theme change
 	if h.buildPublisher != nil {
 		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "theme_change",
@@ -1525,6 +1545,25 @@ func (h *Handler) AdminUpdateTenantTheme(c *gin.Context) {
 	if err != nil {
 		response.InternalError(c, "更新站点主题失败")
 		return
+	}
+
+	// Copy theme files into tenant's isolated directory so the builder finds
+	// them at data/tenants/{slug}/themes/{name}/.
+	if h.tenantFS != nil && req.ThemeName != "" {
+		srcDir := h.tenantFS.PlatformThemeDir(req.ThemeName)
+		if req.ThemeMode == "marketplace" && req.ThemeID != nil {
+			var mpTheme ThemeMarketplace
+			if dbErr := h.db.Select("slug", "package_path").First(&mpTheme, *req.ThemeID).Error; dbErr == nil {
+				if mpTheme.PackagePath != "" {
+					if info, statErr := os.Stat(mpTheme.PackagePath); statErr == nil && info.IsDir() {
+						srcDir = mpTheme.PackagePath
+					}
+				}
+			}
+		}
+		if fsErr := h.tenantFS.InstallTheme(updated.Slug, req.ThemeName, srcDir, false); fsErr != nil {
+			log.Printf("[theme] WARNING: copy theme %q to tenant %s failed: %v", req.ThemeName, updated.Slug, fsErr)
+		}
 	}
 
 	// Theme changes should rebuild the full static site.

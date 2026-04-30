@@ -107,9 +107,16 @@ func (h *HugoPlugin) Build(ctx PluginBuildContext) (*PluginBuildResult, error) {
 	// No --logLevel / --quiet flags: Hugo's default output is captured by
 	// LogSink and written to the build log, giving operators full visibility.
 	// Callers who want quieter logs can pass "--quiet" via HugoConfig.ExtraArgs.
+	//
+	// --theme is passed explicitly on the command line in addition to being
+	// written to config.yaml.  CLI flags take priority over config file values
+	// in Hugo, so this guards against any config.yaml parsing edge cases.
 	args := []string{
 		"--source", ctx.ContentDir,
 		"--destination", ctx.OutputDir,
+	}
+	if ctx.ThemeName != "" {
+		args = append(args, "--theme", ctx.ThemeName)
 	}
 	if ctx.BaseURL != "" {
 		args = append(args, "--baseURL", ctx.BaseURL)

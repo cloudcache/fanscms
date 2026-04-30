@@ -514,17 +514,18 @@ func (h *ThemeHandler) WriteTemplate(c *gin.Context) {
 
 // ─────────────────────────── Admin: Tenant Template Editing ───────────────────────────
 
-// resolveTenantThemeDir looks up the tenant's active theme and returns its layouts path.
-// Uses tenantFS to resolve per-tenant theme directory with fallback to platform base.
-func (h *ThemeHandler) resolveTenantThemeDir(c *gin.Context) (layoutsDir string, ok bool) {
+// resolveTenantInfo looks up the tenant identified by the :id URL param and returns
+// its slug and active theme name.  It writes an error response and returns ok=false
+// on any failure so callers can return immediately.
+func (h *ThemeHandler) resolveTenantInfo(c *gin.Context) (slug, themeName string, ok bool) {
 	tenantID := c.Param("id")
 	if tenantID == "" {
 		response.BadRequest(c, "missing tenant id")
-		return "", false
+		return "", "", false
 	}
 	if h.db == nil {
 		response.InternalError(c, "database not available")
-		return "", false
+		return "", "", false
 	}
 
 	var result struct {
@@ -538,20 +539,31 @@ func (h *ThemeHandler) resolveTenantThemeDir(c *gin.Context) (layoutsDir string,
 		WHERE t.id = ? AND t.deleted_at IS NULL`, tenantID).Scan(&result).Error
 	if err != nil || result.Slug == "" {
 		response.NotFound(c, "tenant not found")
-		return "", false
+		return "", "", false
 	}
 	if result.ThemeName == "" {
 		result.ThemeName = "default"
 	}
+	return result.Slug, result.ThemeName, true
+}
+
+// resolveTenantThemeDir looks up the tenant's active theme and returns its layouts path.
+// Uses tenantFS to resolve per-tenant theme directory with fallback to platform base.
+// Suitable for READ operations only — use resolveTenantInfo + CoW for WRITE operations.
+func (h *ThemeHandler) resolveTenantThemeDir(c *gin.Context) (layoutsDir string, ok bool) {
+	slug, themeName, ok := h.resolveTenantInfo(c)
+	if !ok {
+		return "", false
+	}
 
 	// Use tenantFS: resolves to tenant's own copy if installed, else platform base
 	if h.tenantFS != nil {
-		layoutsDir = h.tenantFS.LayoutsPath(result.Slug, result.ThemeName)
+		layoutsDir = h.tenantFS.LayoutsPath(slug, themeName)
 	} else {
-		layoutsDir = filepath.Join(h.manager.GetThemesDir(), result.ThemeName, "layouts")
+		layoutsDir = filepath.Join(h.manager.GetThemesDir(), themeName, "layouts")
 	}
 	if _, err := os.Stat(layoutsDir); os.IsNotExist(err) {
-		response.NotFound(c, "tenant theme directory not found: "+result.ThemeName)
+		response.NotFound(c, "tenant theme directory not found: "+themeName)
 		return "", false
 	}
 	return layoutsDir, true
@@ -615,8 +627,13 @@ func (h *ThemeHandler) AdminReadTenantTemplate(c *gin.Context) {
 }
 
 // AdminWriteTenantTemplate writes a template file for a specific tenant's active theme.
+//
+// Copy-on-Write: if the tenant does not yet have their own copy of the theme,
+// it is copied from the platform themes directory before the write.  This prevents
+// admin edits from accidentally mutating the shared platform theme and affecting
+// all other tenants.
 func (h *ThemeHandler) AdminWriteTenantTemplate(c *gin.Context) {
-	layoutsDir, ok := h.resolveTenantThemeDir(c)
+	slug, themeName, ok := h.resolveTenantInfo(c)
 	if !ok {
 		return
 	}
@@ -625,6 +642,23 @@ func (h *ThemeHandler) AdminWriteTenantTemplate(c *gin.Context) {
 	if relPath == "" {
 		response.BadRequest(c, "template path required")
 		return
+	}
+
+	// Determine (and ensure) the layouts write target.
+	var layoutsDir string
+	if h.tenantFS != nil {
+		// CoW: copy platform theme to tenant dir if tenant doesn't have their own copy yet.
+		if !h.tenantFS.HasTenantTheme(slug, themeName) {
+			srcDir := h.tenantFS.PlatformThemeDir(themeName)
+			if err := h.tenantFS.InstallTheme(slug, themeName, srcDir, false); err != nil {
+				response.InternalError(c, "failed to initialise tenant theme directory: "+err.Error())
+				return
+			}
+		}
+		// Always write to tenant's own directory, never to the shared platform dir.
+		layoutsDir = filepath.Join(h.tenantFS.TenantThemeDir(slug, themeName), "layouts")
+	} else {
+		layoutsDir = filepath.Join(h.manager.GetThemesDir(), themeName, "layouts")
 	}
 
 	absPath := filepath.Join(layoutsDir, relPath)

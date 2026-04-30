@@ -46,6 +46,7 @@ import (
 	"cms/internal/render"
 	"cms/pkg/blur"
 	"cms/pkg/manifest"
+	"cms/pkg/tenantfs"
 )
 
 // FrameworkConfig holds the global configuration for BuildFramework.
@@ -78,6 +79,12 @@ type FrameworkConfig struct {
 	// BlurConfig controls paid-content obfuscation.
 	// Zero value → blur.DefaultConfig().
 	BlurConfig blur.Config
+
+	// TenantFS is used to resolve the theme directory with the correct priority:
+	//   1. {TenantDataRoot}/{slug}/themes/{name}  (tenant's own installed copy)
+	//   2. {ThemesDir}/{name}                     (platform fallback)
+	// When nil, only the platform ThemesDir is used.
+	TenantFS *tenantfs.Manager
 }
 
 // BuildFramework orchestrates the full build pipeline.
@@ -195,18 +202,13 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 	themeDir := ""
 	if req.TenantCfg != nil && req.TenantCfg.ThemeName != "" {
 		themeName = req.TenantCfg.ThemeName
-		themeDir = filepath.Join(f.cfg.ThemesDir, themeName)
-	}
-	if req.Log != nil {
-		req.Log(fmt.Sprintf("[framework] theme: name=%q dir=%q (exists=%v)",
-			themeName, themeDir, func() bool {
-				if themeDir == "" {
-					return false
-				}
-				abs, _ := filepath.Abs(themeDir)
-				_, err := os.Stat(abs)
-				return err == nil
-			}()))
+		if f.cfg.TenantFS != nil && req.TenantSlug != "" {
+			// Tenant copy takes priority; falls back to platform theme automatically.
+			// data/tenants/{slug}/themes/{name}  →  themes/{name}
+			themeDir = f.cfg.TenantFS.ThemeDir(req.TenantSlug, themeName)
+		} else {
+			themeDir = filepath.Join(f.cfg.ThemesDir, themeName)
+		}
 	}
 
 	// Use the tenant's resolved site URL (custom domain or subdomain).
@@ -217,6 +219,17 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 		baseURL = req.TenantCfg.SiteURL
 	} else {
 		baseURL = f.cfg.BaseURL
+	}
+
+	if req.Log != nil {
+		absThemeDir, _ := filepath.Abs(themeDir)
+		_, themeExists := os.Stat(absThemeDir)
+		req.Log(fmt.Sprintf("[framework] workdir=%s", req.WorkDir))
+		req.Log(fmt.Sprintf("[framework] hugo_workspace=%s", filepath.Join(req.WorkDir, "hugo-workspace")))
+		req.Log(fmt.Sprintf("[framework] themes_dir=%s", f.cfg.ThemesDir))
+		req.Log(fmt.Sprintf("[framework] theme_name=%q theme_dir=%q theme_dir_abs=%q exists=%v",
+			themeName, themeDir, absThemeDir, themeExists == nil))
+		req.Log(fmt.Sprintf("[framework] base_url=%q", baseURL))
 	}
 
 	pluginCtx, cancel := context.WithTimeout(req.Ctx, timeout)
