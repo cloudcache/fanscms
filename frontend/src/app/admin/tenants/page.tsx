@@ -38,7 +38,7 @@ const MODERATION_STYLES: Record<string, string> = {
 
 export default function TenantsPage() {
   const [tenants, setTenants] = useState<Tenant[]>([]);
-  const [themeOptions, setThemeOptions] = useState<Array<{ dir_name: string; name: string; description?: string; source?: string }>>([]);
+  const [themeOptions, setThemeOptions] = useState<Array<{ dir_name: string; name: string; description?: string; source?: string; engine_type?: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState('');
   const [page, setPage] = useState(1);
@@ -61,7 +61,7 @@ export default function TenantsPage() {
 
   // Theme form
   const [themeMode, setThemeMode] = useState<'platform' | 'marketplace' | 'custom'>('platform');
-  const [themeEngine, setThemeEngine] = useState<'go'>('go');
+  const [themeEngine, setThemeEngine] = useState<'go' | 'hugo'>('go');
   const [themeName, setThemeName] = useState('');
 
   const fetchTenants = useCallback(async () => {
@@ -86,11 +86,12 @@ export default function TenantsPage() {
     try {
       const res = await api.adminGetThemes();
       const list = Array.isArray(res.data)
-        ? (res.data as Array<{ dir_name?: string; name: string; description?: string; source?: string }>).map((t) => ({
-            dir_name: t.dir_name || t.name, // fallback: if dir_name missing, use name (should not happen)
+        ? (res.data as Array<{ dir_name?: string; name: string; description?: string; source?: string; engine_type?: string }>).map((t) => ({
+            dir_name: t.dir_name || t.name,
             name: t.name,
             description: t.description,
             source: t.source,
+            engine_type: t.engine_type,
           }))
         : [];
       setThemeOptions(list);
@@ -465,10 +466,11 @@ export default function TenantsPage() {
                     <label className="block text-sm font-medium text-text mb-2">渲染引擎</label>
                     <select
                       value={themeEngine}
-                      onChange={(e) => setThemeEngine(e.target.value as 'go')}
+                      onChange={(e) => setThemeEngine(e.target.value as 'go' | 'hugo')}
                       className="w-full h-10 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
                     >
                       <option value="go">Go Template</option>
+                      <option value="hugo">Hugo</option>
                     </select>
                   </div>
                   <div>
@@ -476,15 +478,23 @@ export default function TenantsPage() {
                     {themeOptions.filter((t) => t.source === 'platform' || !t.source).length > 0 && (themeMode === 'platform' || themeMode === 'custom') ? (
                       <select
                         value={themeName}
-                        onChange={(e) => setThemeName(e.target.value)}
+                        onChange={(e) => {
+                          const selected = themeOptions.find((t) => t.dir_name === e.target.value);
+                          setThemeName(e.target.value);
+                          // Auto-set engine when a theme with known engine_type is selected
+                          if (selected?.engine_type === 'hugo' || selected?.engine_type === 'go') {
+                            setThemeEngine(selected.engine_type);
+                          }
+                        }}
                         className="w-full h-10 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
                       >
                         {themeOptions
                           .filter((t) => t.source === 'platform' || !t.source)
                           .map((item) => (
-                            // value = dir_name (filesystem slug), label = display name
                             <option key={item.dir_name} value={item.dir_name}>
-                              {item.name}{item.dir_name !== item.name ? ` (${item.dir_name})` : ''}{item.description ? ` — ${item.description}` : ''}
+                              {item.name}{item.dir_name !== item.name ? ` (${item.dir_name})` : ''}
+                              {item.engine_type === 'hugo' ? ' [Hugo]' : ''}
+                              {item.description ? ` — ${item.description}` : ''}
                             </option>
                           ))}
                       </select>

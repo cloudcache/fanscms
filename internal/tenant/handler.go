@@ -1446,7 +1446,10 @@ func (h *Handler) AdminListTenants(c *gin.Context) {
 		q = q.Where("status = ?", status)
 	}
 	q.Count(&total)
-	q.Order("id DESC").Offset((page - 1) * perPage).Limit(perPage).Find(&tenants)
+	// Preload ThemeConfig so AfterFind can populate the virtual theme fields
+	// (ThemeName, ThemeEngine, etc.) and the admin UI can show the correct
+	// active theme for each tenant in the template editor's tenant selector.
+	q.Preload("ThemeConfig").Order("id DESC").Offset((page - 1) * perPage).Limit(perPage).Find(&tenants)
 	for i := range tenants {
 		h.decorateTenantQuickAccess(&tenants[i])
 	}

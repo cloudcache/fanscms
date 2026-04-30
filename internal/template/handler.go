@@ -77,8 +77,14 @@ func (h *ThemeHandler) ListThemes(c *gin.Context) {
 		Installs int64   `json:"installs"`
 	}
 
+	// Build a set of filesystem theme dir names to avoid duplicates when the
+	// same theme is represented both on the filesystem (source:"platform") and
+	// in the marketplace DB (source:"marketplace").  The filesystem copy takes
+	// precedence because it reflects the installed/live state.
+	fsDirNames := make(map[string]struct{}, len(fsThemes))
 	items := make([]themeItem, 0, len(fsThemes)+10)
 	for _, t := range fsThemes {
+		fsDirNames[t.DirName] = struct{}{}
 		items = append(items, themeItem{
 			ThemeConfig: t,
 			Active:      t.DirName == active, // compare dir name, not display name
@@ -86,7 +92,7 @@ func (h *ThemeHandler) ListThemes(c *gin.Context) {
 		})
 	}
 
-	// 2. Marketplace themes from database
+	// 2. Marketplace themes from database — skip those already listed as platform themes.
 	if h.db != nil {
 		type mpRow struct {
 			ID          uint64 `json:"id"`
@@ -106,6 +112,13 @@ func (h *ThemeHandler) ListThemes(c *gin.Context) {
 			FROM theme_marketplace tm ORDER BY name`).Scan(&mpThemes)
 
 		for _, mp := range mpThemes {
+			// Skip themes whose slug matches a filesystem theme already in the list.
+			// Admin-uploaded themes land on both the filesystem and the marketplace
+			// table — deduplicate by keeping the filesystem (platform) entry only.
+			if _, exists := fsDirNames[mp.Slug]; exists {
+				continue
+			}
+			mpID := mp.ID
 			items = append(items, themeItem{
 				ThemeConfig: ThemeConfig{
 					DirName:     mp.Slug, // marketplace themes use slug as dir_name
@@ -115,7 +128,7 @@ func (h *ThemeHandler) ListThemes(c *gin.Context) {
 					Author:      mp.Author,
 				},
 				Source:   "marketplace",
-				MarketID: &mp.ID,
+				MarketID: &mpID,
 				Status:   mp.Status,
 				Pricing:  mp.Pricing,
 				Installs: mp.Installs,
@@ -349,7 +362,13 @@ func extractThemeZip(zipPath, dirName, themesDir string) error {
 	}
 
 	dst := filepath.Join(themesDir, dirName)
-	if err := os.MkdirAll(dst, 0o755); err != nil {
+	// Remove the existing directory first so that files deleted from the new
+	// version are not left behind as stale orphans.  We write into a temporary
+	// sibling directory and rename atomically to avoid a window where the theme
+	// is absent while files are being extracted.
+	tmpDst := dst + ".tmp-upload"
+	os.RemoveAll(tmpDst) // clean up any leftover from a previous failed upload
+	if err := os.MkdirAll(tmpDst, 0o755); err != nil {
 		return err
 	}
 
@@ -359,9 +378,9 @@ func extractThemeZip(zipPath, dirName, themesDir string) error {
 			continue
 		}
 
-		target := filepath.Join(dst, filepath.FromSlash(rel))
-		// Security: ensure target stays within dst
-		if !strings.HasPrefix(filepath.Clean(target)+string(os.PathSeparator), filepath.Clean(dst)+string(os.PathSeparator)) {
+		target := filepath.Join(tmpDst, filepath.FromSlash(rel))
+		// Security: ensure target stays within tmpDst
+		if !strings.HasPrefix(filepath.Clean(target)+string(os.PathSeparator), filepath.Clean(tmpDst)+string(os.PathSeparator)) {
 			continue
 		}
 
@@ -371,23 +390,34 @@ func extractThemeZip(zipPath, dirName, themesDir string) error {
 		}
 
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			os.RemoveAll(tmpDst)
 			return err
 		}
 		out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, f.Mode())
 		if err != nil {
+			os.RemoveAll(tmpDst)
 			return err
 		}
 		rc, err := f.Open()
 		if err != nil {
 			out.Close()
+			os.RemoveAll(tmpDst)
 			return err
 		}
 		_, copyErr := io.Copy(out, rc)
 		rc.Close()
 		out.Close()
 		if copyErr != nil {
+			os.RemoveAll(tmpDst)
 			return copyErr
 		}
+	}
+
+	// Atomically replace the old theme directory with the newly extracted one.
+	os.RemoveAll(dst)
+	if err := os.Rename(tmpDst, dst); err != nil {
+		os.RemoveAll(tmpDst)
+		return fmt.Errorf("无法替换主题目录: %w", err)
 	}
 	return nil
 }
