@@ -255,38 +255,56 @@ func writeHugoConfig(wd string, tc *render.TenantBuildConfig) error {
 		}
 	}
 
-	// Minimal config.yaml — only keys that are safe across all Hugo versions.
+	// config.yaml written to the Hugo workspace root.
 	//
-	// Keys intentionally omitted to avoid crashes on older Hugo (pre-0.80):
+	// baseURL (required)
+	//   Hugo 0.92.x requires a non-empty baseURL.  Without it, loadConfig.func3()
+	//   calls hugofs.NewFrom(sourceFs, config) which internally calls url.Parse("")
+	//   and then accesses fields on the result; older code paths dereference an
+	//   unexpected nil and SIGSEGV at commandeer.go:426.
+	//   We default to "/" (relative) when no absolute site URL is available;
+	//   the --baseURL CLI flag overrides this at build time when a real URL exists.
 	//
-	//   languageCode / defaultContentLanguage
-	//     Setting a non-"en" language without a corresponding `languages:` block
-	//     causes a nil pointer dereference inside loadConfig.func3() on older Hugo
-	//     (commandeer.go ~line 426). Content is written as-is; Hugo's default
-	//     language ("en") is fine for rendering.
+	// languageCode
+	//   Safe to include as long as defaultContentLanguage is NOT set.
+	//   Hugo uses languageCode for HTML lang= attribute and RSS; it does not trigger
+	//   the multi-language subsystem on its own.
 	//
-	//   taxonomies
-	//     Overriding the built-in taxonomy map can produce a nil map access in
-	//     older Hugo when the YAML value is unmarshalled as an unexpected type.
-	//     Hugo's built-in defaults (tags, categories) are already correct for us.
+	// taxonomies
+	//   Required by themes that use .Site.Taxonomies (categories, tags pages).
+	//   Hugo's built-in defaults are the same values; explicit declaration is
+	//   harmless and ensures themes that rely on taxonomy pages get them built.
 	//
-	//   theme: ""  (empty string)
-	//     Causes a nil pointer panic in Hugo ≤0.90 loadConfig. Always written
-	//     only when non-empty (see guard below). The theme is also passed via
-	//     --theme on the CLI (hugo_plugin.go) as defence-in-depth.
+	// theme: ""  (empty string)
+	//   Still omitted — causes nil pointer panic in Hugo ≤0.90.
+	//   Theme is passed via --theme CLI flag as primary source.
 	//
-	//   disableKinds: []
-	//     An empty YAML sequence unmarshals as nil in some Hugo versions,
-	//     triggering a downstream panic.
+	// defaultContentLanguage / disableKinds: []
+	//   Still omitted — both cause nil pointer panics in older Hugo.
+
+	// baseURL: use the tenant's resolved SiteURL when available, else "/".
+	baseURL := safeStr(tc, func(t *render.TenantBuildConfig) string { return t.SiteURL })
+	if baseURL == "" {
+		baseURL = "/"
+	}
+
 	cfg := map[string]interface{}{
-		"title":  title,
-		"params": params,
+		"baseURL":      baseURL,
+		"title":        title,
+		"languageCode": lang,
+		"params":       params,
+		"taxonomies": map[string]interface{}{
+			"category": "categories",
+			"tag":      "tags",
+		},
 	}
 	if theme != "" {
 		cfg["theme"] = theme
 	}
-	// Expose the language as a param so themes can read {{ .Site.Params.lang }}
-	// without relying on Hugo's built-in language system.
+
+	// languageCode is in the top-level cfg above.
+	// Also expose it in params so themes can use {{ .Site.Params.lang }}
+	// alongside the native {{ .Site.Language.Lang }}.
 	if lang != "" {
 		params["lang"] = lang
 	}

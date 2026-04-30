@@ -192,6 +192,21 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 		return nil, fmt.Errorf("framework: export to hugo: %w", err)
 	}
 
+	// Diagnostic: log config.yaml content and workspace tree so operators can
+	// verify the export without SSH-ing into the server.
+	if req.Log != nil {
+		req.Log("[framework] --- config.yaml ---")
+		if cfgBytes, err := os.ReadFile(filepath.Join(hugoWorkspace, "config.yaml")); err == nil {
+			for _, line := range strings.Split(string(cfgBytes), "\n") {
+				req.Log("[framework] cfg> " + line)
+			}
+		} else {
+			req.Log("[framework] cfg> (not found: " + err.Error() + ")")
+		}
+		req.Log("[framework] --- workspace tree (depth 3) ---")
+		logDirTree(req.Log, hugoWorkspace, hugoWorkspace, 0, 3)
+	}
+
 	// ── 2. Plugin.Build ────────────────────────────────────────────────────
 	outputDir := filepath.Join(req.WorkDir, "hugo-output")
 	if err := os.MkdirAll(outputDir, 0o755); err != nil {
@@ -503,4 +518,31 @@ func writeFile(path string, data []byte) error {
 		return err
 	}
 	return os.WriteFile(path, data, 0o644)
+}
+
+// logDirTree writes a lightweight directory tree (up to maxDepth levels) to log.
+// root is stripped from printed paths for readability.
+func logDirTree(log LogSink, root, dir string, depth, maxDepth int) {
+	if depth >= maxDepth {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	indent := strings.Repeat("  ", depth)
+	for _, e := range entries {
+		rel, _ := filepath.Rel(root, filepath.Join(dir, e.Name()))
+		if e.IsDir() {
+			log("[framework] tree  " + indent + rel + "/")
+			logDirTree(log, root, filepath.Join(dir, e.Name()), depth+1, maxDepth)
+		} else {
+			info, _ := e.Info()
+			size := int64(0)
+			if info != nil {
+				size = info.Size()
+			}
+			log(fmt.Sprintf("[framework] tree  %s%s (%d B)", indent, rel, size))
+		}
+	}
 }

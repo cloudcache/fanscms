@@ -46,6 +46,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -59,6 +60,10 @@ type HugoPlugin struct {
 	// ExtraArgs are appended to every `hugo` invocation after the built-in flags.
 	// Example: []string{"--minify"} or []string{"--gc", "--cleanDestinationDir"}.
 	ExtraArgs []string
+
+	// cached installed Hugo version (populated once via sync.Once)
+	versionOnce sync.Once
+	version     string // e.g. "0.74.3"
 }
 
 // NewHugoPlugin returns a HugoPlugin with default settings.
@@ -96,10 +101,32 @@ func (h *HugoPlugin) Available() bool {
 func (h *HugoPlugin) Build(ctx PluginBuildContext) (*PluginBuildResult, error) {
 	start := time.Now()
 
+	// 0. Log installed Hugo version (cached after first call).
+	installedVer := h.installedVersion()
+	if ctx.Log != nil {
+		ctx.Log(fmt.Sprintf("[hugo] version: %s", installedVer))
+	}
+
 	// 1. Mount theme at <contentDir>/themes/<name>/
 	if ctx.ThemeName != "" && ctx.ThemeDir != "" {
 		if err := h.mountTheme(ctx.ContentDir, ctx.ThemeName, ctx.ThemeDir); err != nil {
 			return nil, fmt.Errorf("hugo: mount theme %q: %w", ctx.ThemeName, err)
+		}
+
+		// Check theme.toml min_version before invoking Hugo.
+		// Hugo older than min_version panics inside loadConfig instead of
+		// printing a useful error; we catch that here and fail fast with a
+		// clear message so operators know to upgrade Hugo.
+		if minVer, err := readThemeMinVersion(ctx.ThemeDir); err == nil && minVer != "" {
+			if installedVer != "" && compareSemver(installedVer, minVer) < 0 {
+				return nil, fmt.Errorf(
+					"hugo: theme %q requires Hugo >= %s but installed version is %s — upgrade Hugo on this server",
+					ctx.ThemeName, minVer, installedVer,
+				)
+			}
+			if ctx.Log != nil {
+				ctx.Log(fmt.Sprintf("[hugo] theme min_version=%s installed=%s ok", minVer, installedVer))
+			}
 		}
 	}
 
@@ -273,5 +300,71 @@ func (h *HugoPlugin) hugoBin() string {
 // or empty strings — must not be passed; Hugo will panic or produce broken links.
 func isAbsoluteURL(s string) bool {
 	return strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "http://")
+}
+
+// installedVersion returns the Hugo version string (e.g. "0.74.3").
+// The result is cached after the first call.
+func (h *HugoPlugin) installedVersion() string {
+	h.versionOnce.Do(func() {
+		out, err := exec.Command(h.hugoBin(), "version").Output()
+		if err != nil {
+			return
+		}
+		// Hugo version output: "hugo v0.74.3-DA0437B4 linux/amd64 ..."
+		// or newer:             "hugo v0.148.2+extended+withdeploy ..."
+		if m := hugoVersionNumRE.FindSubmatch(out); m != nil {
+			h.version = string(m[1])
+		}
+	})
+	return h.version
+}
+
+// hugoVersionNumRE extracts the semver digits from `hugo version` output.
+var hugoVersionNumRE = regexp.MustCompile(`hugo v(\d+\.\d+(?:\.\d+)?)`)
+
+// readThemeMinVersion reads the min_version field from a theme's theme.toml.
+// Returns ("", nil) when the file does not exist or has no min_version.
+func readThemeMinVersion(themeDir string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(themeDir, "theme.toml"))
+	if err != nil {
+		return "", nil // no theme.toml — skip check
+	}
+	// Simple line-by-line scan; avoids a TOML dependency.
+	// Matches: min_version = "0.76" or min_version = "0.76.0"
+	re := regexp.MustCompile(`(?m)^\s*min_version\s*=\s*"([^"]+)"`)
+	if m := re.FindSubmatch(data); m != nil {
+		return strings.TrimSpace(string(m[1])), nil
+	}
+	return "", nil
+}
+
+// compareSemver compares two version strings of the form "X.Y" or "X.Y.Z".
+// Returns -1 if a < b, 0 if a == b, +1 if a > b.
+// Non-numeric segments are treated as 0.
+func compareSemver(a, b string) int {
+	pa := splitVer(a)
+	pb := splitVer(b)
+	for i := 0; i < 3; i++ {
+		if pa[i] < pb[i] {
+			return -1
+		}
+		if pa[i] > pb[i] {
+			return 1
+		}
+	}
+	return 0
+}
+
+func splitVer(v string) [3]int {
+	var parts [3]int
+	segs := strings.SplitN(v, ".", 3)
+	for i, s := range segs {
+		if i >= 3 {
+			break
+		}
+		n, _ := strconv.Atoi(strings.TrimSpace(s))
+		parts[i] = n
+	}
+	return parts
 }
 
