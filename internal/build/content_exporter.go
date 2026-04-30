@@ -209,13 +209,13 @@ func ExportToHugo(opts ExportOptions) error {
 // ---------------------------------------------------------------------------
 
 func writeHugoConfig(wd string, tc *render.TenantBuildConfig) error {
-	lang := "zh"
+	lang := safeStr(tc, func(t *render.TenantBuildConfig) string { return t.Language })
+	if lang == "" {
+		lang = "zh"
+	}
 	title := "My Site"
 	theme := ""
 	if tc != nil {
-		if tc.Language != "" {
-			lang = tc.Language
-		}
 		if tc.Name != "" {
 			title = tc.Name
 		}
@@ -255,25 +255,40 @@ func writeHugoConfig(wd string, tc *render.TenantBuildConfig) error {
 		}
 	}
 
+	// Minimal config.yaml — only keys that are safe across all Hugo versions.
+	//
+	// Keys intentionally omitted to avoid crashes on older Hugo (pre-0.80):
+	//
+	//   languageCode / defaultContentLanguage
+	//     Setting a non-"en" language without a corresponding `languages:` block
+	//     causes a nil pointer dereference inside loadConfig.func3() on older Hugo
+	//     (commandeer.go ~line 426). Content is written as-is; Hugo's default
+	//     language ("en") is fine for rendering.
+	//
+	//   taxonomies
+	//     Overriding the built-in taxonomy map can produce a nil map access in
+	//     older Hugo when the YAML value is unmarshalled as an unexpected type.
+	//     Hugo's built-in defaults (tags, categories) are already correct for us.
+	//
+	//   theme: ""  (empty string)
+	//     Causes a nil pointer panic in Hugo ≤0.90 loadConfig. Always written
+	//     only when non-empty (see guard below). The theme is also passed via
+	//     --theme on the CLI (hugo_plugin.go) as defence-in-depth.
+	//
+	//   disableKinds: []
+	//     An empty YAML sequence unmarshals as nil in some Hugo versions,
+	//     triggering a downstream panic.
 	cfg := map[string]interface{}{
-		"title":                  title,
-		"languageCode":           lang,
-		"defaultContentLanguage": lang,
-		// NOTE: do NOT write theme: "" — an empty theme key causes a nil pointer
-		// panic inside Hugo's loadConfig on older releases (≤0.90).
-		// The theme is also passed as --theme on the command line (hugo_plugin.go)
-		// so Hugo always has an authoritative source regardless of config parsing.
-		//
-		// NOTE: do NOT include disableKinds — an empty YAML sequence (disableKinds: [])
-		// is unmarshalled as nil by some Hugo versions, triggering a panic downstream.
+		"title":  title,
 		"params": params,
-		"taxonomies": map[string]interface{}{
-			"tag":      "tags",
-			"category": "categories",
-		},
 	}
 	if theme != "" {
 		cfg["theme"] = theme
+	}
+	// Expose the language as a param so themes can read {{ .Site.Params.lang }}
+	// without relying on Hugo's built-in language system.
+	if lang != "" {
+		params["lang"] = lang
 	}
 
 	data, err := yaml.Marshal(cfg)
