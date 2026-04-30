@@ -225,11 +225,25 @@ func writeHugoConfig(wd string, tc *render.TenantBuildConfig) error {
 	}
 
 	// Base params — fixed platform fields every theme can rely on.
+	//
+	// author is an object so themes can access .Site.Params.author.name without
+	// a "can't evaluate field X in type string" error.  The pang theme and others
+	// read author.name / author.description on listing and single pages.
+	// We use the tenant's display name as the site-level author; individual article
+	// authors are written in per-page front matter (also as objects).
+	siteAuthorName := safeStr(tc, func(t *render.TenantBuildConfig) string { return t.Name })
+	if siteAuthorName == "" {
+		siteAuthorName = safeStr(tc, func(t *render.TenantBuildConfig) string { return t.Slug })
+	}
 	params := map[string]interface{}{
-		"description": safeStr(tc, func(t *render.TenantBuildConfig) string { return t.Description }),
-		"logo":        safeStr(tc, func(t *render.TenantBuildConfig) string { return t.LogoURL }),
-		"favicon":     safeStr(tc, func(t *render.TenantBuildConfig) string { return t.FaviconURL }),
+		"description":  safeStr(tc, func(t *render.TenantBuildConfig) string { return t.Description }),
+		"logo":         safeStr(tc, func(t *render.TenantBuildConfig) string { return t.LogoURL }),
+		"favicon":      safeStr(tc, func(t *render.TenantBuildConfig) string { return t.FaviconURL }),
 		"accent_color": safeStr(tc, func(t *render.TenantBuildConfig) string { return t.AccentColor }),
+		"author": map[string]interface{}{
+			"name":        siteAuthorName,
+			"description": safeStr(tc, func(t *render.TenantBuildConfig) string { return t.Description }),
+		},
 	}
 
 	// Merge per-tenant ThemeParams (JSON object) on top of base params.
@@ -357,8 +371,15 @@ func exportContent(wd string, contentBase string, c render.ContentRecord) error 
 		fm["cover"] = map[string]interface{}{"image": c.CoverImage}
 		fm["image"] = c.CoverImage
 	}
+	// author must be an object, not a string.
+	// Hugo themes access it as $author.name / $author.avatar.
+	// Passing a plain string causes "can't evaluate field name in type string".
 	if c.AuthorName != "" {
-		fm["author"] = c.AuthorName
+		authorObj := map[string]interface{}{"name": c.AuthorName}
+		if c.AuthorAvatar != "" {
+			authorObj["avatar"] = c.AuthorAvatar
+		}
+		fm["author"] = authorObj
 	}
 
 	// Categories and tags.
