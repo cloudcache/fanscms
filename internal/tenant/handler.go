@@ -1556,6 +1556,16 @@ func (h *Handler) AdminSuspendTenant(c *gin.Context) {
 		response.InternalError(c, "暂停站点失败")
 		return
 	}
+
+	// Trigger a full rebuild so the static output is regenerated under the
+	// new "suspended" state. The router already serves a suspension page
+	// immediately (TTL-based), but rebuilding ensures any cached CDN copies
+	// and directly-stored HTML files are replaced with clean output.
+	if h.buildPublisher != nil {
+		h.buildPublisher.PublishBuild(c.Request.Context(), tenantID, "admin_suspend",
+			build.WithFullRebuild())
+	}
+
 	h.removeTenantBindings(&t)
 	h.decorateTenantQuickAccess(&t)
 	response.Success(c, t)
@@ -1588,6 +1598,15 @@ func (h *Handler) AdminUnsuspendTenant(c *gin.Context) {
 		response.InternalError(c, "恢复站点失败")
 		return
 	}
+
+	// Rebuild so the live static output reflects current published content.
+	// The admin may have modified / hidden content during the suspension window,
+	// so a full rebuild is required to produce a consistent site.
+	if h.buildPublisher != nil {
+		h.buildPublisher.PublishBuild(c.Request.Context(), tenantID, "admin_unsuspend",
+			build.WithFullRebuild())
+	}
+
 	h.addActiveTenantBindings(&t)
 	h.decorateTenantQuickAccess(&t)
 	response.Success(c, t)

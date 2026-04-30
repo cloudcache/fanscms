@@ -250,25 +250,54 @@ func (r *Router) serveNotFound(w http.ResponseWriter, req *http.Request, reason 
 }
 
 func (r *Router) serve404Page(w http.ResponseWriter, req *http.Request, slug string) {
-	// Try tenant's custom 404 page
-	custom404 := filepath.Join(r.cfg.PublicRoot, "@"+slug, "404.html")
-	if _, err := os.Stat(custom404); err == nil {
-		w.WriteHeader(http.StatusNotFound)
-		data, _ := os.ReadFile(custom404)
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Write(data)
+	// 1. Theme-rendered 404 at output root (GoEngine writes it here).
+	if r.tryServeStatus(w, http.StatusNotFound, filepath.Join(r.cfg.PublicRoot, "@"+slug, "404.html")) {
 		return
 	}
-	// Fallback: try public/404.html
-	custom404pub := filepath.Join(r.cfg.PublicRoot, "@"+slug, "public", "404.html")
-	if _, err := os.Stat(custom404pub); err == nil {
-		w.WriteHeader(http.StatusNotFound)
-		data, _ := os.ReadFile(custom404pub)
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Write(data)
+	// 2. Hugo output under public/ (framework build writes here).
+	if r.tryServeStatus(w, http.StatusNotFound, filepath.Join(r.cfg.PublicRoot, "@"+slug, "public", "404.html")) {
 		return
 	}
-	http.Error(w, "Not Found", http.StatusNotFound)
+	// 3. Built-in fallback — friendly HTML, never a bare text response.
+	r.serveBuiltin404(w, slug)
+}
+
+// tryServeStatus serves path with the given HTTP status code when the file
+// exists. Returns true on success so the caller can early-return.
+func (r *Router) tryServeStatus(w http.ResponseWriter, status int, path string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write(data)
+	return true
+}
+
+// serveBuiltin404 renders a minimal but friendly 404 page when the tenant has
+// no theme-generated 404.html (e.g. brand-new site, never built).
+func (r *Router) serveBuiltin404(w http.ResponseWriter, slug string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusNotFound)
+	fmt.Fprintf(w, `<!doctype html>
+<html><head><meta charset="utf-8"><title>页面不存在 · %s</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{display:flex;justify-content:center;align-items:center;min-height:100vh;
+     font-family:system-ui,-apple-system,sans-serif;background:#f9fafb;color:#111}
+.card{text-align:center;padding:3rem 2rem;max-width:420px}
+.code{font-size:4rem;font-weight:700;color:#e5e7eb;line-height:1;margin-bottom:1rem}
+h1{font-size:1.25rem;font-weight:600;margin-bottom:.75rem}
+p{color:#6b7280;line-height:1.6;font-size:.9rem;margin-bottom:1.5rem}
+a{color:#4f46e5;text-decoration:none}a:hover{text-decoration:underline}
+</style></head>
+<body><div class="card">
+  <div class="code">404</div>
+  <h1>页面不存在</h1>
+  <p>您访问的页面不存在或已被移除。</p>
+  <a href="/">← 返回首页</a>
+</div></body></html>`, slug)
 }
 
 func (r *Router) serveBuildPending(w http.ResponseWriter, tenant *TenantInfo) {
