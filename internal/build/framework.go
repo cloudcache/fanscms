@@ -198,9 +198,14 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 		themeDir = filepath.Join(f.cfg.ThemesDir, themeName)
 	}
 
-	baseURL := f.cfg.BaseURL
-	if req.TenantSlug != "" && baseURL != "" {
-		baseURL = strings.TrimRight(baseURL, "/") + "/@" + req.TenantSlug
+	// Use the tenant's resolved site URL (custom domain or subdomain).
+	// The Executor fills this in before calling Run(); fall back to the
+	// framework-level BaseURL only if it was somehow left empty.
+	baseURL := ""
+	if req.TenantCfg != nil && req.TenantCfg.SiteURL != "" {
+		baseURL = req.TenantCfg.SiteURL
+	} else {
+		baseURL = f.cfg.BaseURL
 	}
 
 	pluginCtx, cancel := context.WithTimeout(req.Ctx, timeout)

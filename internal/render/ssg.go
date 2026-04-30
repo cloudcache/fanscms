@@ -92,6 +92,10 @@ type TenantBuildConfig struct {
 	ThemeParams string // JSON: per-tenant theme parameter overrides
 	CustomCSS   string
 	Settings    string // JSON
+	// SiteURL is the resolved canonical URL for this tenant's site.
+	// Set to the tenant's primary custom domain (https://custom.com) when one
+	// exists, otherwise filled in by the Executor as https://slug.platformDomain.
+	SiteURL string
 }
 
 // ContentRecord is the denormalised row fetched from the database for each
@@ -781,7 +785,14 @@ func LoadTenantBuildConfig(db *gorm.DB, tenantID uint64) (*TenantBuildConfig, er
 		    tc.theme_id,
 		    COALESCE(tc.theme_params, '')          AS theme_params,
 		    COALESCE(tc.custom_css,   '')          AS custom_css,
-		    COALESCE(t.settings,      '{}')        AS settings
+		    COALESCE(t.settings,      '{}')        AS settings,
+		    COALESCE(
+		        (SELECT CONCAT('https://', domain)
+		         FROM tenant_domains
+		         WHERE tenant_id = t.id AND is_primary = 1 AND ssl_status = 'active'
+		         LIMIT 1),
+		        ''
+		    ) AS site_url
 		FROM tenants t
 		LEFT JOIN tenant_theme_config tc ON tc.tenant_id = t.id
 		WHERE t.id = ? AND t.deleted_at IS NULL

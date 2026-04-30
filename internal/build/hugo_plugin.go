@@ -46,7 +46,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -105,20 +104,12 @@ func (h *HugoPlugin) Build(ctx PluginBuildContext) (*PluginBuildResult, error) {
 	}
 
 	// 2. Build the hugo command.
-	// Note: --logLevel was introduced in Hugo v0.114; older versions only have
-	// --quiet / --verbose / --verboseLog.  We detect support at runtime so the
-	// plugin works with any Hugo release.
+	// No --logLevel / --quiet flags: Hugo's default output is captured by
+	// LogSink and written to the build log, giving operators full visibility.
+	// Callers who want quieter logs can pass "--quiet" via HugoConfig.ExtraArgs.
 	args := []string{
 		"--source", ctx.ContentDir,
 		"--destination", ctx.OutputDir,
-	}
-	if h.supportsLogLevel() {
-		// v0.114+: granular log level — "warn" suppresses INFO noise but lets
-		// WARN/ERROR through so we can surface build warnings to the operator.
-		args = append(args, "--logLevel", "warn")
-	} else {
-		// older Hugo: --quiet drops INFO; WARN/ERROR still appear on stderr.
-		args = append(args, "--quiet")
 	}
 	if ctx.BaseURL != "" {
 		args = append(args, "--baseURL", ctx.BaseURL)
@@ -128,6 +119,13 @@ func (h *HugoPlugin) Build(ctx PluginBuildContext) (*PluginBuildResult, error) {
 	bin := h.hugoBin()
 	cmd := exec.CommandContext(ctx.Ctx, bin, args...)
 	cmd.Dir = ctx.ContentDir
+
+	// Log the full command line before execution so operators can reproduce
+	// failures and spot unsupported flags immediately.
+	if ctx.Log != nil {
+		ctx.Log(fmt.Sprintf("[hugo] exec: %s %s", bin, strings.Join(args, " ")))
+		ctx.Log(fmt.Sprintf("[hugo] workdir: %s", ctx.ContentDir))
+	}
 
 	// 3. Wire up output streaming.
 	//    We want every line to go to both:
@@ -238,46 +236,3 @@ func (h *HugoPlugin) hugoBin() string {
 	return "hugo"
 }
 
-// hugoVersionRE matches "hugo v0.123.4" from `hugo version` output.
-var hugoVersionRE = regexp.MustCompile(`hugo v(\d+)\.(\d+)`)
-
-// logLevelCache caches the --logLevel capability check per binary path so we
-// only run `hugo version` once per process lifetime.
-var (
-	logLevelCache   = map[string]bool{}
-	logLevelCacheMu sync.Mutex
-)
-
-// supportsLogLevel returns true when the installed Hugo binary is v0.114 or
-// newer (the release that introduced --logLevel).  Falls back to false on any
-// parse error so we never pass an unsupported flag.
-// The result is cached per binary path so `hugo version` is only called once.
-func (h *HugoPlugin) supportsLogLevel() bool {
-	bin := h.hugoBin()
-	logLevelCacheMu.Lock()
-	if v, ok := logLevelCache[bin]; ok {
-		logLevelCacheMu.Unlock()
-		return v
-	}
-	logLevelCacheMu.Unlock()
-
-	result := func() bool {
-		out, err := exec.Command(bin, "version").Output()
-		if err != nil {
-			return false
-		}
-		m := hugoVersionRE.FindSubmatch(out)
-		if len(m) < 3 {
-			return false
-		}
-		major, _ := strconv.Atoi(string(m[1]))
-		minor, _ := strconv.Atoi(string(m[2]))
-		// v0.114+ supports --logLevel
-		return major > 0 || minor >= 114
-	}()
-
-	logLevelCacheMu.Lock()
-	logLevelCache[bin] = result
-	logLevelCacheMu.Unlock()
-	return result
-}

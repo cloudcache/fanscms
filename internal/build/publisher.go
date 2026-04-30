@@ -35,6 +35,7 @@ func prefetchBuildPayload(db *gorm.DB, tenantID uint64) (*mq.BuildPayload, error
 		ThemeParams string  `gorm:"column:theme_params"`
 		CustomCSS   string  `gorm:"column:custom_css"`
 		Settings    string  `gorm:"column:settings"`
+		SiteURL     string  `gorm:"column:site_url"`
 	}
 	var tr tenantRow
 	if err := db.Raw(`
@@ -48,7 +49,14 @@ func prefetchBuildPayload(db *gorm.DB, tenantID uint64) (*mq.BuildPayload, error
 		    tc.theme_id,
 		    COALESCE(tc.theme_params,'') AS theme_params,
 		    COALESCE(tc.custom_css,'') AS custom_css,
-		    COALESCE(t.settings,'{}') AS settings
+		    COALESCE(t.settings,'{}') AS settings,
+		    COALESCE(
+		        (SELECT CONCAT('https://', domain)
+		         FROM tenant_domains
+		         WHERE tenant_id = t.id AND is_primary = 1 AND ssl_status = 'active'
+		         LIMIT 1),
+		        ''
+		    ) AS site_url
 		FROM tenants t
 		LEFT JOIN tenant_theme_config tc ON tc.tenant_id = t.id
 		WHERE t.id = ? AND t.deleted_at IS NULL`, tenantID).Scan(&tr).Error; err != nil {
@@ -60,7 +68,7 @@ func prefetchBuildPayload(db *gorm.DB, tenantID uint64) (*mq.BuildPayload, error
 		CoverURL: tr.CoverURL, AccentColor: tr.AccentColor, Language: tr.Language,
 		PerPage: tr.PerPage, ThemeMode: tr.ThemeMode, ThemeEngine: tr.ThemeEngine,
 		ThemeName: tr.ThemeName, ThemeID: tr.ThemeID, ThemeParams: tr.ThemeParams,
-		CustomCSS: tr.CustomCSS, Settings: tr.Settings,
+		CustomCSS: tr.CustomCSS, Settings: tr.Settings, SiteURL: tr.SiteURL,
 	}
 
 	// ── Published content ─────────────────────────────────────────────────────

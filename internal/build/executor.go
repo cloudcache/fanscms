@@ -28,9 +28,11 @@ type Executor struct {
 	outputBase   string
 	contentBase  string
 	themesDir    string
-	baseURL      string // site root URL (e.g. "https://example.com"), appended with /@slug by builder
-	platformURL  string // platform frontend URL (e.g. "https://app.example.com")
-	cookieDomain string // cookie Domain attr for cross-subdomain auth (e.g. ".example.com")
+	baseURL        string // platform site root URL (e.g. "https://example.com")
+	siteScheme     string // "https" or "http" — derived from baseURL
+	platformURL    string // platform frontend URL (e.g. "https://app.example.com")
+	platformDomain string // raw root domain, e.g. "263x.com"
+	cookieDomain   string // cookie Domain attr for cross-subdomain auth (e.g. ".263x.com")
 	buildTimeout time.Duration
 	workerID     string
 	notifier     *Notifier
@@ -67,9 +69,16 @@ func NewExecutor(cfg ExecutorConfig) *Executor {
 	}
 
 	// Derive cookie domain: ".example.com" so all platform subdomains share the auth cookie.
+	rawPlatformDomain := strings.ToLower(strings.TrimSpace(cfg.PlatformDomain))
 	cookieDomain := ""
-	if pd := strings.TrimSpace(cfg.PlatformDomain); pd != "" {
-		cookieDomain = "." + strings.ToLower(pd)
+	if rawPlatformDomain != "" {
+		cookieDomain = "." + rawPlatformDomain
+	}
+
+	// Extract URL scheme from BaseURL so we can build tenant subdomain URLs.
+	siteScheme := "https"
+	if strings.HasPrefix(strings.ToLower(cfg.BaseURL), "http://") {
+		siteScheme = "http"
 	}
 
 	framework := NewBuildFramework(FrameworkConfig{
@@ -82,15 +91,17 @@ func NewExecutor(cfg ExecutorConfig) *Executor {
 	})
 
 	return &Executor{
-		db:           cfg.DB,
-		repoBasePath: cfg.RepoBasePath,
-		outputBase:   cfg.OutputBase,
-		contentBase:  contentBase,
-		themesDir:    cfg.ThemesDir,
-		baseURL:      cfg.BaseURL,
-		platformURL:  cfg.PlatformURL,
-		cookieDomain: cookieDomain,
-		buildTimeout: cfg.BuildTimeout,
+		db:             cfg.DB,
+		repoBasePath:   cfg.RepoBasePath,
+		outputBase:     cfg.OutputBase,
+		contentBase:    contentBase,
+		themesDir:      cfg.ThemesDir,
+		baseURL:        cfg.BaseURL,
+		siteScheme:     siteScheme,
+		platformURL:    cfg.PlatformURL,
+		platformDomain: rawPlatformDomain,
+		cookieDomain:   cookieDomain,
+		buildTimeout:   cfg.BuildTimeout,
 		workerID:     cfg.WorkerID,
 		notifier:     NewNotifier(cfg.DB),
 		tenantFS:     cfg.TenantFS,
@@ -134,7 +145,7 @@ func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 			CoverURL: t.CoverURL, AccentColor: t.AccentColor, Language: t.Language,
 			PerPage: t.PerPage, ThemeMode: t.ThemeMode, ThemeEngine: t.ThemeEngine,
 			ThemeName: t.ThemeName, ThemeID: t.ThemeID, ThemeParams: t.ThemeParams,
-			CustomCSS: t.CustomCSS, Settings: t.Settings,
+			CustomCSS: t.CustomCSS, Settings: t.Settings, SiteURL: t.SiteURL,
 		}
 		addLog("tenant config from payload: slug=%s theme=%s per_page=%d", tenantCfg.Slug, tenantCfg.ThemeName, tenantCfg.PerPage)
 	} else {
@@ -145,6 +156,17 @@ func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 		}
 		addLog("tenant config from db: slug=%s theme=%s per_page=%d", tenantCfg.Slug, tenantCfg.ThemeName, tenantCfg.PerPage)
 	}
+	// Resolve SiteURL: primary custom domain wins; fall back to platform subdomain.
+	// This is the URL Hugo receives as --baseURL and embedded in generated links.
+	if tenantCfg.SiteURL == "" && tenantCfg.Slug != "" {
+		if e.platformDomain != "" {
+			tenantCfg.SiteURL = e.siteScheme + "://" + tenantCfg.Slug + "." + e.platformDomain
+		} else {
+			// Last resort: platform base URL (no tenant-specific URL configured).
+			tenantCfg.SiteURL = strings.TrimRight(e.baseURL, "/")
+		}
+	}
+	addLog("tenant site_url: %s", tenantCfg.SiteURL)
 	addLog("build paths: output_base=%s content_base=%s", e.outputBase, e.contentBase)
 
 	workDir, cleanup, err := e.prepareWorkDir(msg, addLog)

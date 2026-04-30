@@ -67,6 +67,9 @@ type TenantPayload struct {
 	ThemeParams string  `json:"theme_params,omitempty"`
 	CustomCSS   string  `json:"custom_css,omitempty"`
 	Settings    string  `json:"settings,omitempty"`
+	// SiteURL is the resolved canonical URL for this tenant's site, e.g.
+	// "https://alice.263x.com" or "https://custom.com".  Used as Hugo --baseURL.
+	SiteURL string `json:"site_url,omitempty"`
 }
 
 // ContentPayload carries content metadata for a single published piece.
