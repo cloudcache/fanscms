@@ -159,21 +159,24 @@ func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 	}
 	// Resolve SiteURL: the canonical URL Hugo will use as --baseURL.
 	// Priority: (1) active primary custom domain from DB, (2) platform subdomain,
-	// (3) platform base URL + /@slug as last resort.
+	// (3) leave empty — Hugo will default to "/" (relative URLs).
+	//
+	// NOTE: do NOT fall back to "/@slug" — Hugo requires an absolute URL or "/".
+	// The "/@slug" prefix is a reverse-proxy routing concern; Hugo must not know
+	// about it. Configure platform_domain in server config to get proper subdomains.
 	siteURLSource := "db:custom_domain"
 	if tenantCfg.SiteURL == "" && tenantCfg.Slug != "" {
 		if e.platformDomain != "" {
 			tenantCfg.SiteURL = e.siteScheme + "://" + tenantCfg.Slug + "." + e.platformDomain
 			siteURLSource = "subdomain:" + e.platformDomain
 		} else {
-			// PlatformDomain not configured — construct from BaseURL + /@slug.
-			// This only happens when the operator has not set platform_domain in
-			// the server config. It is imperfect; configure platform_domain to fix.
-			tenantCfg.SiteURL = strings.TrimRight(e.baseURL, "/") + "/@" + tenantCfg.Slug
-			siteURLSource = "fallback:baseURL+slug"
+			// PlatformDomain not configured; leave SiteURL empty.
+			// Hugo will use "/" (relative) so internal links still work.
+			// Set platform_domain in server config to get absolute subdomain URLs.
+			siteURLSource = "fallback:empty(configure platform_domain)"
 		}
 	}
-	addLog("tenant site_url=%s (source=%s)", tenantCfg.SiteURL, siteURLSource)
+	addLog("tenant site_url=%q (source=%s)", tenantCfg.SiteURL, siteURLSource)
 	addLog("build paths: output_base=%s content_base=%s", e.outputBase, e.contentBase)
 
 	workDir, cleanup, err := e.prepareWorkDir(msg, addLog)

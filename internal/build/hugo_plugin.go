@@ -118,7 +118,11 @@ func (h *HugoPlugin) Build(ctx PluginBuildContext) (*PluginBuildResult, error) {
 	if ctx.ThemeName != "" {
 		args = append(args, "--theme", ctx.ThemeName)
 	}
-	if ctx.BaseURL != "" {
+	// Only pass --baseURL when we have a proper absolute URL.
+	// Hugo accepts "https://..." or "http://..." or plain "/".
+	// Invalid values (e.g. "/@slug") cause a nil pointer panic inside Hugo's
+	// loadConfig; they must never reach the CLI.
+	if isAbsoluteURL(ctx.BaseURL) {
 		args = append(args, "--baseURL", ctx.BaseURL)
 	}
 	args = append(args, h.ExtraArgs...)
@@ -261,5 +265,13 @@ func (h *HugoPlugin) hugoBin() string {
 		return h.HugoBin
 	}
 	return "hugo"
+}
+
+// isAbsoluteURL reports whether s is a valid absolute URL that Hugo accepts as
+// --baseURL.  Hugo requires an absolute URL (http:// or https://) or a bare
+// root slash ("/"). Anything else — including relative paths, "/@slug" fragments,
+// or empty strings — must not be passed; Hugo will panic or produce broken links.
+func isAbsoluteURL(s string) bool {
+	return strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "http://")
 }
 
