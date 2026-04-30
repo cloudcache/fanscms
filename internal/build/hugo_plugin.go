@@ -180,6 +180,20 @@ func (h *HugoPlugin) Build(ctx PluginBuildContext) (*PluginBuildResult, error) {
 // ---------------------------------------------------------------------------
 
 func (h *HugoPlugin) mountTheme(contentDir, themeName, themeDir string) error {
+	// Resolve themeDir to an absolute path so the symlink target is unambiguous
+	// regardless of the process working directory when Hugo runs.
+	absThemeDir, err := filepath.Abs(themeDir)
+	if err != nil {
+		return fmt.Errorf("resolve theme dir %q: %w", themeDir, err)
+	}
+
+	// Verify the source actually exists before we attempt to link/copy.
+	// os.Symlink succeeds for non-existent targets (dangling symlink), so we
+	// must check explicitly — otherwise Hugo fails with "module not found".
+	if _, err := os.Stat(absThemeDir); err != nil {
+		return fmt.Errorf("theme source directory %q not found: %w", absThemeDir, err)
+	}
+
 	themesRoot := filepath.Join(contentDir, "themes")
 	if err := os.MkdirAll(themesRoot, 0o755); err != nil {
 		return err
@@ -190,12 +204,18 @@ func (h *HugoPlugin) mountTheme(contentDir, themeName, themeDir string) error {
 	_ = os.RemoveAll(target)
 
 	// Try symlink first (fast, no disk copy).
-	if err := os.Symlink(themeDir, target); err == nil {
-		return nil
+	if symlinkErr := os.Symlink(absThemeDir, target); symlinkErr == nil {
+		// Verify the link is actually followable (not dangling after all).
+		if _, statErr := os.Stat(target); statErr == nil {
+			return nil
+		}
+		// Symlink was created but target still not reachable — fall through to copy.
+		_ = os.Remove(target)
 	}
 
-	// Fallback: recursive copy (needed on some overlay filesystems).
-	return copyDir(themeDir, target)
+	// Fallback: recursive copy (needed on some overlay filesystems or when
+	// the theme dir is on a different mount point than the workspace).
+	return copyDir(absThemeDir, target)
 }
 
 // ---------------------------------------------------------------------------

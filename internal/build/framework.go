@@ -197,6 +197,17 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 		themeName = req.TenantCfg.ThemeName
 		themeDir = filepath.Join(f.cfg.ThemesDir, themeName)
 	}
+	if req.Log != nil {
+		req.Log(fmt.Sprintf("[framework] theme: name=%q dir=%q (exists=%v)",
+			themeName, themeDir, func() bool {
+				if themeDir == "" {
+					return false
+				}
+				abs, _ := filepath.Abs(themeDir)
+				_, err := os.Stat(abs)
+				return err == nil
+			}()))
+	}
 
 	// Use the tenant's resolved site URL (custom domain or subdomain).
 	// The Executor fills this in before calling Run(); fall back to the
