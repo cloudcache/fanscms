@@ -209,6 +209,10 @@ func (h *ThemeHandler) UploadTheme(c *gin.Context) {
 		tc.Name = dirName
 	}
 
+	// Detect engine from the theme directory structure.
+	// source_format was dropped in migration 023 — do NOT include it in the upsert.
+	detectedEngine := DetectThemeEngine(themeDir)
+
 	// Upsert a theme_marketplace record so the uploaded theme is immediately
 	// visible in the marketplace and can be installed by creators.
 	// Conflict on slug: update metadata + mark as published.
@@ -222,6 +226,7 @@ func (h *ThemeHandler) UploadTheme(c *gin.Context) {
 				"description":  desc,
 				"version":      tc.Version,
 				"author_name":  tc.Author,
+				"engine_type":  detectedEngine,
 				"package_path": themeDir,
 				"status":       "published",
 				"published_at": now,
@@ -234,8 +239,7 @@ func (h *ThemeHandler) UploadTheme(c *gin.Context) {
 			"description":  desc,
 			"version":      tc.Version,
 			"author_name":  tc.Author,
-			"engine_type":  "go",
-			"source_format": "hugo",
+			"engine_type":  detectedEngine,
 			"category":     "blog",
 			"pricing":      "free",
 			"package_path": themeDir,
@@ -245,8 +249,11 @@ func (h *ThemeHandler) UploadTheme(c *gin.Context) {
 			"updated_at":   now,
 		}).Error
 		if upsertErr != nil {
-			// Non-fatal: theme files are already extracted, just log the warning.
-			log.Printf("[template] WARNING: failed to upsert marketplace record for theme %q: %v", dirName, upsertErr)
+			// Surface the error — theme files are extracted but creator won't see the
+			// theme in the marketplace until this is fixed.
+			log.Printf("[template] ERROR: failed to upsert marketplace record for theme %q: %v", dirName, upsertErr)
+			response.InternalError(c, "主题文件已解压，但写入主题市场记录失败: "+upsertErr.Error())
+			return
 		}
 	}
 

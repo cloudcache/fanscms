@@ -888,12 +888,30 @@ func (s *Service) UninstallTheme(ctx context.Context, tenantID, themeID uint64) 
 }
 
 // ActivateTheme sets the active theme for a tenant.
-func (s *Service) ActivateTheme(ctx context.Context, tenantID uint64, themeMode, themeName string, themeID *uint64) (*Tenant, error) {
+//
+// engineType is the caller-supplied engine override ("go" or "hugo").
+// When non-empty it is written directly to theme_engine.
+// When empty, the engine is auto-detected from the marketplace record
+// (if themeID is provided). Falls back to leaving theme_engine unchanged
+// so existing tenants are never accidentally flipped.
+func (s *Service) ActivateTheme(ctx context.Context, tenantID uint64, themeMode, themeName string, themeID *uint64, engineType string) (*Tenant, error) {
 	updates := map[string]interface{}{
 		"theme_mode": themeMode,
 		"theme_name": themeName,
 		"theme_id":   themeID, // nil-safe: sets to NULL when themeID is nil
 	}
+
+	switch {
+	case engineType != "":
+		// Caller already detected the engine (e.g. from disk for platform themes).
+		updates["theme_engine"] = engineType
+	case themeID != nil:
+		// Marketplace theme — read engine from DB record.
+		if theme, err := s.getThemeByID(ctx, *themeID); err == nil && theme.EngineType != "" {
+			updates["theme_engine"] = theme.EngineType
+		}
+	}
+
 	if err := s.upsertThemeConfig(ctx, tenantID, updates); err != nil {
 		return nil, err
 	}

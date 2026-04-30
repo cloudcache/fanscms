@@ -201,6 +201,46 @@ func findThemeDescriptorPath(dir string) (string, error) {
 	return "", fmt.Errorf("%w: no theme descriptor in %s", os.ErrNotExist, dir)
 }
 
+// DetectThemeEngine returns the build engine ("hugo" or "go") for the theme
+// directory at dir.
+//
+// Detection rules (first match wins):
+//  1. theme.toml exists → Hugo theme (TOML is Hugo's own descriptor format)
+//  2. layouts/ sub-directory exists but no theme.yaml/theme.yml → likely Hugo
+//  3. Anything else → Go template engine
+func DetectThemeEngine(dir string) string {
+	// Rule 1: TOML descriptor is Hugo's convention
+	if _, err := os.Stat(filepath.Join(dir, "theme.toml")); err == nil {
+		return "hugo"
+	}
+	// Rule 2: layouts/ present without a YAML descriptor → Hugo
+	hasLayouts := func() bool {
+		_, err := os.Stat(filepath.Join(dir, "layouts"))
+		return err == nil
+	}
+	hasYAML := func() bool {
+		for _, name := range []string{"theme.yaml", "theme.yml"} {
+			if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+				return true
+			}
+		}
+		return false
+	}
+	if hasLayouts() && !hasYAML() {
+		return "hugo"
+	}
+	return "go"
+}
+
+// DetectSourceFormat returns the source_format string for theme_marketplace.
+// Hugo themes use "hugo"; native Go themes use "native".
+func DetectSourceFormat(dir string) string {
+	if DetectThemeEngine(dir) == "hugo" {
+		return "hugo"
+	}
+	return "native"
+}
+
 // LoadThemeDescriptor reads and parses the first theme descriptor found in dir.
 // Exported so other packages (e.g. tenant) can load theme metadata.
 func LoadThemeDescriptor(dir string) (*ThemeConfig, error) {

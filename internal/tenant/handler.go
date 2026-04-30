@@ -619,6 +619,7 @@ type platformThemeInfo struct {
 	Description string `json:"description"` // human-readable description
 	Author      string `json:"author"`
 	Version     string `json:"version"`
+	EngineType  string `json:"engine_type"` // "go" or "hugo" — drives build routing
 }
 
 // ListPlatformThemes handles GET /creator/themes/platform
@@ -656,6 +657,7 @@ func (h *Handler) ListPlatformThemes(c *gin.Context) {
 			Description: tc.Description,
 			Author:      tc.Author,
 			Version:     tc.Version,
+			EngineType:  tmpl.DetectThemeEngine(dirPath),
 		})
 	}
 	response.Success(c, themes)
@@ -765,14 +767,16 @@ func (h *Handler) ActivateTheme(c *gin.Context) {
 	}
 
 	// For platform/custom themes, validate the theme directory exists and
-	// ensure we store the filesystem slug, not a display name.
+	// detect engine type so ActivateTheme can persist it.
 	// Supports theme.toml (Hugo community themes), theme.yaml, and theme.yml.
+	var detectedEngine string
 	if req.ThemeMode == "platform" || req.ThemeMode == "custom" {
 		themeDir := filepath.Join(h.themesDir, req.ThemeName)
 		if _, err := tmpl.FindThemeDescriptorPath(themeDir); err != nil {
 			response.BadRequest(c, "主题不存在或路径无效，请使用主题目录名称（如 my-theme）而非显示名称: "+req.ThemeName)
 			return
 		}
+		detectedEngine = tmpl.DetectThemeEngine(themeDir)
 	}
 
 	// For marketplace themes, validate the installation belongs to this tenant.
@@ -791,7 +795,7 @@ func (h *Handler) ActivateTheme(c *gin.Context) {
 		}
 	}
 
-	updated, err := h.service.ActivateTheme(c.Request.Context(), tenant.ID, req.ThemeMode, req.ThemeName, req.ThemeID)
+	updated, err := h.service.ActivateTheme(c.Request.Context(), tenant.ID, req.ThemeMode, req.ThemeName, req.ThemeID, detectedEngine)
 	if err != nil {
 		response.InternalError(c, "切换主题失败")
 		return

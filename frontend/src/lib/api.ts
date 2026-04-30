@@ -830,7 +830,7 @@ class ApiClient {
     data: {
       theme_mode: 'platform' | 'marketplace' | 'custom';
       theme_name: string;
-      theme_engine?: 'go';
+      theme_engine?: 'go' | 'hugo';
       theme_id?: number;
     },
   ) {

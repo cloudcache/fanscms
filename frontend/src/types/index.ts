@@ -406,11 +406,12 @@ export interface TenantDomain {
 }
 
 export interface PlatformTheme {
-  dir_name: string;  // filesystem directory slug — use this as theme_name when activating
-  name: string;      // human-readable display name
+  dir_name: string;     // filesystem directory slug — use this as theme_name when activating
+  name: string;         // human-readable display name
   description?: string;
   author?: string;
   version?: string;
+  engine_type: 'go' | 'hugo';  // build engine — shown in UI, used to set theme_engine on activate
 }
 
 export interface MarketplaceTheme {
@@ -423,7 +424,7 @@ export interface MarketplaceTheme {
   author_id?: number;
   author_name: string;
   version: string;
-  engine_type: 'go';
+  engine_type: 'go' | 'hugo';
   source_format: 'native' | 'hugo' | 'ghost';
   category: string;
   tags?: string;
