@@ -158,11 +158,31 @@ func (h *HugoPlugin) Build(ctx PluginBuildContext) (*PluginBuildResult, error) {
 	cmd := exec.CommandContext(ctx.Ctx, bin, args...)
 	cmd.Dir = ctx.ContentDir
 
-	// Log the full command line before execution so operators can reproduce
-	// failures and spot unsupported flags immediately.
+	// Hugo 0.92.x initialises Go's module system inside loadConfig.func3(),
+	// which requires a writable module cache ($HOME/.cache/hugo_cache by default).
+	// When the builder runs as a systemd daemon, $HOME may be unset or the cache
+	// directory may not be writable, causing a nil pointer panic at a fixed code
+	// address.  Point Hugo's cache to a sub-directory of the workdir (which we
+	// know is writable) to avoid the issue entirely.
+	//
+	// HUGO_CACHEDIR is honoured by Hugo ≥ 0.76 and overrides the default.
+	hugoCache := filepath.Join(ctx.ContentDir, ".hugo-cache")
+	_ = os.MkdirAll(hugoCache, 0o755)
+	cmd.Env = append(os.Environ(), "HUGO_CACHEDIR="+hugoCache)
+
+	// Log diagnostics: full command line + theme symlink status.
 	if ctx.Log != nil {
 		ctx.Log(fmt.Sprintf("[hugo] exec: %s %s", bin, strings.Join(args, " ")))
 		ctx.Log(fmt.Sprintf("[hugo] workdir: %s", ctx.ContentDir))
+		ctx.Log(fmt.Sprintf("[hugo] cache: %s", hugoCache))
+
+		// Verify the themes/<name> symlink or directory is present and followable.
+		themeMount := filepath.Join(ctx.ContentDir, "themes", ctx.ThemeName)
+		if info, err := os.Stat(themeMount); err == nil {
+			ctx.Log(fmt.Sprintf("[hugo] theme mount: %s (isDir=%v)", themeMount, info.IsDir()))
+		} else {
+			ctx.Log(fmt.Sprintf("[hugo] theme mount: %s MISSING: %v", themeMount, err))
+		}
 	}
 
 	// 3. Wire up output streaming.
