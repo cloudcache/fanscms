@@ -2,34 +2,34 @@
   {{ if .Site }}
   <!-- About -->
   <section class="widget widget-about">
-    {{ if .Site.Cover }}
-    <div class="widget-cover" style="background-image: url('{{ .Site.Cover }}')"></div>
+    {{ with .Site.Params.cover }}
+    <div class="widget-cover" style="background-image: url('{{ . }}')"></div>
     {{ end }}
     <h3 class="widget-title">{{ .Site.Title }}</h3>
-    {{ if .Site.Description }}
-    <p class="widget-desc">{{ .Site.Description }}</p>
+    {{ with .Site.Params.description }}
+    <p class="widget-desc">{{ . }}</p>
     {{ end }}
   </section>
 
   <!-- Categories -->
-  {{ if .Site.Categories }}
+  {{ if .Site.Taxonomies.categories }}
   <section class="widget">
     <h4 class="widget-heading">Categories</h4>
     <ul class="widget-list">
-      {{ range .Site.Categories }}
-      <li><a href="/category/{{ .Slug }}/">{{ .Name }} <span class="count">({{ .Count }})</span></a></li>
+      {{ range $term, $pages := .Site.Taxonomies.categories }}
+      <li><a href="/categories/{{ $term }}/">{{ $term | humanize | title }} <span class="count">({{ len $pages }})</span></a></li>
       {{ end }}
     </ul>
   </section>
   {{ end }}
 
   <!-- Tags -->
-  {{ if .Site.Tags }}
+  {{ if .Site.Taxonomies.tags }}
   <section class="widget">
     <h4 class="widget-heading">Tags</h4>
     <div class="tag-cloud">
-      {{ range .Site.Tags }}
-      <a href="/tag/{{ .Slug }}/" class="cloud-tag">#{{ .Name }}</a>
+      {{ range $term, $pages := .Site.Taxonomies.tags }}
+      <a href="/tags/{{ $term }}/" class="cloud-tag">#{{ $term | humanize }}</a>
       {{ end }}
     </div>
   </section>

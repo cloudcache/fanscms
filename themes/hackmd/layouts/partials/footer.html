@@ -2,16 +2,16 @@
   <div class="hmd-footer-inner">
     <div class="hmd-footer-brand">
       {{ if .Site }}<strong>{{ .Site.Title }}</strong>{{ else }}<strong>LookingGlass</strong>{{ end }}
-      {{ if .Site }}{{ if .Site.Tagline }}<span class="footer-tagline">{{ .Site.Tagline }}</span>{{ end }}{{ end }}
+      {{ if .Site }}{{ with .Site.Params.tagline }}<span class="footer-tagline">{{ . }}</span>{{ end }}{{ end }}
     </div>
 
     <div class="hmd-footer-links">
       {{ if .Site }}
-      {{ range .Site.Categories }}
-      <a href="/category/{{ .Slug }}/" class="footer-link">{{ .Name }}</a>
+      {{ range $term, $pages := .Site.Taxonomies.categories }}
+      <a href="/categories/{{ $term }}/" class="footer-link">{{ $term | humanize | title }}</a>
       {{ end }}
       {{ end }}
-      <a href="/feed.xml" class="footer-link">RSS</a>
+      <a href="/index.xml" class="footer-link">RSS</a>
       <a href="/sitemap.xml" class="footer-link">Sitemap</a>
     </div>
 
@@ -22,4 +22,4 @@
     </p>
   </div>
 </footer>
-<script src="/static/js/hackmd.js"></script>
+<script src="/js/hackmd.js"></script>

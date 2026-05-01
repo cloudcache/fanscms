@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="{{ if .Site }}{{ .Site.Language }}{{ else }}zh{{ end }}">
+<html lang="{{ if .Site }}{{ .Site.Language.Lang }}{{ else }}zh{{ end }}">
 <head>
 {{ template "partials/head.html" . }}
 </head>
@@ -15,8 +15,8 @@
       <span class="i18n-en">Platform Official Documentation</span>
     </p>
     <h1>{{ if .Site }}{{ .Site.Title }}{{ else }}LookingGlass Platform{{ end }}</h1>
-    {{ if .Site }}{{ if .Site.Description }}
-    <p class="docs-hero-desc">{{ .Site.Description }}</p>
+    {{ if .Site }}{{ with .Site.Params.description }}
+    <p class="docs-hero-desc">{{ . }}</p>
     {{ end }}{{ end }}
   </section>
 
@@ -29,9 +29,9 @@
       </h2>
     </header>
 
-    {{ if .Pages }}
+    {{ if .Paginator.Pages }}
     <div class="docs-grid" data-card-list>
-      {{ range .Pages }}
+      {{ range .Paginator.Pages }}
       {{ $lang := "all" }}
       {{ $slugLower := lower .Slug }}
       {{ if contains $slugLower "-zh" }}{{ $lang = "zh" }}
@@ -39,12 +39,12 @@
       {{ end }}
 
       <article class="doc-card" data-lang-card="{{ $lang }}">
-        <a class="doc-card-link" href="/{{ .Slug }}/">
+        <a class="doc-card-link" href="{{ .RelPermalink }}">
           <h3>{{ .Title }}</h3>
-          {{ if .Excerpt }}<p>{{ .Excerpt }}</p>{{ end }}
+          {{ with .Description }}<p>{{ . }}</p>{{ end }}
           <div class="doc-card-meta">
-            <span>{{ formatDate .PublishedAt "2006-01-02" }}</span>
-            <span>{{ .ReadTime }} min read</span>
+            <span>{{ .Date.Format "2006-01-02" }}</span>
+            <span>{{ .ReadingTime }} min read</span>
           </div>
         </a>
       </article>

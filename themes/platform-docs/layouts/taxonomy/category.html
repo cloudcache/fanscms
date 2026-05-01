@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="{{ if .Site }}{{ .Site.Language }}{{ else }}zh{{ end }}">
+<html lang="{{ if .Site }}{{ .Site.Language.Lang }}{{ else }}zh{{ end }}">
 <head>
 {{ template "partials/head.html" . }}
 </head>
@@ -13,9 +13,9 @@
       <span class="docs-taxonomy">category</span>
     </header>
 
-    {{ if .Pages }}
+    {{ if .Paginator.Pages }}
     <div class="docs-grid" data-card-list>
-      {{ range .Pages }}
+      {{ range .Paginator.Pages }}
       {{ $lang := "all" }}
       {{ $slugLower := lower .Slug }}
       {{ if contains $slugLower "-zh" }}{{ $lang = "zh" }}
@@ -24,7 +24,7 @@
       <article class="doc-card" data-lang-card="{{ $lang }}">
         <a class="doc-card-link" href="/{{ .Slug }}/">
           <h3>{{ .Title }}</h3>
-          {{ if .Excerpt }}<p>{{ .Excerpt }}</p>{{ end }}
+          {{ with .Description }}<p>{{ . }}</p>{{ end }}
         </a>
       </article>
       {{ end }}

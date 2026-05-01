@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="{{ if .Site }}{{ .Site.Language }}{{ else }}zh{{ end }}">
+<html lang="{{ if .Site }}{{ .Site.Language.Lang }}{{ else }}zh{{ end }}">
 <head>
 {{ template "partials/head.html" . }}
 </head>
@@ -9,28 +9,28 @@
 <main class="site-main">
   <article class="article-full">
     <!-- Hero -->
-    {{ if .CoverImage }}
-    <div class="article-hero" style="background-image: url('{{ .CoverImage }}')">
+    {{ with .Params.image }}
+    <div class="article-hero" style="background-image: url('{{ . }}')">
       <div class="hero-overlay">
         <div class="container">
-          {{ if .Categories }}
+          {{ if $.GetTerms "categories" }}
           <div class="article-cats">
-            {{ range .Categories }}
-            <a href="/category/{{ .Slug }}/" class="cat-badge">{{ .Name }}</a>
+            {{ range $.GetTerms "categories" }}
+            <a href="{{ .RelPermalink }}" class="cat-badge">{{ .Title }}</a>
             {{ end }}
           </div>
           {{ end }}
-          <h1 class="article-title">{{ .Title }}</h1>
-          {{ if .Excerpt }}
-          <p class="article-excerpt">{{ .Excerpt }}</p>
+          <h1 class="article-title">{{ $.Title }}</h1>
+          {{ with $.Description }}
+          <p class="article-excerpt">{{ . }}</p>
           {{ end }}
           <div class="article-meta">
-            {{ if .Author.AvatarURL }}
-            <img class="meta-avatar" src="{{ .Author.AvatarURL }}" alt="{{ .Author.DisplayName }}" />
+            {{ with $.Params.author.avatar }}
+            <img class="meta-avatar" src="{{ . }}" alt="{{ $.Params.author.name }}" />
             {{ end }}
-            <span class="meta-author">{{ .Author.DisplayName }}</span>
-            <time datetime="{{ dateISO .PublishedAt }}">{{ formatDate .PublishedAt "Jan 2, 2006" }}</time>
-            <span>&middot; {{ .ReadTime }} min read</span>
+            <span class="meta-author">{{ $.Params.author.name }}</span>
+            <time datetime="{{ $.Date.Format "2006-01-02T15:04:05Z07:00" }}">{{ $.Date.Format "Jan 2, 2006" }}</time>
+            <span>&middot; {{ $.ReadingTime }} min read</span>
           </div>
         </div>
       </div>
@@ -38,24 +38,24 @@
     {{ else }}
     <header class="article-header-plain">
       <div class="container-narrow">
-        {{ if .Categories }}
+        {{ if .GetTerms "categories" }}
         <div class="article-cats">
-          {{ range .Categories }}
-          <a href="/category/{{ .Slug }}/" class="cat-badge">{{ .Name }}</a>
+          {{ range .GetTerms "categories" }}
+          <a href="{{ .RelPermalink }}" class="cat-badge">{{ .Title }}</a>
           {{ end }}
         </div>
         {{ end }}
         <h1 class="article-title-plain">{{ .Title }}</h1>
-        {{ if .Excerpt }}
-        <p class="article-excerpt-plain">{{ .Excerpt }}</p>
+        {{ with .Description }}
+        <p class="article-excerpt-plain">{{ . }}</p>
         {{ end }}
         <div class="article-meta">
-          {{ if .Author.AvatarURL }}
-          <img class="meta-avatar" src="{{ .Author.AvatarURL }}" alt="{{ .Author.DisplayName }}" />
+          {{ with .Params.author.avatar }}
+          <img class="meta-avatar" src="{{ . }}" alt="{{ $.Params.author.name }}" />
           {{ end }}
-          <span class="meta-author">{{ .Author.DisplayName }}</span>
-          <time datetime="{{ dateISO .PublishedAt }}">{{ formatDate .PublishedAt "Jan 2, 2006" }}</time>
-          <span>&middot; {{ .ReadTime }} min read</span>
+          <span class="meta-author">{{ .Params.author.name }}</span>
+          <time datetime="{{ .Date.Format "2006-01-02T15:04:05Z07:00" }}">{{ .Date.Format "Jan 2, 2006" }}</time>
+          <span>&middot; {{ .ReadingTime }} min read</span>
         </div>
       </div>
     </header>
@@ -68,30 +68,30 @@
       </div>
 
       <footer class="article-footer">
-        {{ if .Tags }}
+        {{ if .GetTerms "tags" }}
         <div class="article-tags">
-          {{ range .Tags }}
-          <a href="/tag/{{ .Slug }}/" class="tag-pill">{{ .Name }}</a>
+          {{ range .GetTerms "tags" }}
+          <a href="{{ .RelPermalink }}" class="tag-pill">{{ .Title }}</a>
           {{ end }}
         </div>
         {{ end }}
 
         <div class="article-actions">
-          <span class="action">&#128077; {{ .Reactions.Like }}</span>
-          <span class="action">&#128172; {{ .CommentCount }}</span>
+          <span class="action" id="mag-like-count">&#128077; 0</span>
+          <span class="action">&#128172; 0</span>
         </div>
 
         <nav class="article-nav">
-          {{ if .PrevPost }}
-          <a class="nav-card nav-prev" href="/{{ .PrevPost.Slug }}/">
+          {{ with .PrevInSection }}
+          <a class="nav-card nav-prev" href="{{ .RelPermalink }}">
             <span class="nav-dir">&larr; Previous</span>
-            <span class="nav-title">{{ .PrevPost.Title }}</span>
+            <span class="nav-title">{{ .Title }}</span>
           </a>
           {{ end }}
-          {{ if .NextPost }}
-          <a class="nav-card nav-next" href="/{{ .NextPost.Slug }}/">
+          {{ with .NextInSection }}
+          <a class="nav-card nav-next" href="{{ .RelPermalink }}">
             <span class="nav-dir">Next &rarr;</span>
-            <span class="nav-title">{{ .NextPost.Title }}</span>
+            <span class="nav-title">{{ .Title }}</span>
           </a>
           {{ end }}
         </nav>
@@ -101,10 +101,10 @@
 </main>
 
 {{ template "partials/footer.html" . }}
-{{ if .HasBlurredContent }}
+{{ if .Params.paid }}
 <script>
 (function () {
-  var COOKIE_DOMAIN = '{{ .Site.CookieDomain }}';
+  var COOKIE_DOMAIN = '{{ .Site.Data.platform.cookie_domain }}';
   var returnTo = encodeURIComponent(window.location.pathname + window.location.search);
   document.querySelectorAll('a[href="/login"],a[href^="/login?"]').forEach(function (a) {
     a.href = '/login?return_to=' + returnTo;

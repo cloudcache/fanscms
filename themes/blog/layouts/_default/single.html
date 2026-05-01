@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="{{ if .Site }}{{ .Site.Language }}{{ else }}zh{{ end }}">
+<html lang="{{ if .Site }}{{ .Site.Language.Lang }}{{ else }}zh{{ end }}">
 <head>
 {{ template "partials/head.html" . }}
 </head>
@@ -10,40 +10,40 @@
   <main class="main-content">
     <article class="post">
       <header class="post-header">
-        {{ if .Categories }}
+        {{ if .GetTerms "categories" }}
         <div class="post-categories">
-          {{ range .Categories }}
-          <a href="/category/{{ .Slug }}/" class="post-category">{{ .Name }}</a>
+          {{ range .GetTerms "categories" }}
+          <a href="{{ .RelPermalink }}" class="post-category">{{ .Title }}</a>
           {{ end }}
         </div>
         {{ end }}
 
         <h1 class="post-title">{{ .Title }}</h1>
 
-        {{ if .Excerpt }}
-        <p class="post-excerpt">{{ .Excerpt }}</p>
+        {{ with .Description }}
+        <p class="post-excerpt">{{ . }}</p>
         {{ end }}
 
         <div class="post-meta">
           <div class="post-author-info">
-            {{ if .Author.AvatarURL }}
-            <img class="post-avatar" src="{{ .Author.AvatarURL }}" alt="{{ .Author.DisplayName }}" />
+            {{ with .Params.author.avatar }}
+            <img class="post-avatar" src="{{ . }}" alt="{{ $.Params.author.name }}" />
             {{ end }}
-            <span class="post-author-name">{{ .Author.DisplayName }}</span>
+            <span class="post-author-name">{{ .Params.author.name }}</span>
           </div>
           <div class="post-meta-details">
-            <time datetime="{{ dateISO .PublishedAt }}">{{ formatDate .PublishedAt "2006-01-02" }}</time>
+            <time datetime="{{ .Date.Format "2006-01-02T15:04:05Z07:00" }}">{{ .Date.Format "2006-01-02" }}</time>
             <span class="sep">/</span>
-            <span>{{ .ReadTime }} min</span>
+            <span>{{ .ReadingTime }} min</span>
             <span class="sep">/</span>
             <span>{{ .WordCount }} words</span>
           </div>
         </div>
       </header>
 
-      {{ if .CoverImage }}
+      {{ with .Params.image }}
       <div class="post-cover">
-        <img src="{{ .CoverImage }}" alt="{{ .Title }}" />
+        <img src="{{ . }}" alt="{{ $.Title }}" />
       </div>
       {{ end }}
 
@@ -52,10 +52,10 @@
       </div>
 
       <footer class="post-footer">
-        {{ if .Tags }}
+        {{ if .GetTerms "tags" }}
         <div class="post-tags">
-          {{ range .Tags }}
-          <a href="/tag/{{ .Slug }}/" class="tag-link">#{{ .Name }}</a>
+          {{ range .GetTerms "tags" }}
+          <a href="{{ .RelPermalink }}" class="tag-link">#{{ .Title }}</a>
           {{ end }}
         </div>
         {{ end }}
@@ -63,15 +63,15 @@
         {{ template "partials/reactions.html" . }}
 
         <nav class="post-nav">
-          {{ if .PrevPost }}
-          <a class="nav-prev" href="/{{ .PrevPost.Slug }}/">
+          {{ with .PrevInSection }}
+          <a class="nav-prev" href="{{ .RelPermalink }}">
             <span class="nav-arrow">&larr;</span>
-            <span class="nav-text">{{ .PrevPost.Title }}</span>
+            <span class="nav-text">{{ .Title }}</span>
           </a>
           {{ end }}
-          {{ if .NextPost }}
-          <a class="nav-next" href="/{{ .NextPost.Slug }}/">
-            <span class="nav-text">{{ .NextPost.Title }}</span>
+          {{ with .NextInSection }}
+          <a class="nav-next" href="{{ .RelPermalink }}">
+            <span class="nav-text">{{ .Title }}</span>
             <span class="nav-arrow">&rarr;</span>
           </a>
           {{ end }}
@@ -83,10 +83,10 @@
 </div>
 
 {{ template "partials/footer.html" . }}
-{{ if .HasBlurredContent }}
+{{ if .Params.paid }}
 <script>
 (function () {
-  var COOKIE_DOMAIN = '{{ .Site.CookieDomain }}';
+  var COOKIE_DOMAIN = '{{ .Site.Data.platform.cookie_domain }}';
   var returnTo = encodeURIComponent(window.location.pathname + window.location.search);
   document.querySelectorAll('a[href="/login"],a[href^="/login?"]').forEach(function (a) {
     a.href = '/login?return_to=' + returnTo;

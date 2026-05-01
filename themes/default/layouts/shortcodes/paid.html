@@ -5,8 +5,8 @@
     </svg>
     <p class="paid-message">此内容仅对 <strong>{{ if .tier }}{{ .tier }}{{ else }}付费会员{{ end }}</strong> 开放</p>
     <div class="paid-actions">
-      {{ if .Site.SubscribeURL }}<a href="{{ .Site.SubscribeURL }}" class="paid-cta paid-cta--primary">订阅解锁</a>{{ end }}
-      <a href="{{ if .Site.LoginURL }}{{ .Site.LoginURL }}{{ else }}/login{{ end }}" class="paid-cta paid-cta--secondary">已有账号？登录</a>
+      {{ if .Site.Data.platform.subscribe_url }}<a href="{{ .Site.Data.platform.subscribe_url }}" class="paid-cta paid-cta--primary">订阅解锁</a>{{ end }}
+      <a href="{{ if .Site.Data.platform.login_url }}{{ .Site.Data.platform.login_url }}{{ else }}/login{{ end }}" class="paid-cta paid-cta--secondary">已有账号？登录</a>
     </div>
   </div>
 </div>

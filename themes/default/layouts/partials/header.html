@@ -5,8 +5,15 @@
     </a>
     <nav class="site-nav">
       {{ if .Site }}
-      {{ range .Site.Categories }}
-      <a href="/category/{{ .Slug }}/" class="nav-link">{{ .Name }}</a>
+      {{ $main := index .Site.Menus "main" }}
+      {{ if $main }}
+      {{ range $main }}
+      <a href="{{ .URL }}" class="nav-link">{{ .Name }}</a>
+      {{ end }}
+      {{ else }}
+      {{ range $term, $pages := .Site.Taxonomies.categories }}
+      <a href="/categories/{{ $term }}/" class="nav-link">{{ $term | humanize | title }}</a>
+      {{ end }}
       {{ end }}
       {{ end }}
     </nav>

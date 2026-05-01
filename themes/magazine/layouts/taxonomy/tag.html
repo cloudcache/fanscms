@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="{{ if .Site }}{{ .Site.Language }}{{ else }}zh{{ end }}">
+<html lang="{{ if .Site }}{{ .Site.Language.Lang }}{{ else }}zh{{ end }}">
 <head>
 {{ template "partials/head.html" . }}
 </head>
@@ -16,9 +16,9 @@
 
   <section class="card-section">
     <div class="container">
-      {{ if .Pages }}
+      {{ if .Paginator.Pages }}
       <div class="card-grid">
-        {{ range .Pages }}
+        {{ range .Paginator.Pages }}
         {{ template "partials/card.html" . }}
         {{ end }}
       </div>

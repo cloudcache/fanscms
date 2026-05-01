@@ -1,8 +1,8 @@
 <header class="site-header">
   <div class="container header-inner">
     <div class="header-brand">
-      {{ if .Site }}{{ if .Site.Logo }}
-      <a href="/" class="brand-logo"><img src="{{ .Site.Logo }}" alt="{{ .Site.Title }}" /></a>
+      {{ if .Site }}{{ with .Site.Params.logo }}
+      <a href="/" class="brand-logo"><img src="{{ . }}" alt="{{ $.Site.Title }}" /></a>
       {{ else }}
       <a href="/" class="brand-name">{{ .Site.Title }}</a>
       {{ end }}{{ else }}
@@ -15,8 +15,8 @@
       {{ if $main }}{{ range $main }}
       <a href="{{ .URL }}" class="nav-item">{{ .Name }}</a>
       {{ end }}{{ else }}
-      {{ range .Site.Categories }}
-      <a href="/category/{{ .Slug }}/" class="nav-item">{{ .Name }}</a>
+      {{ range $term, $pages := .Site.Taxonomies.categories }}
+      <a href="/categories/{{ $term }}/" class="nav-item">{{ $term | humanize | title }}</a>
       {{ end }}
       {{ end }}
       {{ end }}

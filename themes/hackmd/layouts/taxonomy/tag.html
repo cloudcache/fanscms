@@ -10,7 +10,7 @@
         Tag
       </div>
       <h1 class="hmd-list-title">#{{ if .Term }}{{ .Term }}{{ else }}{{ .Title }}{{ end }}</h1>
-      {{ if .Excerpt }}<p class="hmd-list-desc">{{ .Excerpt }}</p>{{ end }}
+      {{ with .Description }}<p class="hmd-list-desc">{{ . }}</p>{{ end }}
     </header>
 
     {{ if .Pages }}

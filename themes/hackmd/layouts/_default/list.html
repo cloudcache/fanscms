@@ -19,12 +19,12 @@
       {{ else }}
       <h1 class="hmd-list-title">All Posts</h1>
       {{ end }}
-      {{ if .Excerpt }}<p class="hmd-list-desc">{{ .Excerpt }}</p>{{ end }}
+      {{ with .Description }}<p class="hmd-list-desc">{{ . }}</p>{{ end }}
     </header>
 
-    {{ if .Pages }}
+    {{ if .Paginator.Pages }}
     <div class="hmd-grid">
-      {{ range .Pages }}
+      {{ range .Paginator.Pages }}
       {{ template "partials/post-card.html" . }}
       {{ end }}
     </div>

@@ -7,11 +7,11 @@
   {{ end }}
 
   <div class="page-numbers">
-    {{ range .Pages }}
+    {{ range .Pagers }}
     {{ if .IsCurrent }}
     <span class="page-link current" aria-current="page">{{ .Number }}</span>
     {{ else }}
-    <a href="{{ .URL }}" class="page-link">{{ .Number }}</a>
+    <a href="{{ .HRef }}" class="page-link">{{ .Number }}</a>
     {{ end }}
     {{ end }}
   </div>

@@ -303,10 +303,18 @@ func writeHugoConfig(wd string, tc *render.TenantBuildConfig) error {
 	}
 
 	cfg := map[string]interface{}{
-		"baseURL":      baseURL,
-		"title":        title,
+		"baseURL": baseURL,
+		"title":   title,
+		// languageCode was deprecated in Hugo v0.158 and removed in v0.160+.
+		// locale is the replacement. We write both so the config works on
+		// Hugo ≥ 0.92 (languageCode) and ≥ 0.158 (locale).
 		"languageCode": lang,
+		"locale":       lang,
 		"params":       params,
+		// Taxonomy URL configuration:
+		// Using plural form for both key and value so Hugo generates
+		// /categories/<term>/ and /tags/<term>/ URLs, which matches
+		// all platform theme template links.
 		"taxonomies": map[string]interface{}{
 			"category": "categories",
 			"tag":      "tags",

@@ -3,14 +3,14 @@
     <div class="footer-brand">
       {{ if .Site }}
       <span class="footer-name">{{ .Site.Title }}</span>
-      {{ if .Site.Description }}
-      <p class="footer-desc">{{ .Site.Description }}</p>
+      {{ with .Site.Params.description }}
+      <p class="footer-desc">{{ . }}</p>
       {{ end }}
       {{ end }}
     </div>
     <div class="footer-meta">
       <div class="footer-links">
-        <a href="/feed.xml">RSS</a>
+        <a href="/index.xml">RSS</a>
         <a href="/sitemap.xml">Sitemap</a>
       </div>
       <p class="footer-copy">

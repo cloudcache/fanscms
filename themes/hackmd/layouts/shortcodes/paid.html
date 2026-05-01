@@ -8,7 +8,7 @@
     即可解锁此内容，同时支持创作者。
   </p>
   <div class="hmd-paid-gate-actions">
-    {{ if .Site.SubscribeURL }}<a href="{{ .Site.SubscribeURL }}" class="hmd-btn hmd-btn--primary">成为会员</a>{{ end }}
-    <a href="{{ if .Site.LoginURL }}{{ .Site.LoginURL }}{{ else }}/login{{ end }}" class="hmd-btn hmd-btn--outline">登录</a>
+    {{ if .Site.Data.platform.subscribe_url }}<a href="{{ .Site.Data.platform.subscribe_url }}" class="hmd-btn hmd-btn--primary">成为会员</a>{{ end }}
+    <a href="{{ if .Site.Data.platform.login_url }}{{ .Site.Data.platform.login_url }}{{ else }}/login{{ end }}" class="hmd-btn hmd-btn--outline">登录</a>
   </div>
 </div>

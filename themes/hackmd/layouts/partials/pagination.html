@@ -13,11 +13,11 @@
   {{ end }}
 
   <div class="hmd-page-numbers">
-    {{ range .Pages }}
+    {{ range .Pagers }}
     {{ if .IsCurrent }}
     <span class="hmd-page-num hmd-page-num--active" aria-current="page">{{ .Number }}</span>
     {{ else }}
-    <a href="{{ .URL }}" class="hmd-page-num">{{ .Number }}</a>
+    <a href="{{ .HRef }}" class="hmd-page-num">{{ .Number }}</a>
     {{ end }}
     {{ end }}
   </div>

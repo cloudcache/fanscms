@@ -1,8 +1,8 @@
 <article class="card">
-  <a href="/{{ .Slug }}/" class="card-link">
-    {{ if .CoverImage }}
+  <a href="{{ .RelPermalink }}" class="card-link">
+    {{ with .Params.image }}
     <div class="card-image">
-      <img src="{{ .CoverImage }}" alt="{{ .Title }}" loading="lazy" />
+      <img src="{{ . }}" alt="{{ $.Title }}" loading="lazy" />
     </div>
     {{ else }}
     <div class="card-image card-image-placeholder">
@@ -10,22 +10,22 @@
     </div>
     {{ end }}
     <div class="card-content">
-      {{ if .Categories }}
+      {{ if .GetTerms "categories" }}
       <div class="card-cats">
-        {{ range .Categories }}<span class="card-cat">{{ .Name }}</span>{{ end }}
+        {{ range .GetTerms "categories" }}<span class="card-cat">{{ .Title }}</span>{{ end }}
       </div>
       {{ end }}
       <h3 class="card-title">{{ .Title }}</h3>
-      {{ if .Excerpt }}
-      <p class="card-excerpt">{{ truncate .Excerpt 120 }}</p>
+      {{ with .Description }}
+      <p class="card-excerpt">{{ truncate 120 . }}</p>
       {{ end }}
       <div class="card-meta">
-        {{ if .Author.AvatarURL }}
-        <img class="meta-avatar-sm" src="{{ .Author.AvatarURL }}" alt="{{ .Author.DisplayName }}" />
+        {{ with .Params.author.avatar }}
+        <img class="meta-avatar-sm" src="{{ . }}" alt="{{ $.Params.author.name }}" />
         {{ end }}
-        <span>{{ .Author.DisplayName }}</span>
+        <span>{{ .Params.author.name }}</span>
         <span class="dot">&middot;</span>
-        <time datetime="{{ dateISO .PublishedAt }}">{{ formatDate .PublishedAt "Jan 2" }}</time>
+        <time datetime="{{ .Date.Format "2006-01-02T15:04:05Z07:00" }}">{{ .Date.Format "Jan 2" }}</time>
       </div>
     </div>
   </a>

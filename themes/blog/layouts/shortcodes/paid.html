@@ -5,8 +5,8 @@
     </svg>
     <p class="paid-text">此内容需要 <strong>{{ if .tier }}{{ .tier }}{{ else }}付费{{ end }}</strong> 订阅。</p>
     <div class="paid-gate-actions">
-      {{ if .Site.SubscribeURL }}<a href="{{ .Site.SubscribeURL }}" class="paid-btn paid-btn--primary">立即订阅</a>{{ end }}
-      <a href="{{ if .Site.LoginURL }}{{ .Site.LoginURL }}{{ else }}/login{{ end }}" class="paid-btn paid-btn--secondary">登录</a>
+      {{ if .Site.Data.platform.subscribe_url }}<a href="{{ .Site.Data.platform.subscribe_url }}" class="paid-btn paid-btn--primary">立即订阅</a>{{ end }}
+      <a href="{{ if .Site.Data.platform.login_url }}{{ .Site.Data.platform.login_url }}{{ else }}/login{{ end }}" class="paid-btn paid-btn--secondary">登录</a>
     </div>
   </div>
 </div>

@@ -4,7 +4,7 @@
       {{ if .Site }}{{ .Site.Title }}{{ else }}LookingGlass Platform{{ end }}
     </p>
     <p class="docs-footer-meta">
-      {{ if .Site }}{{ .Site.Description }}{{ else }}Creator platform documentation site{{ end }}
+      {{ if .Site }}{{ .Site.Params.description }}{{ else }}Creator platform documentation site{{ end }}
     </p>
   </div>
 </footer>

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="{{ if .Site }}{{ .Site.Language }}{{ else }}zh{{ end }}">
+<html lang="{{ if .Site }}{{ .Site.Language.Lang }}{{ else }}zh{{ end }}">
 <head>
 {{ template "partials/head.html" . }}
 </head>
@@ -9,33 +9,33 @@
 <main class="site-main">
 
   {{/* ── Featured hero: first post ── */}}
-  {{ if .Pages }}
-  {{ with index .Pages 0 }}
+  {{ if .Paginator.Pages }}
+  {{ with index .Paginator.Pages 0 }}
   <section class="featured-hero">
     <div class="container">
       <article class="hero-card">
-        {{ if .CoverImage }}
+        {{ with .Params.image }}
         <div class="hero-image">
-          <a href="/{{ .Slug }}/"><img src="{{ .CoverImage }}" alt="{{ .Title }}" /></a>
+          <a href="{{ $.RelPermalink }}"><img src="{{ . }}" alt="{{ $.Title }}" /></a>
         </div>
         {{ end }}
         <div class="hero-content">
-          {{ if .Categories }}
+          {{ if .GetTerms "categories" }}
           <div class="card-cats">
-            {{ range .Categories }}<a href="/category/{{ .Slug }}/">{{ .Name }}</a>{{ end }}
+            {{ range .GetTerms "categories" }}<a href="{{ .RelPermalink }}">{{ .Title }}</a>{{ end }}
           </div>
           {{ end }}
-          <h2 class="hero-title"><a href="/{{ .Slug }}/">{{ .Title }}</a></h2>
-          {{ if .Excerpt }}
-          <p class="hero-excerpt">{{ truncate .Excerpt 240 }}</p>
+          <h2 class="hero-title"><a href="{{ .RelPermalink }}">{{ .Title }}</a></h2>
+          {{ with .Description }}
+          <p class="hero-excerpt">{{ truncate 240 . }}</p>
           {{ end }}
           <div class="hero-meta">
-            {{ if .Author.AvatarURL }}
-            <img class="meta-avatar" src="{{ .Author.AvatarURL }}" alt="{{ .Author.DisplayName }}" />
+            {{ with .Params.author.avatar }}
+            <img class="meta-avatar" src="{{ . }}" alt="{{ $.Params.author.name }}" />
             {{ end }}
-            <span class="meta-author">{{ .Author.DisplayName }}</span>
-            <time datetime="{{ dateISO .PublishedAt }}">{{ formatDate .PublishedAt "Jan 2, 2006" }}</time>
-            <span>&middot; {{ .ReadTime }} min read</span>
+            <span class="meta-author">{{ .Params.author.name }}</span>
+            <time datetime="{{ .Date.Format "2006-01-02T15:04:05Z07:00" }}">{{ .Date.Format "Jan 2, 2006" }}</time>
+            <span>&middot; {{ .ReadingTime }} min read</span>
           </div>
         </div>
       </article>
@@ -43,11 +43,11 @@
   </section>
   {{ end }}
 
-  {{/* ── Card grid (remaining posts) ── */}}
+  {{/* ── Card grid (remaining posts on this page) ── */}}
   <section class="card-section">
     <div class="container">
       <div class="card-grid">
-        {{ range $i, $page := .Pages }}
+        {{ range $i, $page := .Paginator.Pages }}
         {{ if ge $i 1 }}
         {{ template "partials/card.html" $page }}
         {{ end }}
