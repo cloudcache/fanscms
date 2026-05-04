@@ -3,9 +3,20 @@
 import { useEffect, useState, useCallback } from 'react';
 import { api } from '@/lib/api';
 import type { CreatorEarnings, EarningRecord, WithdrawalRequest, ApiResponse } from '@/types';
-import { TrendingUp, Banknote, Clock, CheckCircle, XCircle } from 'lucide-react';
+import {
+  Wallet,
+  Banknote,
+  Clock,
+  CheckCircle,
+  XCircle,
+  ArrowDownToLine,
+  TrendingUp,
+  Info,
+} from 'lucide-react';
 
-const STATUS_LABELS: Record<string, string> = {
+// ── helpers ───────────────────────────────────────────────────────────────────
+
+const WITHDRAWAL_STATUS_LABELS: Record<string, string> = {
   pending: '待审核',
   approved: '已批准',
   rejected: '已拒绝',
@@ -13,17 +24,28 @@ const STATUS_LABELS: Record<string, string> = {
   completed: '已完成',
 };
 
-const STATUS_STYLES: Record<string, string> = {
-  pending: 'bg-yellow-100 text-yellow-700',
-  approved: 'bg-blue-100 text-blue-700',
-  rejected: 'bg-red-100 text-red-700',
-  processing: 'bg-purple-100 text-purple-700',
-  completed: 'bg-green-100 text-green-700',
+const WITHDRAWAL_STATUS_STYLES: Record<string, string> = {
+  pending: 'bg-amber-50 text-amber-700 border-amber-200',
+  approved: 'bg-blue-50 text-blue-700 border-blue-200',
+  rejected: 'bg-red-50 text-red-600 border-red-200',
+  processing: 'bg-purple-50 text-purple-700 border-purple-200',
+  completed: 'bg-green-50 text-green-700 border-green-200',
 };
 
-function fmt(d: string) {
+const RECORD_TYPE_LABELS: Record<string, string> = {
+  subscription: '订阅收入',
+  single_purchase: '单篇购买',
+  tip: '打赏',
+  refund: '退款',
+  bonus: '奖励',
+  withdrawal: '提现',
+};
+
+function fmtDate(d: string) {
   return new Date(d).toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' });
 }
+
+// ── page ──────────────────────────────────────────────────────────────────────
 
 export default function CreatorEarningsPage() {
   const [earnings, setEarnings] = useState<CreatorEarnings | null>(null);
@@ -40,6 +62,7 @@ export default function CreatorEarningsPage() {
   const [withdrawing, setWithdrawing] = useState(false);
   const [wError, setWError] = useState('');
   const [wSuccess, setWSuccess] = useState('');
+  const [showWithdrawForm, setShowWithdrawForm] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -82,6 +105,8 @@ export default function CreatorEarningsPage() {
       setLingAmt('');
       setPayChannel('');
       setPayAccount('');
+      setShowWithdrawForm(false);
+      setTab('withdrawals');
       load();
     } catch (err: unknown) {
       setWError(err instanceof Error ? err.message : '提现失败');
@@ -89,8 +114,6 @@ export default function CreatorEarningsPage() {
       setWithdrawing(false);
     }
   };
-
-  if (loading) return <div className="text-center py-20 text-gray-400">加载中…</div>;
 
   const minWithdraw = Number(config.min_withdrawal) || 0;
   const feeRate = Number(config.withdrawal_fee_rate) || 0;
@@ -100,155 +123,230 @@ export default function CreatorEarningsPage() {
   const fiatFee = fiatGross ? (Number(fiatGross) * feeRate).toFixed(2) : null;
   const fiatNet = fiatGross && fiatFee ? (Number(fiatGross) - Number(fiatFee)).toFixed(2) : null;
 
-  return (
-    <div className="max-w-3xl mx-auto py-8 px-4">
-      <h1 className="text-2xl font-bold mb-6 flex items-center gap-2">
-        <TrendingUp className="w-6 h-6 text-emerald-600" /> 收益中心
-      </h1>
+  if (loading) {
+    return (
+      <div className="max-w-3xl space-y-4">
+        {[...Array(4)].map((_, i) => (
+          <div key={i} className="bg-white rounded-xl border border-border h-24 animate-pulse" />
+        ))}
+      </div>
+    );
+  }
 
-      {/* Stats */}
+  return (
+    <div className="max-w-3xl space-y-6">
+      <h1 className="text-2xl font-bold text-text">收益中心</h1>
+
+      {/* ── 余额卡片 ──────────────────────────────────────────────────────── */}
       {earnings && (
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-8">
-          {[
-            { label: '总收益', value: earnings.total_earned_ling, color: 'text-emerald-600' },
-            { label: '可提现', value: earnings.available_ling, color: 'text-indigo-600' },
-            { label: '冻结中', value: earnings.frozen_ling, color: 'text-yellow-600' },
-            { label: '已提现', value: earnings.total_withdrawn_ling, color: 'text-gray-500' },
-          ].map((s) => (
-            <div key={s.label} className="bg-white border border-gray-200 rounded-xl p-4">
-              <p className="text-xs text-gray-500 mb-1">{s.label}</p>
-              <p className={`text-xl font-bold ${s.color}`}>{s.value.toLocaleString()}</p>
+        <div className="bg-white rounded-xl border border-border overflow-hidden">
+          {/* Primary balance */}
+          <div className="px-6 py-5 bg-gradient-to-r from-primary/5 to-transparent border-b border-border">
+            <div className="flex items-start justify-between">
+              <div>
+                <p className="text-sm text-text-muted mb-1 flex items-center gap-1">
+                  <Wallet size={14} />
+                  可提现余额
+                </p>
+                <p className="text-4xl font-bold text-primary">{earnings.available_ling.toLocaleString()}</p>
+                <p className="text-xs text-text-muted mt-1">灵（平台积分）</p>
+              </div>
+              <button
+                onClick={() => setShowWithdrawForm(!showWithdrawForm)}
+                className="flex items-center gap-2 px-4 py-2 bg-primary text-white text-sm font-semibold rounded-lg hover:bg-primary-hover transition-colors"
+              >
+                <ArrowDownToLine size={15} />
+                申请提现
+              </button>
             </div>
-          ))}
+          </div>
+
+          {/* Secondary stats */}
+          <div className="grid grid-cols-3 divide-x divide-border">
+            {[
+              { label: '总收益', value: earnings.total_earned_ling, icon: TrendingUp, color: 'text-green-600' },
+              { label: '冻结中', value: earnings.frozen_ling, icon: Clock, color: 'text-amber-600' },
+              { label: '已提现', value: earnings.total_withdrawn_ling, icon: CheckCircle, color: 'text-text-muted' },
+            ].map((s) => {
+              const Icon = s.icon;
+              return (
+                <div key={s.label} className="px-5 py-4 text-center">
+                  <p className="text-xs text-text-muted mb-1 flex items-center justify-center gap-1">
+                    <Icon size={12} />
+                    {s.label}
+                  </p>
+                  <p className={`text-lg font-bold ${s.color}`}>{s.value.toLocaleString()}</p>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
-      {/* Withdrawal form */}
-      <div className="bg-white border border-gray-200 rounded-xl p-5 mb-6">
-        <h2 className="font-semibold text-gray-800 mb-4 flex items-center gap-2">
-          <Banknote className="w-5 h-5 text-indigo-500" /> 申请提现
-        </h2>
-        <form onSubmit={handleWithdraw} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                提现数量（灵）{minWithdraw > 0 && <span className="text-gray-400 font-normal ml-1">最小 {minWithdraw}</span>}
-              </label>
-              <input
-                type="number"
-                min={minWithdraw || 1}
-                value={lingAmt}
-                onChange={(e) => setLingAmt(e.target.value)}
-                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
-                placeholder="输入提现灵数量"
-              />
-              {fiatGross && (
-                <p className="text-xs text-gray-400 mt-1">
-                  约 ¥{fiatGross} (手续费 {(feeRate * 100).toFixed(1)}% = ¥{fiatFee})，实到 ¥{fiatNet}
-                </p>
-              )}
+      {/* ── 提现表单 (collapsible) ────────────────────────────────────────── */}
+      {showWithdrawForm && (
+        <div className="bg-white rounded-xl border border-border p-6">
+          <h2 className="font-semibold text-text mb-4 flex items-center gap-2">
+            <Banknote size={18} className="text-primary" />
+            申请提现
+          </h2>
+          <form onSubmit={handleWithdraw} className="space-y-4">
+            <div className="grid sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-sm font-medium text-text mb-1.5">
+                  提现数量（灵）
+                  {minWithdraw > 0 && (
+                    <span className="text-text-muted font-normal ml-1 text-xs">最小 {minWithdraw}</span>
+                  )}
+                </label>
+                <input
+                  type="number"
+                  min={minWithdraw || 1}
+                  value={lingAmt}
+                  onChange={(e) => setLingAmt(e.target.value)}
+                  className="w-full h-10 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary transition-colors"
+                  placeholder="输入提现灵数量"
+                />
+                {fiatGross && (
+                  <p className="text-xs text-text-muted mt-1.5 flex items-center gap-1">
+                    <Info size={11} />
+                    约 ¥{fiatGross}，手续费 {(feeRate * 100).toFixed(1)}% = ¥{fiatFee}，实到 <strong>¥{fiatNet}</strong>
+                  </p>
+                )}
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-text mb-1.5">收款渠道</label>
+                <input
+                  type="text"
+                  value={payChannel}
+                  onChange={(e) => setPayChannel(e.target.value)}
+                  placeholder="如：alipay / bank"
+                  className="w-full h-10 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary transition-colors"
+                />
+              </div>
             </div>
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">收款渠道</label>
+              <label className="block text-sm font-medium text-text mb-1.5">收款账户</label>
               <input
                 type="text"
-                value={payChannel}
-                onChange={(e) => setPayChannel(e.target.value)}
-                placeholder="如：alipay / bank"
-                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                value={payAccount}
+                onChange={(e) => setPayAccount(e.target.value)}
+                placeholder="支付宝账号 / 银行卡号"
+                className="w-full h-10 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary transition-colors"
               />
             </div>
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">收款账户</label>
-            <input
-              type="text"
-              value={payAccount}
-              onChange={(e) => setPayAccount(e.target.value)}
-              placeholder="填写收款账号（支付宝账号、银行卡等）"
-              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
-            />
-          </div>
-          {wError && <p className="text-sm text-red-600">{wError}</p>}
-          {wSuccess && <p className="text-sm text-green-600">{wSuccess}</p>}
-          <button
-            type="submit"
-            disabled={withdrawing || !lingAmt}
-            className="bg-indigo-600 text-white px-5 py-2 rounded-lg text-sm font-medium hover:bg-indigo-700 disabled:opacity-50 transition"
-          >
-            {withdrawing ? '提交中…' : '提交提现申请'}
-          </button>
-        </form>
-      </div>
-
-      {/* Tabs */}
-      <div className="flex gap-1 mb-4 border-b border-gray-200">
-        {(['records', 'withdrawals'] as const).map((t) => (
-          <button
-            key={t}
-            onClick={() => setTab(t)}
-            className={`px-4 py-2 text-sm font-medium border-b-2 transition ${
-              tab === t ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-gray-500 hover:text-gray-700'
-            }`}
-          >
-            {t === 'records' ? '收益明细' : '提现记录'}
-          </button>
-        ))}
-      </div>
-
-      {tab === 'records' && (
-        records.length === 0 ? (
-          <div className="text-center text-gray-400 py-12">暂无收益记录</div>
-        ) : (
-          <ul className="space-y-2">
-            {records.map((r) => (
-              <li key={r.id} className="bg-white border border-gray-100 rounded-lg px-4 py-3 flex justify-between items-center">
-                <div>
-                  <p className="text-sm font-medium text-gray-800">{r.remark || r.type}</p>
-                  <p className="text-xs text-gray-400">{fmt(r.created_at)}</p>
-                </div>
-                <div className="text-right">
-                  <p className="text-sm font-semibold text-emerald-600">+{r.amount} 灵</p>
-                  <p className="text-xs text-gray-400">手续费 {r.platform_fee} 灵</p>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )
+            {wError && <p className="text-sm text-red-600">{wError}</p>}
+            {wSuccess && <p className="text-sm text-green-600">{wSuccess}</p>}
+            <div className="flex gap-3 pt-1">
+              <button
+                type="submit"
+                disabled={withdrawing || !lingAmt}
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-primary text-white text-sm font-semibold rounded-lg hover:bg-primary-hover disabled:opacity-50 transition-colors"
+              >
+                {withdrawing ? (
+                  <>
+                    <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    提交中…
+                  </>
+                ) : '提交提现申请'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowWithdrawForm(false)}
+                className="px-4 py-2.5 text-sm text-text-secondary border border-border rounded-lg hover:bg-bg-secondary transition-colors"
+              >
+                取消
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
-      {tab === 'withdrawals' && (
-        withdrawals.length === 0 ? (
-          <div className="text-center text-gray-400 py-12">暂无提现记录</div>
-        ) : (
-          <ul className="space-y-2">
-            {withdrawals.map((w) => (
-              <li key={w.id} className="bg-white border border-gray-100 rounded-lg px-4 py-3 flex justify-between items-center">
-                <div className="flex items-center gap-3">
-                  {w.status === 'completed' ? (
-                    <CheckCircle className="w-5 h-5 text-green-500" />
-                  ) : w.status === 'rejected' ? (
-                    <XCircle className="w-5 h-5 text-red-500" />
-                  ) : (
-                    <Clock className="w-5 h-5 text-yellow-500" />
-                  )}
+      {/* ── 明细 / 提现记录 tab ───────────────────────────────────────────── */}
+      <div className="bg-white rounded-xl border border-border overflow-hidden">
+        <div className="flex border-b border-border px-1 pt-1">
+          {(['records', 'withdrawals'] as const).map((t) => (
+            <button
+              key={t}
+              onClick={() => setTab(t)}
+              className={`px-5 py-2.5 text-sm font-medium rounded-t-lg transition-colors ${
+                tab === t
+                  ? 'text-primary border-b-2 border-primary -mb-px bg-white'
+                  : 'text-text-secondary hover:text-text'
+              }`}
+            >
+              {t === 'records' ? '收益明细' : `提现记录${withdrawals.length > 0 ? ` (${withdrawals.length})` : ''}`}
+            </button>
+          ))}
+        </div>
+
+        {/* Records */}
+        {tab === 'records' && (
+          records.length === 0 ? (
+            <div className="py-16 text-center text-text-muted text-sm">暂无收益记录</div>
+          ) : (
+            <ul className="divide-y divide-border-light">
+              {records.map((r) => (
+                <li key={r.id} className="px-5 py-3.5 flex items-center justify-between hover:bg-bg-secondary transition-colors">
                   <div>
-                    <p className="text-sm font-medium text-gray-800">{w.ling_amount.toLocaleString()} 灵</p>
-                    <p className="text-xs text-gray-400">
-                      实到 ¥{w.fiat_amount_net.toFixed(2)} · {fmt(w.created_at)}
+                    <p className="text-sm font-medium text-text">
+                      {RECORD_TYPE_LABELS[r.type] ?? r.type}
+                      {r.remark && <span className="text-text-muted font-normal ml-1.5">· {r.remark}</span>}
                     </p>
-                    {w.admin_note && <p className="text-xs text-red-500">{w.admin_note}</p>}
+                    <p className="text-xs text-text-muted mt-0.5">{fmtDate(r.created_at)}</p>
                   </div>
-                </div>
-                <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${STATUS_STYLES[w.status] ?? ''}`}>
-                  {STATUS_LABELS[w.status] ?? w.status}
-                  {w.auto_approved && ' (自动)'}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )
-      )}
+                  <div className="text-right shrink-0 ml-4">
+                    <p className="text-sm font-semibold text-green-600">+{r.amount} 灵</p>
+                    {r.platform_fee > 0 && (
+                      <p className="text-xs text-text-muted">手续费 {r.platform_fee} 灵</p>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )
+        )}
+
+        {/* Withdrawals */}
+        {tab === 'withdrawals' && (
+          withdrawals.length === 0 ? (
+            <div className="py-16 text-center text-text-muted text-sm">暂无提现记录</div>
+          ) : (
+            <ul className="divide-y divide-border-light">
+              {withdrawals.map((w) => (
+                <li key={w.id} className="px-5 py-3.5 flex items-center justify-between hover:bg-bg-secondary transition-colors">
+                  <div className="flex items-center gap-3">
+                    {w.status === 'completed' ? (
+                      <CheckCircle size={18} className="text-green-500 shrink-0" />
+                    ) : w.status === 'rejected' ? (
+                      <XCircle size={18} className="text-red-500 shrink-0" />
+                    ) : (
+                      <Clock size={18} className="text-amber-500 shrink-0" />
+                    )}
+                    <div>
+                      <p className="text-sm font-medium text-text">{w.ling_amount.toLocaleString()} 灵</p>
+                      <p className="text-xs text-text-muted">
+                        实到 ¥{w.fiat_amount_net.toFixed(2)} · {fmtDate(w.created_at)}
+                      </p>
+                      {w.admin_note && (
+                        <p className="text-xs text-red-500 mt-0.5">{w.admin_note}</p>
+                      )}
+                    </div>
+                  </div>
+                  <span
+                    className={`text-xs px-2 py-0.5 rounded-full font-medium border shrink-0 ${
+                      WITHDRAWAL_STATUS_STYLES[w.status] ?? 'bg-bg-secondary text-text-secondary border-border'
+                    }`}
+                  >
+                    {WITHDRAWAL_STATUS_LABELS[w.status] ?? w.status}
+                    {w.auto_approved && ' · 自动'}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )
+        )}
+      </div>
     </div>
   );
 }

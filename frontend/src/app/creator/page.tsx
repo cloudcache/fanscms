@@ -11,7 +11,9 @@ import {
   Heart,
   Users,
   PenLine,
-  TrendingUp,
+  Wallet,
+  BarChart3,
+  ArrowRight,
 } from 'lucide-react';
 
 const STATUS_LABELS: Record<string, string> = {
@@ -29,11 +31,8 @@ const STATUS_COLORS: Record<string, string> = {
 };
 
 function formatDate(dateStr: string) {
-  const d = new Date(dateStr);
-  return d.toLocaleDateString('zh-CN', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
+  return new Date(dateStr).toLocaleDateString('zh-CN', {
+    month: 'short', day: 'numeric', year: 'numeric',
   });
 }
 
@@ -80,24 +79,32 @@ export default function CreatorDashboardPage() {
   }, []);
 
   const today = new Date().toLocaleDateString('zh-CN', {
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric',
-    weekday: 'long',
+    year: 'numeric', month: 'long', day: 'numeric', weekday: 'long',
   });
 
   return (
-    <div className="max-w-5xl">
+    <div className="max-w-5xl space-y-8">
+
       {/* Greeting */}
-      <div className="mb-6">
-        <h1 className="text-2xl font-bold text-text">
-          你好, {user?.display_name || user?.username || '创作者'}
-        </h1>
-        <p className="text-text-muted text-sm mt-1">{today}</p>
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-2xl font-bold text-text">
+            你好，{user?.display_name || user?.username || '创作者'}
+          </h1>
+          <p className="text-text-muted text-sm mt-1">{today}</p>
+        </div>
+        {/* Primary CTA */}
+        <Link
+          href="/creator/contents/new"
+          className="hidden sm:inline-flex items-center gap-2 px-5 py-2.5 bg-primary text-white text-sm font-semibold rounded-lg hover:bg-primary-hover transition-colors shadow-sm"
+        >
+          <PenLine size={16} />
+          写文章
+        </Link>
       </div>
 
       {/* Stat Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {loading
           ? [...Array(4)].map((_, i) => <SkeletonCard key={i} />)
           : STAT_CONFIGS.map((cfg) => {
@@ -122,22 +129,79 @@ export default function CreatorDashboardPage() {
             })}
       </div>
 
-      {/* Quick Actions */}
-      <div className="flex items-center gap-3 mb-6">
-        <Link
-          href="/creator/contents/new"
-          className="inline-flex items-center gap-2 px-4 py-2 bg-primary text-white text-sm font-medium rounded-lg hover:bg-primary-hover transition-colors"
-        >
-          <PenLine size={16} />
-          写新文章
-        </Link>
-        <Link
-          href="/creator/stats"
-          className="inline-flex items-center gap-2 px-4 py-2 border border-border text-text-secondary text-sm font-medium rounded-lg hover:bg-bg-secondary hover:text-text transition-colors"
-        >
-          <TrendingUp size={16} />
-          查看数据
-        </Link>
+      {/* Three-line shortcut cards */}
+      <div className="grid sm:grid-cols-3 gap-4">
+        {/* 发布 */}
+        <div className="bg-white rounded-xl border border-border p-5 space-y-3">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-lg bg-primary/10 flex items-center justify-center">
+              <PenLine size={16} className="text-primary" />
+            </div>
+            <span className="text-sm font-semibold text-text">发布中心</span>
+          </div>
+          <div className="space-y-1.5 text-sm">
+            <Link href="/creator/contents/new" className="flex items-center justify-between text-text-secondary hover:text-primary transition-colors group py-0.5">
+              <span>写新文章</span>
+              <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
+            </Link>
+            <Link href="/creator/contents" className="flex items-center justify-between text-text-secondary hover:text-primary transition-colors group py-0.5">
+              <span>全部内容</span>
+              <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
+            </Link>
+            <Link href="/creator/taxonomy" className="flex items-center justify-between text-text-secondary hover:text-primary transition-colors group py-0.5">
+              <span>分类与标签</span>
+              <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
+            </Link>
+          </div>
+        </div>
+
+        {/* 变现 */}
+        <div className="bg-white rounded-xl border border-border p-5 space-y-3">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-lg bg-green-50 flex items-center justify-center">
+              <Wallet size={16} className="text-green-600" />
+            </div>
+            <span className="text-sm font-semibold text-text">变现中心</span>
+          </div>
+          <div className="space-y-1.5 text-sm">
+            <Link href="/creator/visitor-plans" className="flex items-center justify-between text-text-secondary hover:text-primary transition-colors group py-0.5">
+              <span>订阅方案</span>
+              <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
+            </Link>
+            <Link href="/creator/earnings" className="flex items-center justify-between text-text-secondary hover:text-primary transition-colors group py-0.5">
+              <span>收益中心</span>
+              <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
+            </Link>
+            <Link href="/creator/settings/payment" className="flex items-center justify-between text-text-secondary hover:text-primary transition-colors group py-0.5">
+              <span>支付设置</span>
+              <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
+            </Link>
+          </div>
+        </div>
+
+        {/* 成长 */}
+        <div className="bg-white rounded-xl border border-border p-5 space-y-3">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-lg bg-purple-50 flex items-center justify-center">
+              <BarChart3 size={16} className="text-purple-600" />
+            </div>
+            <span className="text-sm font-semibold text-text">成长中心</span>
+          </div>
+          <div className="space-y-1.5 text-sm">
+            <Link href="/creator/stats" className="flex items-center justify-between text-text-secondary hover:text-primary transition-colors group py-0.5">
+              <span>数据中心</span>
+              <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
+            </Link>
+            <Link href="/creator/stats" className="flex items-center justify-between text-text-secondary hover:text-primary transition-colors group py-0.5">
+              <span>内容表现</span>
+              <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
+            </Link>
+            <Link href="/creator/settings/billing" className="flex items-center justify-between text-text-secondary hover:text-primary transition-colors group py-0.5">
+              <span>套餐升级</span>
+              <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
+            </Link>
+          </div>
+        </div>
       </div>
 
       {/* Recent contents */}

@@ -1,111 +1,43 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import Link from 'next/link';
 import { api } from '@/lib/api';
-import type { Category, Tag, ApiResponse } from '@/types';
-import { ArrowLeft, Save } from 'lucide-react';
+import type { ApiResponse } from '@/types';
+import { PenLine, ArrowRight } from 'lucide-react';
 
-function CategoryCheckboxTree({
-  categories,
-  selected,
-  onChange,
-  depth = 0,
-}: {
-  categories: Category[];
-  selected: number[];
-  onChange: (ids: number[]) => void;
-  depth?: number;
-}) {
-  const toggle = (id: number) => {
-    if (selected.includes(id)) {
-      onChange(selected.filter((s) => s !== id));
-    } else {
-      onChange([...selected, id]);
-    }
-  };
-
-  return (
-    <div className={depth > 0 ? 'ml-5' : ''}>
-      {categories.map((cat) => (
-        <div key={cat.id}>
-          <label className="flex items-center gap-2 py-1 cursor-pointer text-sm text-text hover:text-primary transition-colors">
-            <input
-              type="checkbox"
-              checked={selected.includes(cat.id)}
-              onChange={() => toggle(cat.id)}
-              className="rounded border-border text-primary focus:ring-primary"
-            />
-            {cat.name}
-          </label>
-          {cat.children && cat.children.length > 0 && (
-            <CategoryCheckboxTree
-              categories={cat.children}
-              selected={selected}
-              onChange={onChange}
-              depth={depth + 1}
-            />
-          )}
-        </div>
-      ))}
-    </div>
-  );
-}
+// ── Quick-create page ─────────────────────────────────────────────────────────
+//
+// Goal: get the creator into the editor in ONE click.
+// Enter a title → press Enter or click "开始写作" → content is created as a
+// draft → immediately redirected to the editor.
+//
+// All other metadata (excerpt, cover, categories, tags, visibility, paid tier)
+// is handled inside the editor's right-hand sidebar — no need to fill them out
+// before you've written a single word.
 
 export default function CreatorNewContentPage() {
   const router = useRouter();
   const [title, setTitle] = useState('');
   const [type, setType] = useState('post');
-  const [excerpt, setExcerpt] = useState('');
-  const [coverImageUrl, setCoverImageUrl] = useState('');
-  const [visibility, setVisibility] = useState('public');
-  const [language, setLanguage] = useState('zh-CN');
-  const [categoryIds, setCategoryIds] = useState<number[]>([]);
-  const [tagIds, setTagIds] = useState<number[]>([]);
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [tags, setTags] = useState<Tag[]>([]);
-  const [saving, setSaving] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [error, setError] = useState('');
+  const titleRef = useRef<HTMLInputElement>(null);
 
+  // Autofocus title on mount
   useEffect(() => {
-    api.getCategories()
-      .then((res) => {
-        const data = res as ApiResponse<Category[]>;
-        setCategories(data.data || []);
-      })
-      .catch(() => {});
-    api.getTags()
-      .then((res) => {
-        const data = res as ApiResponse<Tag[]>;
-        setTags(data.data || []);
-      })
-      .catch(() => {});
+    titleRef.current?.focus();
   }, []);
 
-  const toggleTag = (id: number) => {
-    setTagIds((prev) =>
-      prev.includes(id) ? prev.filter((t) => t !== id) : [...prev, id]
-    );
-  };
-
-  const handleSave = async () => {
-    if (!title.trim()) {
-      setError('请输入标题');
-      return;
-    }
-    setSaving(true);
+  const handleCreate = async () => {
+    const trimmed = title.trim() || '未命名文章';
+    setCreating(true);
     setError('');
     try {
       const res = (await api.creatorCreateContent({
-        title: title.trim(),
+        title: trimmed,
         type,
-        excerpt: excerpt.trim() || undefined,
-        cover_image_url: coverImageUrl.trim() || undefined,
-        visibility,
-        language,
-        category_ids: categoryIds.length > 0 ? categoryIds : undefined,
-        tag_ids: tagIds.length > 0 ? tagIds : undefined,
+        visibility: 'public',
       })) as ApiResponse<{ id: string }>;
       const newId = res.data?.id;
       if (newId) {
@@ -113,161 +45,98 @@ export default function CreatorNewContentPage() {
       } else {
         router.push('/creator/contents');
       }
-    } catch (err: any) {
-      setError(err.message || '保存失败');
-    } finally {
-      setSaving(false);
+    } catch (err: unknown) {
+      setCreating(false);
+      setError(err instanceof Error ? err.message : '创建失败，请重试');
     }
   };
 
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') handleCreate();
+  };
+
   return (
-    <div className="max-w-3xl">
-      {/* Header */}
-      <div className="flex items-center gap-4 mb-6">
-        <Link
-          href="/creator/contents"
-          className="inline-flex items-center gap-1 text-sm text-text-secondary hover:text-text transition-colors"
-        >
-          <ArrowLeft size={16} />
-          返回列表
-        </Link>
-        <h1 className="text-2xl font-bold text-text">写文章</h1>
+    <div className="max-w-2xl mx-auto mt-16 px-4">
+      {/* Icon */}
+      <div className="flex justify-center mb-6">
+        <div className="w-14 h-14 rounded-2xl bg-primary/10 flex items-center justify-center">
+          <PenLine size={28} className="text-primary" />
+        </div>
       </div>
 
-      {error && (
-        <div className="mb-4 px-4 py-3 rounded-lg bg-red-50 text-red-600 text-sm border border-red-200">
-          {error}
-        </div>
-      )}
+      {/* Heading */}
+      <h1 className="text-2xl font-bold text-text text-center mb-2">开始写作</h1>
+      <p className="text-sm text-text-muted text-center mb-8">
+        给文章起个名字，其他信息可以在编辑器里随时填写
+      </p>
 
-      <div className="bg-white rounded-xl border border-border p-6 space-y-5">
-        {/* Title */}
+      {/* Title input */}
+      <div className="bg-white rounded-xl border border-border p-6 space-y-4">
         <div>
-          <label className="block text-sm font-medium text-text mb-1.5">标题</label>
           <input
+            ref={titleRef}
             type="text"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="输入文章标题..."
-            className="w-full h-12 px-4 rounded-lg border border-border bg-white text-lg text-text placeholder:text-text-muted focus:outline-none focus:border-primary transition-colors"
+            onKeyDown={handleKeyDown}
+            placeholder="文章标题（可留空，后续在编辑器修改）"
+            disabled={creating}
+            className="w-full h-14 px-4 text-lg font-medium text-text placeholder:text-text-muted bg-bg-secondary rounded-lg border border-transparent focus:border-primary focus:bg-white outline-none transition-colors disabled:opacity-50"
           />
         </div>
 
-        {/* Type & Visibility & Language */}
-        <div className="grid grid-cols-3 gap-4">
-          <div>
-            <label className="block text-sm font-medium text-text mb-1.5">类型</label>
-            <select
-              value={type}
-              onChange={(e) => setType(e.target.value)}
-              className="w-full h-9 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary"
-            >
-              <option value="post">博文</option>
-              <option value="article">文章</option>
-              <option value="page">页面</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-text mb-1.5">可见性</label>
-            <select
-              value={visibility}
-              onChange={(e) => setVisibility(e.target.value)}
-              className="w-full h-9 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary"
-            >
-              <option value="public">公开</option>
-              <option value="login_required">需登录</option>
-              <option value="subscription_required">需订阅</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-text mb-1.5">语言</label>
-            <select
-              value={language}
-              onChange={(e) => setLanguage(e.target.value)}
-              className="w-full h-9 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary"
-            >
-              <option value="zh-CN">中文</option>
-              <option value="en">English</option>
-            </select>
+        {/* Type selector — minimal, not prominent */}
+        <div className="flex items-center gap-3">
+          <span className="text-sm text-text-muted shrink-0">内容类型</span>
+          <div className="flex gap-2">
+            {[
+              { value: 'post', label: '博文' },
+              { value: 'article', label: '文章' },
+              { value: 'page', label: '页面' },
+            ].map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => setType(opt.value)}
+                className={`px-3 py-1 rounded-full text-xs font-medium border transition-colors ${
+                  type === opt.value
+                    ? 'bg-primary text-white border-primary'
+                    : 'bg-white text-text-secondary border-border hover:border-primary hover:text-primary'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
           </div>
         </div>
 
-        {/* Excerpt */}
-        <div>
-          <label className="block text-sm font-medium text-text mb-1.5">摘要</label>
-          <textarea
-            value={excerpt}
-            onChange={(e) => setExcerpt(e.target.value)}
-            placeholder="输入文章摘要（可选）"
-            rows={3}
-            className="w-full px-4 py-3 rounded-lg border border-border bg-white text-sm text-text placeholder:text-text-muted focus:outline-none focus:border-primary resize-none transition-colors"
-          />
-        </div>
+        {error && (
+          <p className="text-sm text-red-600">{error}</p>
+        )}
 
-        {/* Cover Image URL */}
-        <div>
-          <label className="block text-sm font-medium text-text mb-1.5">封面图片 URL</label>
-          <input
-            type="text"
-            value={coverImageUrl}
-            onChange={(e) => setCoverImageUrl(e.target.value)}
-            placeholder="https://example.com/image.jpg"
-            className="w-full h-9 px-4 rounded-lg border border-border bg-white text-sm text-text placeholder:text-text-muted focus:outline-none focus:border-primary transition-colors"
-          />
-        </div>
-
-        {/* Categories */}
-        <div>
-          <label className="block text-sm font-medium text-text mb-1.5">分类</label>
-          <div className="border border-border rounded-lg p-3 max-h-48 overflow-y-auto">
-            {categories.length === 0 ? (
-              <p className="text-sm text-text-muted">暂无分类</p>
-            ) : (
-              <CategoryCheckboxTree
-                categories={categories}
-                selected={categoryIds}
-                onChange={setCategoryIds}
-              />
-            )}
-          </div>
-        </div>
-
-        {/* Tags */}
-        <div>
-          <label className="block text-sm font-medium text-text mb-1.5">标签</label>
-          <div className="flex flex-wrap gap-2">
-            {tags.length === 0 ? (
-              <p className="text-sm text-text-muted">暂无标签</p>
-            ) : (
-              tags.map((tag) => (
-                <button
-                  key={tag.id}
-                  onClick={() => toggleTag(tag.id)}
-                  className={`px-3 py-1 rounded-full text-xs font-medium border transition-colors ${
-                    tagIds.includes(tag.id)
-                      ? 'bg-primary text-white border-primary'
-                      : 'bg-white text-text-secondary border-border hover:border-primary hover:text-primary'
-                  }`}
-                >
-                  {tag.name}
-                </button>
-              ))
-            )}
-          </div>
-        </div>
-
-        {/* Save */}
-        <div className="pt-2">
-          <button
-            onClick={handleSave}
-            disabled={saving}
-            className="inline-flex items-center gap-2 px-5 py-2.5 bg-primary text-white text-sm font-medium rounded-lg hover:bg-primary-hover disabled:opacity-50 transition-colors"
-          >
-            <Save size={16} />
-            {saving ? '保存中...' : '保存草稿'}
-          </button>
-        </div>
+        {/* CTA */}
+        <button
+          onClick={handleCreate}
+          disabled={creating}
+          className="w-full flex items-center justify-center gap-2 h-12 bg-primary text-white text-base font-semibold rounded-lg hover:bg-primary-hover disabled:opacity-60 transition-colors"
+        >
+          {creating ? (
+            <>
+              <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+              创建中…
+            </>
+          ) : (
+            <>
+              开始写作
+              <ArrowRight size={18} />
+            </>
+          )}
+        </button>
       </div>
+
+      <p className="text-center text-xs text-text-muted mt-4">
+        按 <kbd className="px-1.5 py-0.5 rounded border border-border text-text-secondary font-mono text-xs">Enter</kbd> 快速开始
+      </p>
     </div>
   );
 }

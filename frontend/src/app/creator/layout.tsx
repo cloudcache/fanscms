@@ -33,6 +33,7 @@ import {
   FileUp,
   Menu,
   X,
+  Zap,
 } from 'lucide-react';
 
 const CREATOR_ROLES = ['creator', 'editor', 'admin', 'super_admin'];
@@ -43,23 +44,46 @@ type NavItem =
       type?: undefined;
       href: string;
       label: string;
-      icon: React.ComponentType<{ size?: number; strokeWidth?: number }>;
+      icon: React.ComponentType<{ size?: number; strokeWidth?: number; className?: string }>;
       permissionCode?: string;
+      isCta?: boolean;
     }
   | { type: 'divider'; label: string };
 
+// ── Three main lines, then site utilities ─────────────────────────────────────
+//
+//  发布中心  — content creation closed loop (write → set → publish → preview)
+//  变现中心  — subscription plans + earnings + withdrawal + payment settings
+//  成长中心  — traffic analytics + content performance + plan status / upgrade
+//  ──────────
+//  站点外观  — themes, marketplace, templates
+//  站点设置  — all settings (domain, seo, social …)
+//
 const NAV_ITEMS: NavItem[] = [
-  { href: '/creator', label: '数据概览', icon: BarChart3 },
-  { type: 'divider', label: '内容' },
+  // ── 发布中心 ──────────────────────────────────────────────────────────────
+  { type: 'divider', label: '发布' },
+  { href: '/creator/contents/new', label: '写文章', icon: PenLine, isCta: true },
   { href: '/creator/contents', label: '全部内容', icon: FileText, permissionCode: 'menu.creator.contents.list' },
-  { href: '/creator/contents/new', label: '写文章', icon: PenLine },
   { href: '/creator/taxonomy', label: '分类与标签', icon: FolderTree, permissionCode: 'menu.creator.taxonomy' },
-  { href: '/creator/stats', label: '数据分析', icon: TrendingUp },
+
+  // ── 变现中心 ──────────────────────────────────────────────────────────────
+  { type: 'divider', label: '变现' },
+  { href: '/creator/visitor-plans', label: '订阅方案', icon: Users, permissionCode: 'menu.creator.visitor_plans' },
+  { href: '/creator/earnings', label: '收益中心', icon: Wallet },
+  { href: '/creator/settings/payment', label: '支付设置', icon: CreditCard, permissionCode: 'menu.creator.settings.payment' },
+
+  // ── 成长中心 ──────────────────────────────────────────────────────────────
+  { type: 'divider', label: '成长' },
+  { href: '/creator/stats', label: '数据中心', icon: BarChart3 },
+  { href: '/creator/settings/billing', label: '套餐升级', icon: Zap, permissionCode: 'menu.creator.settings.billing' },
+
+  // ── 站点外观 ──────────────────────────────────────────────────────────────
   { type: 'divider', label: '外观' },
   { href: '/creator/themes', label: '主题管理', icon: Palette },
   { href: '/creator/themes/marketplace', label: '主题市场', icon: Store, permissionCode: 'menu.creator.themes.marketplace' },
   { href: '/creator/templates', label: '模板编辑', icon: FileCode, permissionCode: 'menu.creator.templates' },
-  { href: '/creator/imports', label: '内容导入', icon: FileUp, permissionCode: 'menu.creator.imports' },
+
+  // ── 站点设置 ──────────────────────────────────────────────────────────────
   { type: 'divider', label: '设置' },
   { href: '/creator/settings', label: '基本设置', icon: Settings },
   { href: '/creator/settings/design', label: '外观设计', icon: Palette, permissionCode: 'menu.creator.settings.design' },
@@ -68,11 +92,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: '/creator/settings/seo', label: 'SEO', icon: TrendingUp },
   { href: '/creator/settings/social', label: '社交链接', icon: Share2 },
   { href: '/creator/settings/integrations', label: '集成', icon: Plug },
-  { href: '/creator/settings/billing', label: '套餐管理', icon: CreditCard, permissionCode: 'menu.creator.settings.billing' },
-  { type: 'divider', label: '变现' },
-  { href: '/creator/visitor-plans', label: '访客订阅', icon: Users, permissionCode: 'menu.creator.visitor_plans' },
-  { href: '/creator/earnings', label: '收益与提现', icon: TrendingUp },
-  { href: '/creator/settings/payment', label: '支付设置', icon: Wallet, permissionCode: 'menu.creator.settings.payment' },
+  { href: '/creator/imports', label: '内容导入', icon: FileUp, permissionCode: 'menu.creator.imports' },
 ];
 
 export default function CreatorLayout({ children }: { children: React.ReactNode }) {
@@ -98,7 +118,6 @@ export default function CreatorLayout({ children }: { children: React.ReactNode 
     }
   }, [isLoading, user, router]);
 
-  // Close sidebar on route change
   useEffect(() => {
     closeSidebar();
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -169,6 +188,12 @@ export default function CreatorLayout({ children }: { children: React.ReactNode 
   }
 
   function isActive(href: string) {
+    // "写文章" new page: only exact match (so /creator/contents doesn't highlight it)
+    if (href === '/creator/contents/new') return pathname === '/creator/contents/new';
+    // content list: match /creator/contents but not /new
+    if (href === '/creator/contents') {
+      return pathname.startsWith('/creator/contents') && pathname !== '/creator/contents/new';
+    }
     if (href === '/creator') return pathname === '/creator';
     return pathname.startsWith(href);
   }
@@ -194,6 +219,7 @@ export default function CreatorLayout({ children }: { children: React.ReactNode 
           sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
         }`}
       >
+        {/* Brand */}
         <div className="h-14 flex items-center justify-between px-5 border-b border-border shrink-0">
           <Link href="/creator" className="text-lg font-bold text-text tracking-tight" onClick={closeSidebar}>
             创作者中心
@@ -211,28 +237,48 @@ export default function CreatorLayout({ children }: { children: React.ReactNode 
           {navForRender.map((item) => {
             if (item.type === 'divider') {
               return (
-                <div key={`divider-${item.label}`} className="mt-3 mb-2">
-                  <div className="border-t border-border" />
-                  <span className="block px-3 pt-2 text-xs font-semibold text-text-muted uppercase tracking-wider">
+                <div key={`divider-${item.label}`} className="mt-4 mb-1.5">
+                  <span className="block px-3 text-xs font-semibold text-text-muted uppercase tracking-wider">
                     {item.label}
                   </span>
                 </div>
               );
             }
+
             const Icon = item.icon;
             const active = isActive(item.href);
+
+            // Primary CTA: 写文章 — full-width filled button style
+            if (item.isCta) {
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  onClick={closeSidebar}
+                  className={`flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-semibold mb-2 transition-colors ${
+                    active
+                      ? 'bg-primary text-white shadow-sm'
+                      : 'bg-primary/10 text-primary hover:bg-primary hover:text-white'
+                  }`}
+                >
+                  <Icon size={16} strokeWidth={2.5} />
+                  <span>{item.label}</span>
+                </Link>
+              );
+            }
+
             return (
               <Link
                 key={item.href}
                 href={item.href}
                 onClick={closeSidebar}
-                className={`flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors mb-0.5 ${
+                className={`flex items-center gap-3 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors mb-0.5 ${
                   active
                     ? 'bg-bg-secondary text-primary border-l-2 border-primary -ml-0.5'
                     : 'text-text-secondary hover:bg-bg-secondary hover:text-text'
                 }`}
               >
-                <Icon size={18} strokeWidth={active ? 2 : 1.5} />
+                <Icon size={16} strokeWidth={active ? 2 : 1.5} />
                 <span>{item.label}</span>
               </Link>
             );
@@ -240,15 +286,17 @@ export default function CreatorLayout({ children }: { children: React.ReactNode 
 
           {isAdmin && (
             <>
-              <div className="mt-3 mb-2">
-                <div className="border-t border-border" />
+              <div className="mt-4 mb-1.5">
+                <span className="block px-3 text-xs font-semibold text-text-muted uppercase tracking-wider">
+                  管理
+                </span>
               </div>
               <Link
                 href="/admin"
                 onClick={closeSidebar}
-                className="flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium text-text-secondary hover:bg-bg-secondary hover:text-text transition-colors"
+                className="flex items-center gap-3 px-3 py-1.5 rounded-lg text-sm font-medium text-text-secondary hover:bg-bg-secondary hover:text-text transition-colors"
               >
-                <Shield size={18} strokeWidth={1.5} />
+                <Shield size={16} strokeWidth={1.5} />
                 <span>管理后台</span>
               </Link>
             </>
