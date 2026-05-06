@@ -131,7 +131,7 @@ export default function CreatorDashboardPage() {
 
       {/* Three-line shortcut cards */}
       <div className="grid sm:grid-cols-3 gap-4">
-        {/* 发布 */}
+        {/* 发布闭环: 写 → 设元数据 → 发布 → 看到站点 */}
         <div className="bg-white rounded-xl border border-border p-5 space-y-3">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-lg bg-primary/10 flex items-center justify-center">
@@ -150,6 +150,10 @@ export default function CreatorDashboardPage() {
             </Link>
             <Link href="/creator/taxonomy" className="flex items-center justify-between text-text-secondary hover:text-primary transition-colors group py-0.5">
               <span>分类与标签</span>
+              <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
+            </Link>
+            <Link href="/creator/imports" className="flex items-center justify-between text-text-secondary hover:text-primary transition-colors group py-0.5">
+              <span>内容导入</span>
               <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
             </Link>
           </div>
@@ -179,7 +183,7 @@ export default function CreatorDashboardPage() {
           </div>
         </div>
 
-        {/* 成长 */}
+        {/* 成长闭环: 看流量数据 → SEO 优化 → 套餐升级 → 解锁更多能力 */}
         <div className="bg-white rounded-xl border border-border p-5 space-y-3">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-lg bg-purple-50 flex items-center justify-center">
@@ -192,8 +196,8 @@ export default function CreatorDashboardPage() {
               <span>数据中心</span>
               <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
             </Link>
-            <Link href="/creator/stats" className="flex items-center justify-between text-text-secondary hover:text-primary transition-colors group py-0.5">
-              <span>内容表现</span>
+            <Link href="/creator/settings/seo" className="flex items-center justify-between text-text-secondary hover:text-primary transition-colors group py-0.5">
+              <span>SEO 优化</span>
               <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
             </Link>
             <Link href="/creator/settings/billing" className="flex items-center justify-between text-text-secondary hover:text-primary transition-colors group py-0.5">

@@ -133,9 +133,33 @@ export default function CreatorEarningsPage() {
     );
   }
 
+  // 变现闭环上游入口：未配置任何订阅方案 → 余额必为零 → 提示创建订阅。
+  // 这一行避免了"看到 0 不知道从哪开始挣"的死胡同。
+  const showOnboardingHint =
+    earnings && earnings.total_earned_ling === 0 && records.length === 0 && withdrawals.length === 0;
+
   return (
     <div className="max-w-3xl space-y-6">
       <h1 className="text-2xl font-bold text-text">收益中心</h1>
+
+      {showOnboardingHint && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex items-start gap-3">
+          <Info size={18} className="text-amber-600 mt-0.5 shrink-0" />
+          <div className="flex-1 text-sm">
+            <p className="text-text font-medium mb-1">还没有收益记录</p>
+            <p className="text-text-secondary mb-2">
+              收益的源头是 <strong>订阅方案</strong> 与 <strong>付费内容</strong>。
+              先在订阅方案里设置好读者付费规则，开通后系统会自动结算到你的余额。
+            </p>
+            <a
+              href="/creator/visitor-plans"
+              className="inline-flex items-center gap-1 text-sm font-medium text-amber-700 hover:underline"
+            >
+              前往订阅方案 →
+            </a>
+          </div>
+        </div>
+      )}
 
       {/* ── 余额卡片 ──────────────────────────────────────────────────────── */}
       {earnings && (

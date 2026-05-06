@@ -99,6 +99,10 @@ export default function CreatorEditContentPage() {
   const router = useRouter();
   const id = params.id as string;
 
+  // Site URL — used by the "访问站点" loop-closing CTA after publish.
+  // Resolved once on mount via the tenant info endpoint.
+  const [siteURL, setSiteURL] = useState<string>('');
+
   const [content, setContent] = useState<Content | null>(null);
   const [markdown, setMarkdown] = useState('');
   const [loading, setLoading] = useState(true);
@@ -178,6 +182,15 @@ export default function CreatorEditContentPage() {
         // Load visitor plans for paid content tags
         api.creatorGetVisitorPlans()
           .then((res) => { if (!cancelled) setVisitorPlans(res.data || []); })
+          .catch(() => {});
+
+        // Resolve the live site URL so "访问站点" works after publish.
+        api.creatorGetSite()
+          .then((res) => {
+            if (cancelled) return;
+            const t = (res as { data: { default_site_url?: string } }).data;
+            if (t.default_site_url) setSiteURL(t.default_site_url);
+          })
           .catch(() => {});
       } catch (err) {
         console.error('Failed to load content:', err);
@@ -353,6 +366,21 @@ export default function CreatorEditContentPage() {
         </div>
 
         <div className="flex items-center gap-2">
+          {/* 发布闭环最后一环：发布完成 → 访问站点。
+              published 状态下永远显示访问入口，强化「写完能立刻看到」的反馈。 */}
+          {content.status === 'published' && siteURL && (
+            <a
+              href={`${siteURL.replace(/\/$/, '')}/${content.slug}/`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-primary text-primary hover:bg-primary/5 transition-colors"
+              title="在新标签打开公开页面"
+            >
+              <Eye size={13} />
+              访问站点
+            </a>
+          )}
+
           {transitions.map((t) => (
             <button
               key={t.status}

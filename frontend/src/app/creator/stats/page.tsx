@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
-import type { CreatorStats, CreatorPlanInfo, CreatorPermissions, Content, ApiResponse } from '@/types';
+import type { CreatorStats, CreatorPlanInfo, CreatorPermissions, Content, Tenant, ApiResponse } from '@/types';
 import {
   Eye,
   Heart,
@@ -17,7 +17,145 @@ import {
   AlertCircle,
   CheckCircle,
   XCircle,
+  Save,
+  Loader2,
 } from 'lucide-react';
+
+// ── Analytics integration card ───────────────────────────────────────────────
+//
+// Folded in from the now-removed /creator/settings/integrations page.
+// Living inside the growth center keeps the closed loop tight: the analytics
+// data the creator looks at every day comes from the same place where they
+// configure where it's pulled from.
+
+function AnalyticsConfigCard() {
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState('');
+  const [errorFlag, setErrorFlag] = useState(false);
+
+  const [gaId, setGaId] = useState('');
+  const [umamiUrl, setUmamiUrl] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = (await api.creatorGetSite()) as ApiResponse<Tenant>;
+        if (cancelled) return;
+        const settings = res.data.settings ? JSON.parse(res.data.settings) : {};
+        const a = settings.analytics || {};
+        setGaId(a.ga_id || '');
+        setUmamiUrl(a.umami_url || '');
+      } catch {
+        if (!cancelled) {
+          setErrorFlag(true);
+          setMessage('加载流量分析配置失败');
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  async function handleSave() {
+    setSaving(true);
+    setMessage('');
+    setErrorFlag(false);
+    try {
+      const res = (await api.creatorGetSite()) as ApiResponse<Tenant>;
+      const settings = res.data.settings ? JSON.parse(res.data.settings) : {};
+      settings.analytics = { ga_id: gaId.trim(), umami_url: umamiUrl.trim() };
+      await api.creatorUpdateSite({ settings: JSON.stringify(settings) });
+      setMessage('保存成功，下一次构建生效');
+    } catch (err: unknown) {
+      setErrorFlag(true);
+      setMessage('保存失败：' + (err instanceof Error ? err.message : '未知错误'));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const configured = !!(gaId || umamiUrl);
+
+  return (
+    <div className="bg-white rounded-xl border border-border p-6">
+      <div className="flex items-start gap-4 mb-5">
+        <div className="w-12 h-12 rounded-xl bg-blue-50 flex items-center justify-center shrink-0">
+          <Globe size={24} className="text-blue-500" />
+        </div>
+        <div className="flex-1">
+          <div className="flex items-center gap-2 mb-1">
+            <h3 className="font-semibold text-text">流量分析</h3>
+            {configured ? (
+              <span className="text-xs text-green-700 bg-green-50 border border-green-200 px-2 py-0.5 rounded-full">
+                已接入
+              </span>
+            ) : (
+              <span className="text-xs text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+                待配置
+              </span>
+            )}
+          </div>
+          <p className="text-sm text-text-secondary">
+            接入 Google Analytics 或 Umami 后即可在站点上跟踪 PV/UV、热门内容和付费转化漏斗。
+          </p>
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="flex items-center justify-center h-24 text-text-muted">
+          <Loader2 size={16} className="animate-spin mr-2" />
+          加载中…
+        </div>
+      ) : (
+        <>
+          <div className="grid sm:grid-cols-2 gap-4 mb-4">
+            <div>
+              <label className="block text-sm font-medium text-text mb-1">Google Analytics ID</label>
+              <input
+                type="text"
+                value={gaId}
+                onChange={(e) => setGaId(e.target.value)}
+                placeholder="G-XXXXXXXXXX"
+                className="w-full h-9 px-3 rounded-lg border border-border bg-white text-sm focus:outline-none focus:border-primary"
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-text mb-1">Umami 脚本 URL</label>
+              <input
+                type="url"
+                value={umamiUrl}
+                onChange={(e) => setUmamiUrl(e.target.value)}
+                placeholder="https://analytics.example.com/script.js"
+                className="w-full h-9 px-3 rounded-lg border border-border bg-white text-sm focus:outline-none focus:border-primary"
+              />
+            </div>
+          </div>
+
+          {message && (
+            <p className={`text-sm mb-3 ${errorFlag ? 'text-red-600' : 'text-green-600'}`}>{message}</p>
+          )}
+
+          <div className="flex items-center gap-3">
+            <button
+              onClick={handleSave}
+              disabled={saving}
+              className="inline-flex items-center gap-2 px-4 py-2 bg-primary text-white text-sm font-medium rounded-lg hover:bg-primary-hover disabled:opacity-50 transition-colors"
+            >
+              {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+              保存
+            </button>
+            {configured && (
+              <p className="text-xs text-text-muted">配置后下一次构建即注入到站点 head</p>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -179,62 +317,12 @@ export default function CreatorStatsPage() {
         </div>
       </section>
 
-      {/* ── 二. 站点流量 ─────────────────────────────────────────────────── */}
+      {/* ── 二. 站点流量 (含流量分析配置) ─────────────────────────────────── */}
       <section>
         <div className="flex items-center justify-between mb-3">
           <h2 className="text-sm font-semibold text-text-muted uppercase tracking-wider">站点流量</h2>
-          <Link
-            href="/creator/settings/integrations"
-            className="flex items-center gap-1 text-xs text-primary hover:underline"
-          >
-            配置流量分析
-            <ArrowRight size={12} />
-          </Link>
         </div>
-
-        <div className="bg-white rounded-xl border border-border p-6">
-          <div className="flex items-start gap-4">
-            <div className="w-12 h-12 rounded-xl bg-blue-50 flex items-center justify-center shrink-0">
-              <Globe size={24} className="text-blue-500" />
-            </div>
-            <div className="flex-1">
-              <h3 className="font-semibold text-text mb-1">接入流量分析工具</h3>
-              <p className="text-sm text-text-secondary mb-4">
-                接入 Umami、Plausible 或 Google Analytics 后，可在此查看 PV/UV 趋势、热门内容、流量来源及付费转化率。
-              </p>
-              <div className="grid sm:grid-cols-3 gap-3">
-                {[
-                  { name: 'PV / UV 趋势', icon: TrendingUp, desc: '每日页面访问及独立访客' },
-                  { name: '热门内容 Top 10', icon: BarChart3, desc: '访问量最高的文章排行' },
-                  { name: '付费转化率', icon: Zap, desc: '订阅转化漏斗数据' },
-                ].map((item) => {
-                  const Icon = item.icon;
-                  return (
-                    <div
-                      key={item.name}
-                      className="flex items-start gap-2 p-3 rounded-lg bg-bg-secondary border border-border"
-                    >
-                      <Icon size={16} className="text-text-muted mt-0.5 shrink-0" />
-                      <div>
-                        <p className="text-xs font-semibold text-text">{item.name}</p>
-                        <p className="text-xs text-text-muted">{item.desc}</p>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-              <div className="mt-4">
-                <Link
-                  href="/creator/settings/integrations"
-                  className="inline-flex items-center gap-2 px-4 py-2 bg-primary text-white text-sm font-medium rounded-lg hover:bg-primary-hover transition-colors"
-                >
-                  前往集成设置
-                  <ArrowRight size={14} />
-                </Link>
-              </div>
-            </div>
-          </div>
-        </div>
+        <AnalyticsConfigCard />
       </section>
 
       {/* ── 三. 内容表现 ─────────────────────────────────────────────────── */}

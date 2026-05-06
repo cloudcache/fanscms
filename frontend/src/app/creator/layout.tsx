@@ -59,22 +59,35 @@ type NavItem =
 //  站点外观  — themes, marketplace, templates
 //  站点设置  — all settings (domain, seo, social …)
 //
+// Three closed-loop architecture (see docs/platform-theme-review-and-creator-strategy.md):
+//
+//   发布闭环  Write  → Set metadata → Publish → Visit live site
+//   变现闭环  Plans  → Earnings → Withdraw → Payment settings
+//   成长闭环  Stats  → SEO tuning → Plan upgrade → Higher capabilities
+//
+// Settings/integrations was redundant with stats (analytics integration is
+// the same data path), so it's been folded into the data center. Settings/
+// design duplicated theme management and was removed. SEO moved into 成长
+// because it's a growth lever, not a one-shot config. Imports moved into
+// 发布 because it IS a way to publish.
 const NAV_ITEMS: NavItem[] = [
-  // ── 发布中心 ──────────────────────────────────────────────────────────────
+  // ── 发布闭环 ──────────────────────────────────────────────────────────────
   { type: 'divider', label: '发布' },
   { href: '/creator/contents/new', label: '写文章', icon: PenLine, isCta: true },
   { href: '/creator/contents', label: '全部内容', icon: FileText, permissionCode: 'menu.creator.contents.list' },
   { href: '/creator/taxonomy', label: '分类与标签', icon: FolderTree, permissionCode: 'menu.creator.taxonomy' },
+  { href: '/creator/imports', label: '内容导入', icon: FileUp, permissionCode: 'menu.creator.imports' },
 
-  // ── 变现中心 ──────────────────────────────────────────────────────────────
+  // ── 变现闭环 ──────────────────────────────────────────────────────────────
   { type: 'divider', label: '变现' },
   { href: '/creator/visitor-plans', label: '订阅方案', icon: Users, permissionCode: 'menu.creator.visitor_plans' },
   { href: '/creator/earnings', label: '收益中心', icon: Wallet },
   { href: '/creator/settings/payment', label: '支付设置', icon: CreditCard, permissionCode: 'menu.creator.settings.payment' },
 
-  // ── 成长中心 ──────────────────────────────────────────────────────────────
+  // ── 成长闭环 ──────────────────────────────────────────────────────────────
   { type: 'divider', label: '成长' },
   { href: '/creator/stats', label: '数据中心', icon: BarChart3 },
+  { href: '/creator/settings/seo', label: 'SEO', icon: TrendingUp },
   { href: '/creator/settings/billing', label: '套餐升级', icon: Zap, permissionCode: 'menu.creator.settings.billing' },
 
   // ── 站点外观 ──────────────────────────────────────────────────────────────
@@ -86,13 +99,9 @@ const NAV_ITEMS: NavItem[] = [
   // ── 站点设置 ──────────────────────────────────────────────────────────────
   { type: 'divider', label: '设置' },
   { href: '/creator/settings', label: '基本设置', icon: Settings },
-  { href: '/creator/settings/design', label: '外观设计', icon: Palette, permissionCode: 'menu.creator.settings.design' },
   { href: '/creator/settings/navigation', label: '导航菜单', icon: Navigation },
   { href: '/creator/settings/domain', label: '域名管理', icon: Globe, permissionCode: 'menu.creator.settings.domain' },
-  { href: '/creator/settings/seo', label: 'SEO', icon: TrendingUp },
   { href: '/creator/settings/social', label: '社交链接', icon: Share2 },
-  { href: '/creator/settings/integrations', label: '集成', icon: Plug },
-  { href: '/creator/imports', label: '内容导入', icon: FileUp, permissionCode: 'menu.creator.imports' },
 ];
 
 export default function CreatorLayout({ children }: { children: React.ReactNode }) {
