@@ -264,6 +264,9 @@ CREATE TABLE IF NOT EXISTS `contents` (
     `language`        VARCHAR(16)     NOT NULL DEFAULT 'zh',
     `version`         INT UNSIGNED    NOT NULL DEFAULT 1,
     `seo_meta`        JSON            NULL,
+    -- Theme fallback architecture P0 (migration 026):
+    `layout`          VARCHAR(64)     NULL DEFAULT NULL COMMENT 'Hugo front matter layout',
+    `meta_json`       TEXT            NULL DEFAULT NULL COMMENT '主题特定 front matter (JSON)',
     `published_at`    DATETIME        NULL DEFAULT NULL,
     `scheduled_at`    DATETIME        NULL DEFAULT NULL,
     `expired_at`      DATETIME        NULL DEFAULT NULL,
@@ -762,6 +765,8 @@ CREATE TABLE IF NOT EXISTS `build_jobs` (
     `pages_built`    INT UNSIGNED DEFAULT 0,
     `output_commit`  VARCHAR(40)  NULL COMMENT '构建使用的实际 commit',
     `error_log`      TEXT         NULL COMMENT '错误详情',
+    -- Theme fallback architecture P0 (migration 026):
+    `diagnostics_json` TEXT       NULL COMMENT '构建诊断报告（兜底层、空白页、缺翻译等）',
     `error_file`     VARCHAR(255) NULL COMMENT '出错的文件路径',
     `error_line`     INT UNSIGNED NULL COMMENT '出错的行号',
     `retry_count`    TINYINT UNSIGNED NOT NULL DEFAULT 0,
@@ -1143,6 +1148,29 @@ CREATE TABLE IF NOT EXISTS `caddy_apply_log` (
     KEY `idx_caddy_apply_log_site`    (`caddy_site_state_id`),
     KEY `idx_caddy_apply_log_created` (`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- auto_generated_pages  (Theme fallback architecture P0 — migration 026)
+-- Tracks pages auto-created by the build pipeline as fallbacks. Currently
+-- only multi-language stub pages — when site declares language X but a
+-- content lacks an X translation, the exporter emits a noindex placeholder
+-- pointing readers to the canonical version.
+-- ─────────────────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS `auto_generated_pages` (
+    `id`              BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+    `tenant_id`       BIGINT UNSIGNED NOT NULL,
+    `reason`          ENUM('lang_fallback') NOT NULL COMMENT '兜底原因；P0 仅 lang_fallback',
+    `slug`            VARCHAR(255) NOT NULL,
+    `language`        VARCHAR(16) NOT NULL,
+    `canonical_lang`  VARCHAR(16) NULL DEFAULT NULL,
+    `canonical_url`   VARCHAR(512) NULL DEFAULT NULL,
+    `build_id`        BIGINT UNSIGNED NULL DEFAULT NULL,
+    `created_at`      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX `idx_tenant_reason` (`tenant_id`, `reason`),
+    INDEX `idx_slug_lang`     (`slug`, `language`),
+    INDEX `idx_build`         (`build_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自动生成的兜底页面：多语言降级 stub 跟踪表';
 
 
 -- ═════════════════════════════════════════════════════════════════════════════

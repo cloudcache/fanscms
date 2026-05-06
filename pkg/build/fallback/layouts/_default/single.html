@@ -1,0 +1,31 @@
+{{- /*
+  CMS fallback single layout — minimal article rendering.
+  Theme should normally override this; only used when theme provides nothing.
+*/ -}}
+{{ define "main" }}
+<article class="cms-fb-single">
+  <header class="cms-fb-single-head">
+    <h1>{{ .Title }}</h1>
+    {{ with .Description }}<p class="cms-fb-single-desc">{{ . }}</p>{{ end }}
+    <div class="cms-fb-single-meta">
+      {{ with .Params.author.name }}<span>{{ . }}</span>{{ end }}
+      {{ if not .Date.IsZero }}<time datetime="{{ .Date.Format "2006-01-02T15:04:05Z07:00" }}">{{ .Date.Format "2006-01-02" }}</time>{{ end }}
+      {{ with .ReadingTime }}<span>{{ . }} min read</span>{{ end }}
+    </div>
+  </header>
+
+  {{ with (.Params.image | default .Params.cover.image) }}
+  <figure class="cms-fb-single-cover"><img src="{{ . }}" alt="{{ $.Title }}" /></figure>
+  {{ end }}
+
+  <div class="cms-fb-single-body">
+    {{ .Content }}
+  </div>
+
+  {{ with .GetTerms "tags" }}
+  <div class="cms-fb-single-tags">
+    {{ range . }}<a href="{{ .RelPermalink }}">#{{ .Title }}</a>{{ end }}
+  </div>
+  {{ end }}
+</article>
+{{ end }}

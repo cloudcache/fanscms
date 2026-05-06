@@ -39,6 +39,13 @@ type UpdateContentRequest struct {
 	RenderMode    string          `json:"render_mode" binding:"omitempty,oneof=static dynamic hybrid markdown"`
 	Language      string          `json:"language"`
 	Visibility    string          `json:"visibility" binding:"omitempty,oneof=public login_required subscribed subscribers_only subscription_required tier_required purchased hidden"`
+	// Layout — Hugo front matter layout slug (theme-specific layout).
+	// nil = no change; "" = clear (use Hugo's default lookup chain).
+	// See docs/theme-fallback-architecture.md §4.5.
+	Layout       *string         `json:"layout"`
+	// MetaJSON — theme-specific front matter passthrough (JSON object).
+	// nil = no change; empty = clear.
+	MetaJSON     *string         `json:"meta_json"`
 	SEOMeta       json.RawMessage `json:"seo_meta"`
 	AccessPolicy  json.RawMessage `json:"access_policy"`
 	CategoryIDs   *[]uint         `json:"category_ids"`

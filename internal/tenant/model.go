@@ -307,7 +307,8 @@ type UpdateDesignRequest struct {
 	CustomCSS   *string `json:"custom_css"`
 }
 
-// UpdateNavigationRequest is the body for PUT /creator/site/navigation
+// UpdateNavigationRequest is the body for PUT /creator/site/navigation.
+// Legacy single-language API: writes to settings.navigation.main.<primary>.
 type UpdateNavigationRequest struct {
 	Navigation []NavigationItem `json:"navigation" binding:"required"`
 }
@@ -315,6 +316,32 @@ type UpdateNavigationRequest struct {
 type NavigationItem struct {
 	Label string `json:"label" binding:"required,max=64"`
 	URL   string `json:"url"   binding:"required,max=512,nav_url"`
+}
+
+// MenuItemPayload is one entry in the multi-language menu config.
+// Mirrors build.MenuItem JSON shape so the build pipeline reads
+// settings.navigation directly.
+type MenuItemPayload struct {
+	Name   string                 `json:"name"   binding:"required,max=64"`
+	URL    string                 `json:"url"    binding:"required,max=512,nav_url"`
+	Weight int                    `json:"weight,omitempty"`
+	Params map[string]interface{} `json:"params,omitempty"`
+}
+
+// UpdateMenusRequest is the body for PUT /creator/site/menus —
+// the multi-language version of UpdateNavigation.
+//
+// Shape: { menuName: { lang: [items] } }.
+//
+// Three-state semantics applied per (menu,lang):
+//
+//   * absent              → fall back to default lang or auto-construct
+//   * empty array         → respect creator's "no menu in this language"
+//   * non-empty array     → use as-is
+//
+// See docs/theme-fallback-architecture.md §4.3.
+type UpdateMenusRequest struct {
+	Menus map[string]map[string][]MenuItemPayload `json:"menus" binding:"required"`
 }
 
 // NavURLValidator is a custom validator that rejects javascript: and data: URLs.

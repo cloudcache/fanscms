@@ -1,0 +1,21 @@
+{{- /*
+  Chrome partial-translation notice — rendered at the top of the body when the
+  current page's language is in the "partial chrome" set, i.e. site declares
+  this language but the theme provides no native i18n dictionary for it.
+
+  Driven by data/cms_runtime.json.partial_chrome_langs (written by exporter).
+  When theme uses its own baseof and never calls this, Layer 4 post-processor
+  injects an equivalent.
+*/ -}}
+{{- $rt := .Site.Data.cms_runtime -}}
+{{- if $rt -}}
+{{- $cur := "" -}}
+{{- with .Site.Language -}}{{- $cur = .Lang -}}{{- end -}}
+{{- if and $cur (in $rt.partial_chrome_langs $cur) -}}
+<div class="cms-chrome-notice" role="status">
+  <span class="cms-chrome-notice-icon">ℹ</span>
+  <span>{{ i18n "chrome_partial_translation_notice" | default "当前主题对此语言支持不完整" }}</span>
+  <button type="button" onclick="this.parentElement.remove()" aria-label="dismiss">×</button>
+</div>
+{{- end -}}
+{{- end -}}

@@ -1,0 +1,53 @@
+{{- /*
+  CMS fallback homepage — only used when theme provides no index.html.
+  Renders a hero (from site params), recent posts grid and a category cloud.
+*/ -}}
+{{ define "main" }}
+<section class="cms-fb-home">
+
+  <header class="cms-fb-hero">
+    <h1>{{ .Site.Title }}</h1>
+    {{ with .Site.Params.tagline }}<p class="cms-fb-tagline">{{ . }}</p>{{ end }}
+    {{ with .Site.Params.description }}<p class="cms-fb-desc">{{ . }}</p>{{ end }}
+  </header>
+
+  {{ $recent := where (where site.RegularPages "Type" "in" (slice "post" "article" "posts" "articles")) "Draft" false }}
+  {{ if not $recent }}{{ $recent = where site.RegularPages "Draft" false }}{{ end }}
+
+  {{ if $recent }}
+  <section class="cms-fb-section">
+    <h2 class="cms-fb-section-title">{{ i18n "recent_posts" | default "最近文章" }}</h2>
+    <div class="cms-fb-grid">
+      {{ range first 9 $recent.ByDate.Reverse }}
+        {{ if (templates.Exists "partials/article-card.html") }}
+          {{ partial "article-card.html" . }}
+        {{ else if (templates.Exists "partials/post-card.html") }}
+          {{ partial "post-card.html" . }}
+        {{ else }}
+          <article class="cms-fb-card">
+            <a href="{{ .RelPermalink }}">
+              {{ with (.Params.image | default .Params.cover.image) }}<img src="{{ . }}" alt="" loading="lazy" />{{ end }}
+              <h3>{{ .Title }}</h3>
+              {{ with .Description }}<p>{{ truncate 120 . }}</p>{{ end }}
+              <span class="cms-fb-meta">{{ if not .Date.IsZero }}{{ .Date.Format "2006-01-02" }}{{ end }}</span>
+            </a>
+          </article>
+        {{ end }}
+      {{ end }}
+    </div>
+  </section>
+  {{ end }}
+
+  {{ if .Site.Taxonomies.categories }}
+  <section class="cms-fb-section">
+    <h2 class="cms-fb-section-title">{{ i18n "categories" | default "分类" }}</h2>
+    <ul class="cms-fb-tag-cloud">
+      {{ range $term, $pages := .Site.Taxonomies.categories }}
+      <li><a href="/categories/{{ $term }}/">{{ $term | humanize | title }} <span>({{ len $pages }})</span></a></li>
+      {{ end }}
+    </ul>
+  </section>
+  {{ end }}
+
+</section>
+{{ end }}

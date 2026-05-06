@@ -115,6 +115,10 @@ type ContentRecord struct {
 	Visibility    string
 	RequiredTier  string
 	Language      string
+	// Layout — Hugo front matter "layout" value. See docs §4.5.
+	Layout        string
+	// MetaJSON — theme-specific front matter passthrough (JSON object string).
+	MetaJSON      string
 	Version       int
 	PublishedAt   *time.Time
 	UpdatedAt     time.Time

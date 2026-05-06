@@ -574,6 +574,8 @@ func mqPayloadToPreFetched(p *mq.BuildPayload) *render.PreFetchedData {
 			Visibility:    c.Visibility,
 			RequiredTier:  c.RequiredTier,
 			Language:      c.Language,
+			Layout:        c.Layout,
+			MetaJSON:      c.MetaJSON,
 			Version:       c.Version,
 			PublishedAt:   c.PublishedAt,
 			UpdatedAt:     c.UpdatedAt,

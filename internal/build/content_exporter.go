@@ -201,6 +201,20 @@ func ExportToHugo(opts ExportOptions) error {
 		}
 	}
 
+	// 7. Auto-generated section / taxonomy term _index.md files.
+	// Without these, Hugo refuses to render /posts/, /categories/<x>/ etc.
+	// See docs/theme-fallback-architecture.md §4.1 / §4.2.
+	if _, err := GenerateSectionIndexes(SectionAutoOptions{
+		WorkDir:    wd,
+		Contents:   opts.Contents,
+		Categories: opts.Categories,
+		Tags:       opts.Tags,
+	}); err != nil {
+		// Non-fatal — log and continue. Empty section/term pages are uglier
+		// than a hard fail but still allow the rest of the site to ship.
+		fmt.Printf("[exporter] warn: section index generation: %v\n", err)
+	}
+
 	return nil
 }
 
@@ -331,6 +345,53 @@ func writeHugoConfig(wd string, tc *render.TenantBuildConfig) error {
 		params["lang"] = lang
 	}
 
+	// ── Multi-language menus ──────────────────────────────────────────────
+	// Resolve site languages from tc.Settings.localization. Single-language
+	// sites collapse to a single-key map.
+	siteLangs, defaultLang, langPrefix := resolveSiteLanguages(tc, lang)
+	hasCategories := false /* default off; set by caller via writeHugoConfigWithCategories
+	                          when category data is available */
+
+	menus, _, err := BuildAllMenus(
+		safeStr(tc, func(t *render.TenantBuildConfig) string { return t.Settings }),
+		MenuBuildOptions{
+			SiteLangs:     siteLangs,
+			DefaultLang:   defaultLang,
+			LangPrefix:    langPrefix,
+			HasCategories: hasCategories,
+		},
+	)
+	if err != nil {
+		// Auto-degrade: build proceeds with no menus rather than failing.
+		menus = map[string]map[string][]MenuItem{}
+		for _, l := range siteLangs {
+			menus[l] = map[string][]MenuItem{}
+		}
+	}
+
+	// Emit Hugo's native multi-language config block. Single-language sites
+	// get one entry — Hugo treats it the same as a non-multilang config.
+	if len(siteLangs) > 1 {
+		langsBlock := map[string]interface{}{}
+		for i, l := range siteLangs {
+			entry := map[string]interface{}{
+				"languageName": languageDisplayName(l),
+				"weight":       i + 1,
+			}
+			if menusForLang := menus[l]; len(menusForLang) > 0 {
+				entry["menus"] = menusToHugo(menusForLang)
+			}
+			langsBlock[l] = entry
+		}
+		cfg["languages"] = langsBlock
+		cfg["defaultContentLanguage"] = defaultLang
+	} else {
+		// Single-language: emit menus at root level (Hugo accepts both forms).
+		if perLang, ok := menus[siteLangs[0]]; ok && len(perLang) > 0 {
+			cfg["menus"] = menusToHugo(perLang)
+		}
+	}
+
 	data, err := yaml.Marshal(cfg)
 	if err != nil {
 		return err
@@ -362,6 +423,12 @@ func exportContent(wd string, contentBase string, c render.ContentRecord) error 
 		"slug":  slug,
 		"type":  c.Type,
 		"draft": c.Status != "published",
+	}
+
+	// Layout — Hugo front matter passthrough so themes can pick the right
+	// template (e.g. landing / docs / full-width). See docs §4.5.
+	if c.Layout != "" {
+		fm["layout"] = c.Layout
 	}
 
 	if c.PublishedAt != nil {
@@ -415,10 +482,46 @@ func exportContent(wd string, contentBase string, c render.ContentRecord) error 
 		fm["required_tier"] = c.RequiredTier
 	}
 
+	// Theme-specific front matter (MetaJSON) — merge AFTER all system keys
+	// are placed so the reserved-key filter cannot accidentally promote a
+	// caller-supplied "title" / "type" / "layout" over the canonical value.
+	if c.MetaJSON != "" {
+		var meta map[string]interface{}
+		if err := json.Unmarshal([]byte(c.MetaJSON), &meta); err == nil {
+			for k, v := range meta {
+				if isReservedFrontMatterKey(k) {
+					continue
+				}
+				fm[k] = v
+			}
+		}
+		// Malformed JSON is silently ignored — build continues with base fm.
+	}
+
 	// Body — read the markdown body from the block file on disk.
 	body := resolveBlockContent(c, contentBase)
 
 	return writeFrontMatter(filepath.Join(contentDir, "index.md"), fm, body)
+}
+
+// isReservedFrontMatterKey returns true for keys the CMS controls and that
+// MetaJSON / theme-supplied front matter must NOT override. Keeping this
+// list tight: only fields whose semantics the build pipeline actively
+// depends on are reserved.
+//
+// Synced with docs/theme-fallback-architecture.md §4.5.
+func isReservedFrontMatterKey(k string) bool {
+	switch k {
+	case "title", "slug", "type", "draft",
+		"date", "publishDate", "lastmod",
+		"layout",
+		"categories", "tags",
+		"aliases", "url",
+		"paid", "access_policy", "required_tier",
+		"author":
+		return true
+	}
+	return false
 }
 
 // ---------------------------------------------------------------------------
@@ -433,6 +536,9 @@ func writeFrontMatter(path string, fm map[string]interface{}, body string) error
 	content := "---\n" + string(data) + "---\n"
 	if body != "" {
 		content += "\n" + body + "\n"
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
 	}
 	return os.WriteFile(path, []byte(content), 0o644)
 }
@@ -450,4 +556,142 @@ func safeStr(tc *render.TenantBuildConfig, fn func(*render.TenantBuildConfig) st
 		return ""
 	}
 	return fn(tc)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Multi-language helpers
+// ─────────────────────────────────────────────────────────────────────────────
+
+// resolveSiteLanguages parses tc.Settings.localization to determine the
+// active language set, default language, and per-language URL prefix.
+// Falls back to a single-language config based on tc.Language when
+// localization is disabled or absent.
+func resolveSiteLanguages(tc *render.TenantBuildConfig, primaryLang string) (
+	siteLangs []string, defaultLang string, langPrefix func(string) string,
+) {
+	defaultLang = primaryLang
+	if defaultLang == "" {
+		defaultLang = "zh"
+	}
+	siteLangs = []string{defaultLang}
+	homeSlugs := map[string]string{}
+
+	if tc != nil && strings.TrimSpace(tc.Settings) != "" {
+		var settings struct {
+			Localization struct {
+				Enabled            bool              `json:"enabled"`
+				SupportedLanguages []string          `json:"supported_languages"`
+				DefaultLanguage    string            `json:"default_language"`
+				HomeSlugs          map[string]string `json:"home_slugs"`
+			} `json:"localization"`
+		}
+		if err := json.Unmarshal([]byte(tc.Settings), &settings); err == nil {
+			loc := settings.Localization
+			if loc.Enabled && len(loc.SupportedLanguages) > 0 {
+				seen := map[string]bool{}
+				out := []string{}
+				for _, l := range loc.SupportedLanguages {
+					l = strings.ToLower(strings.TrimSpace(l))
+					if l == "" || seen[l] {
+						continue
+					}
+					seen[l] = true
+					out = append(out, l)
+				}
+				if len(out) > 0 {
+					siteLangs = out
+				}
+				if loc.DefaultLanguage != "" {
+					defaultLang = strings.ToLower(strings.TrimSpace(loc.DefaultLanguage))
+				}
+				if loc.HomeSlugs != nil {
+					for k, v := range loc.HomeSlugs {
+						homeSlugs[strings.ToLower(strings.TrimSpace(k))] =
+							strings.Trim(strings.TrimSpace(v), "/")
+					}
+				}
+			}
+		}
+	}
+
+	// Ensure defaultLang is in siteLangs.
+	{
+		found := false
+		for _, l := range siteLangs {
+			if l == defaultLang {
+				found = true
+				break
+			}
+		}
+		if !found && len(siteLangs) > 0 {
+			defaultLang = siteLangs[0]
+		}
+	}
+
+	// Build a langPrefix resolver from homeSlugs.
+	//
+	// Strategy: default lang gets "" prefix (mounted at site root).
+	// Other langs get "/<slug>" where slug comes from home_slugs[lang]
+	// or, as fallback, the language code itself (e.g. /en).
+	langPrefix = func(l string) string {
+		if l == defaultLang {
+			return ""
+		}
+		if slug, ok := homeSlugs[l]; ok && slug != "" {
+			return "/" + slug
+		}
+		return "/" + l
+	}
+	return siteLangs, defaultLang, langPrefix
+}
+
+// menusToHugo converts our internal MenuItem slice into the shape Hugo
+// expects under config.menus.<name>: list of maps with name/url/weight
+// and optional params.
+func menusToHugo(perLang map[string][]MenuItem) map[string]interface{} {
+	out := map[string]interface{}{}
+	for menuName, items := range perLang {
+		hugoItems := make([]map[string]interface{}, 0, len(items))
+		for _, it := range items {
+			m := map[string]interface{}{
+				"name": it.Name,
+				"url":  it.URL,
+			}
+			if it.Weight != 0 {
+				m["weight"] = it.Weight
+			}
+			if len(it.Params) > 0 {
+				m["params"] = it.Params
+			}
+			hugoItems = append(hugoItems, m)
+		}
+		out[menuName] = hugoItems
+	}
+	return out
+}
+
+// languageDisplayName returns the native-name display string Hugo expects
+// in [languages.<lang>.languageName]. Falls back to the language code.
+func languageDisplayName(lang string) string {
+	switch lang {
+	case "zh", "zh-CN", "zh-Hans":
+		return "中文"
+	case "zh-TW", "zh-Hant":
+		return "繁體中文"
+	case "en":
+		return "English"
+	case "ja":
+		return "日本語"
+	case "ko":
+		return "한국어"
+	case "es":
+		return "Español"
+	case "fr":
+		return "Français"
+	case "de":
+		return "Deutsch"
+	case "ru":
+		return "Русский"
+	}
+	return lang
 }

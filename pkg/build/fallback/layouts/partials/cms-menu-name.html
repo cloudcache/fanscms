@@ -1,0 +1,15 @@
+{{- /*
+  Resolve a menu entry's display label.
+  Priority:
+    1. .Params.i18n_key  → look up in i18n dictionary, fall back to .Name on miss
+    2. .Name             → literal label
+
+  Used by both fallback header/footer and theme templates that opt-in.
+*/ -}}
+{{- $key := "" -}}
+{{- with .Params -}}{{- with .i18n_key -}}{{- $key = . -}}{{- end -}}{{- end -}}
+{{- if $key -}}
+  {{- with i18n $key -}}{{ . }}{{- else -}}{{ $.Name }}{{- end -}}
+{{- else -}}
+  {{ .Name }}
+{{- end -}}

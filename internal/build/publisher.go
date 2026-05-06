@@ -86,6 +86,8 @@ func prefetchBuildPayload(db *gorm.DB, tenantID uint64) (*mq.BuildPayload, error
 		Visibility    string     `gorm:"column:visibility"`
 		RequiredTier  string     `gorm:"column:required_tier"`
 		Language      string     `gorm:"column:language"`
+		Layout        string     `gorm:"column:layout"`
+		MetaJSON      string     `gorm:"column:meta_json"`
 		Version       int        `gorm:"column:version"`
 		PublishedAt   *time.Time `gorm:"column:published_at"`
 		UpdatedAt     time.Time  `gorm:"column:updated_at"`
@@ -102,6 +104,8 @@ func prefetchBuildPayload(db *gorm.DB, tenantID uint64) (*mq.BuildPayload, error
 		    COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(c.access_policy,'$.required_tier')),'null'),
 		             NULLIF(JSON_UNQUOTE(JSON_EXTRACT(c.pricing_rule,'$.required_tier')),'null'),'') AS required_tier,
 		    COALESCE(c.language,'') AS language, c.version,
+		    COALESCE(c.layout,'') AS layout,
+		    COALESCE(c.meta_json,'') AS meta_json,
 		    c.published_at, c.updated_at, COALESCE(c.block_file_path,'') AS block_file_path
 		FROM contents c
 		LEFT JOIN users u ON u.id = c.author_id
@@ -201,6 +205,7 @@ func prefetchBuildPayload(db *gorm.DB, tenantID uint64) (*mq.BuildPayload, error
 			CoverImage: r.CoverImage, AuthorID: r.AuthorID, AuthorName: r.AuthorName,
 			AuthorAvatar: r.AuthorAvatar, Status: r.Status, Visibility: r.Visibility,
 			RequiredTier: r.RequiredTier, Language: r.Language, Version: r.Version,
+			Layout: r.Layout, MetaJSON: r.MetaJSON,
 			PublishedAt: r.PublishedAt, UpdatedAt: r.UpdatedAt, BlockFilePath: r.BlockFilePath,
 			Categories: catsByContent[r.ID], Tags: tagsByContent[r.ID],
 			LikeCount: rx.LikeCount, DislikeCount: rx.DislikeCount,

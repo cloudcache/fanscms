@@ -35,6 +35,7 @@ package build
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -192,6 +193,132 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 		return nil, fmt.Errorf("framework: export to hugo: %w", err)
 	}
 
+	// ── 1.4. Copy tenant-persisted static/ ────────────────────────────────
+	// Files imported from a Hugo archive's static/ live in
+	// data/tenants/<slug>/static/. Copy them into the workspace before
+	// fallback injection so they're available to Hugo and don't get
+	// overwritten by cms-shell.css (separate path, no collision).
+	if f.cfg.TenantFS != nil && req.TenantSlug != "" {
+		tenantStatic := filepath.Join(f.cfg.TenantFS.GetDataRoot(), req.TenantSlug, "static")
+		if info, err := os.Stat(tenantStatic); err == nil && info.IsDir() {
+			if err := copyDirContents(tenantStatic, filepath.Join(hugoWorkspace, "static")); err != nil {
+				if req.Log != nil {
+					req.Log(fmt.Sprintf("[framework] warn: tenant static copy: %v", err))
+				}
+			}
+		}
+	}
+
+	// ── 1.5. Inject CMS fallback bundle ───────────────────────────────────
+	// Layouts (only when theme lacks them), cms-* partials (always),
+	// cms-shell.css (always). Keeps any tenant site renderable regardless
+	// of theme completeness. See docs/theme-fallback-architecture.md §5.
+	{
+		themeDirForInject := ""
+		if req.TenantCfg != nil && req.TenantCfg.ThemeName != "" {
+			if f.cfg.TenantFS != nil && req.TenantSlug != "" {
+				themeDirForInject = f.cfg.TenantFS.ThemeDir(req.TenantSlug, req.TenantCfg.ThemeName)
+			} else {
+				themeDirForInject = filepath.Join(f.cfg.ThemesDir, req.TenantCfg.ThemeName)
+			}
+		}
+		injectLog := func(format string, args ...any) {
+			if req.Log != nil {
+				req.Log(fmt.Sprintf("[fallback] "+format, args...))
+			}
+		}
+		if _, err := InjectFallbackBundle(InjectOptions{
+			WorkDir:  hugoWorkspace,
+			ThemeDir: themeDirForInject,
+			Log:      injectLog,
+		}); err != nil {
+			return nil, fmt.Errorf("framework: inject fallback bundle: %w", err)
+		}
+
+		// ── 1.6. Merge i18n dictionaries (CMS fallback ∪ theme) ────────────
+		// The result feeds Hugo's {{ i18n "key" }} lookup. languages with
+		// no theme support are recorded so the post-processor can inject
+		// chrome-notice on those pages.
+		siteLangs, _, _ := resolveSiteLanguages(req.TenantCfg, "")
+		i18nReport, err := MergeI18n(I18nMergeOptions{
+			WorkDir:   hugoWorkspace,
+			ThemeDir:  themeDirForInject,
+			SiteLangs: siteLangs,
+			Log:       injectLog,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("framework: i18n merge: %w", err)
+		}
+
+		// ── 1.7. Generate lang-fallback stubs for missing translations ─────
+		_, defaultLang, langPrefix := resolveSiteLanguages(req.TenantCfg, "")
+		if _, err := GenerateLangFallbackStubs(LangStubOptions{
+			WorkDir:     hugoWorkspace,
+			SiteLangs:   siteLangs,
+			DefaultLang: defaultLang,
+			Contents:    contents,
+			LangPrefix:  langPrefix,
+		}); err != nil {
+			return nil, fmt.Errorf("framework: lang stubs: %w", err)
+		}
+
+		// ── 1.8. Triad consistency check (home/list/menu reachability) ─────
+		// Re-resolve menus to validate against the merged layout set.
+		// Auto-built menus pointing nowhere → error; creator menus → warning.
+		var triadDiags []Diagnostic
+		{
+			settings := ""
+			if req.TenantCfg != nil {
+				settings = req.TenantCfg.Settings
+			}
+			hasCategories := false
+			if cats, _ := f.extractTaxonomy(req.PreFetched); len(cats) > 0 {
+				hasCategories = true
+			}
+			menus, prov, _ := BuildAllMenus(settings, MenuBuildOptions{
+				SiteLangs:     siteLangs,
+				DefaultLang:   defaultLang,
+				LangPrefix:    langPrefix,
+				HasCategories: hasCategories,
+			})
+			workLayouts := scanThemeLayouts(hugoWorkspace) // fallback-injected layouts
+			themeLayouts := scanThemeLayouts(themeDirForInject)
+			allLayouts := MergeLayoutSets(workLayouts, themeLayouts)
+
+			langPrefixes := map[string]string{}
+			for _, l := range siteLangs {
+				langPrefixes[l] = langPrefix(l)
+			}
+			triadDiags = ValidateMenuTriad(TriadCheckOptions{
+				Menus:        menus,
+				Provenance:   prov,
+				Layouts:      allLayouts,
+				LangPrefixes: langPrefixes,
+			})
+			for _, d := range triadDiags {
+				if req.Log != nil {
+					req.Log(fmt.Sprintf("[triad] %s: %s", d.Severity, d.Message))
+				}
+			}
+		}
+
+		// ── 1.9. Persist runtime data for templates and post-processor ─────
+		// data/cms_runtime.json is read by cms-chrome-notice.html and Layer 4.
+		runtimeData := map[string]interface{}{
+			"version":              "1.0",
+			"partial_chrome_langs": i18nReport.PartialChromeLangs,
+			"site_langs":           siteLangs,
+			"default_lang":         defaultLang,
+			"diagnostics":          triadDiags,
+		}
+		runtimeDir := filepath.Join(hugoWorkspace, "data")
+		if err := os.MkdirAll(runtimeDir, 0o755); err == nil {
+			if data, err := json.MarshalIndent(runtimeData, "", "  "); err == nil {
+				_ = os.WriteFile(filepath.Join(runtimeDir, "cms_runtime.json"), data, 0o644)
+			}
+		}
+	}
+
 	// Diagnostic: log config.yaml content and workspace tree so operators can
 	// verify the export without SSH-ing into the server.
 	if req.Log != nil {
@@ -265,6 +392,59 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 	})
 	if err != nil {
 		return nil, fmt.Errorf("framework: plugin %q build: %w", plugin.Name(), err)
+	}
+
+	// ── 2.5. CMS fallback HTML post-processing ─────────────────────────────
+	// Walks public/*.html and injects the credit footer (and chrome-notice
+	// for partial-translation languages) for themes that bypass the cms-*
+	// partials. See docs/theme-fallback-architecture.md §7.
+	{
+		siteTitle := ""
+		if req.TenantCfg != nil {
+			siteTitle = req.TenantCfg.Name
+		}
+		platformName := req.PlatformData.TenantSlug
+		if platformName == "" {
+			platformName = "CMS"
+		}
+		// Build the per-language chrome notice set.
+		// We re-derive partial-chrome langs from the runtime data file so
+		// the post-processor and the in-template notice agree exactly.
+		chromeLangs := map[string]bool{}
+		noticeByLang := map[string]string{}
+		if rtBytes, err := os.ReadFile(filepath.Join(hugoWorkspace, "data", "cms_runtime.json")); err == nil {
+			var rt struct {
+				PartialChromeLangs []string `json:"partial_chrome_langs"`
+			}
+			if json.Unmarshal(rtBytes, &rt) == nil {
+				for _, l := range rt.PartialChromeLangs {
+					chromeLangs[l] = true
+					msg := I18nLookup(hugoWorkspace, l, "chrome_partial_translation_notice")
+					if msg == "" {
+						msg = "The current theme does not fully support this language."
+					}
+					noticeByLang[l] = DefaultNoticeHTML(msg)
+				}
+			}
+		}
+
+		if _, err := PostProcess(PostProcessOptions{
+			PublicDir:        outputDir,
+			InsertCredit:     true,
+			CreditHTML:       DefaultCreditHTML(siteTitle, "Powered by", req.PlatformData.PlatformURL),
+			ChromeLangs:      chromeLangs,
+			NoticeHTMLByLang: noticeByLang,
+			Log: func(format string, args ...any) {
+				if req.Log != nil {
+					req.Log(fmt.Sprintf("[postprocess] "+format, args...))
+				}
+			},
+		}); err != nil {
+			// Non-fatal: the build is otherwise complete. Log and continue.
+			if req.Log != nil {
+				req.Log(fmt.Sprintf("[postprocess] warn: %v", err))
+			}
+		}
 	}
 
 	// ── 3. Paid-content post-processing ────────────────────────────────────
@@ -518,6 +698,38 @@ func writeFile(path string, data []byte) error {
 		return err
 	}
 	return os.WriteFile(path, data, 0o644)
+}
+
+// copyDirContents recursively copies srcDir's contents into dstDir,
+// preserving directory structure. Existing destination files are
+// overwritten so re-imports don't leave stale artefacts.
+//
+// Used for tenant static/ injection (build pipeline §1.4).
+func copyDirContents(srcDir, dstDir string) error {
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		return err
+	}
+	return filepath.WalkDir(srcDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, relErr := filepath.Rel(srcDir, path)
+		if relErr != nil {
+			return relErr
+		}
+		dst := filepath.Join(dstDir, rel)
+		if d.IsDir() {
+			return os.MkdirAll(dst, 0o755)
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(dst, body, 0o644)
+	})
 }
 
 // logDirTree writes a lightweight directory tree (up to maxDepth levels) to log.

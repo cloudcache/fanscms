@@ -41,6 +41,10 @@ export interface Content {
   admin_note?: string;
   single_price?: number | null;
   single_currency?: string;
+  // Hugo front matter `layout` slug (theme-specific). Empty = default lookup.
+  layout?: string;
+  // Theme-specific front matter (JSON object stringified).
+  meta_json?: string;
 }
 
 export interface Author {

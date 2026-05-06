@@ -345,6 +345,7 @@ func main() {
 	creatorService := creator.NewCreatorService(db, tenantFS)
 	creatorHandler := creator.NewCreatorHandler(creatorService, contentService, markdownService, db, buildPublisher)
 	importService := importer.NewService(db, tenantService, buildPublisher, "./storage/imports", cfg.ContentFile.BasePath)
+	importService.SetTenantFS(tenantFS)
 	importHandler := importer.NewHandler(importService)
 
 	// Tenant / sub-site system

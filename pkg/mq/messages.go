@@ -88,6 +88,12 @@ type ContentPayload struct {
 	Visibility    string     `json:"visibility"`
 	RequiredTier  string     `json:"required_tier,omitempty"`
 	Language      string     `json:"language,omitempty"`
+	// Layout — Hugo front matter "layout" passthrough (theme contract driven).
+	// See docs/theme-fallback-architecture.md §4.5.
+	Layout        string     `json:"layout,omitempty"`
+	// MetaJSON — theme-specific front matter (JSON object string, free-form).
+	// Reserved system keys are filtered at export time.
+	MetaJSON      string     `json:"meta_json,omitempty"`
 	Version       int        `json:"version"`
 	PublishedAt   *time.Time `json:"published_at,omitempty"`
 	UpdatedAt     time.Time  `json:"updated_at"`

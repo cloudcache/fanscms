@@ -1,0 +1,84 @@
+# CMS fallback i18n dictionary — Chinese
+# Merged at build time: theme dictionary takes priority, this fills gaps.
+# See docs/theme-fallback-architecture.md §6.2.
+
+[home]
+other = "首页"
+
+[posts]
+other = "文章"
+
+[articles]
+other = "文章"
+
+[pages]
+other = "页面"
+
+[categories]
+other = "分类"
+
+[tags]
+other = "标签"
+
+[about]
+other = "关于"
+
+[contact]
+other = "联系"
+
+[search]
+other = "搜索"
+
+[read_more]
+other = "阅读更多"
+
+[recent_posts]
+other = "最近文章"
+
+[featured]
+other = "精选"
+
+[loading]
+other = "加载中"
+
+[error]
+other = "出错了"
+
+[page_not_found]
+other = "页面不存在"
+
+[empty_section]
+other = "暂无内容"
+
+[lang_fallback_title]
+other = "此内容暂无当前语言版本"
+
+[lang_fallback_body]
+other = "您可阅读以下版本"
+
+[read_in_other_lang]
+other = "查看其他语言版本"
+
+[chrome_partial_translation_notice]
+other = "当前主题对此语言支持不完整，部分界面文字可能保持原语言显示"
+
+[powered_by]
+other = "技术支持"
+
+# Language names for the lang fallback page buttons
+[lang_zh]
+other = "中文"
+[lang_en]
+other = "English"
+[lang_ja]
+other = "日本語"
+[lang_ko]
+other = "한국어"
+[lang_es]
+other = "Español"
+[lang_fr]
+other = "Français"
+[lang_de]
+other = "Deutsch"
+[lang_ru]
+other = "Русский"

@@ -110,6 +110,11 @@ export default function CreatorEditContentPage() {
   const [coverImageUrl, setCoverImageUrl] = useState('');
   const [visibility, setVisibility] = useState('public');
   const [language, setLanguage] = useState('zh-CN');
+  // Layout — Hugo front matter `layout` slug. Empty string = use Hugo's
+  // default lookup chain. Theme-specific layout names (e.g. "landing",
+  // "docs", "full-width") are surfaced when the active theme contract
+  // lists them; for P0 we ship a small built-in list.
+  const [layout, setLayout] = useState<string>('');
   const [categoryIds, setCategoryIds] = useState<number[]>([]);
   const [tagIds, setTagIds] = useState<number[]>([]);
 
@@ -156,6 +161,7 @@ export default function CreatorEditContentPage() {
         setExcerpt(c.excerpt || '');
         setCoverImageUrl(c.cover_image_url || '');
         setVisibility(c.visibility || 'public');
+        setLayout(c.layout || '');
         setLanguage(c.language || 'zh-CN');
         setCategoryIds(c.categories?.map((cat) => cat.id) || []);
         setTagIds(c.tags?.map((tag) => tag.id) || []);
@@ -241,6 +247,8 @@ export default function CreatorEditContentPage() {
         cover_image_url: coverImageUrl.trim() || undefined,
         visibility,
         language,
+        // Layout — empty string clears it (use Hugo default lookup chain).
+        layout: layout,
         category_ids: categoryIds,
         tag_ids: tagIds,
       });
@@ -402,6 +410,34 @@ export default function CreatorEditContentPage() {
                   <option value="en">English</option>
                 </select>
               </div>
+            </div>
+
+            {/* Layout selector — Hugo front matter `layout`.
+                Empty = use the theme's default lookup chain (most users).
+                Other options surface theme-specific layouts when the
+                active theme advertises them via cms.theme.yaml. P0 ships
+                a small built-in list; P1 will load options from the
+                theme contract API. */}
+            <div>
+              <label className="block text-xs font-medium text-text-secondary mb-1">
+                布局模板
+                <span className="ml-1 text-text-muted font-normal">(主题特定)</span>
+              </label>
+              <select
+                value={layout}
+                onChange={(e) => setLayout(e.target.value)}
+                className="w-full h-9 px-2 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary"
+              >
+                <option value="">默认（推荐）</option>
+                <option value="landing">着陆页 (landing)</option>
+                <option value="docs">文档 (docs)</option>
+                <option value="full-width">宽屏 (full-width)</option>
+              </select>
+              {layout && (
+                <p className="mt-1 text-xs text-text-muted">
+                  仅当当前主题包含 <code className="px-1 py-0.5 rounded bg-bg-secondary">{layout}.html</code> 模板时生效；不存在时 Hugo 自动退回默认布局
+                </p>
+              )}
             </div>
 
             <div>

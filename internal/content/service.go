@@ -201,6 +201,18 @@ func (s *ContentService) Update(content *Content, req UpdateContentRequest, edit
 	if req.Visibility != "" {
 		content.Visibility = req.Visibility
 	}
+	if req.Layout != nil {
+		content.Layout = *req.Layout
+	}
+	if req.MetaJSON != nil {
+		// Empty string is a meaningful "clear" signal; persist as NULL.
+		if *req.MetaJSON == "" {
+			content.MetaJSON = nil
+		} else {
+			v := *req.MetaJSON
+			content.MetaJSON = &v
+		}
+	}
 	if len(req.SEOMeta) > 0 {
 		raw := string(req.SEOMeta)
 		content.SEOMeta = &raw

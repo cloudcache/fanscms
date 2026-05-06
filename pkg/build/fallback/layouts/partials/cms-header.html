@@ -1,0 +1,20 @@
+{{- /*
+  CMS fallback site header — logo + main menu.
+  Reads .Site.Menus.main (always populated, see Layer 1 §4.3).
+*/ -}}
+<header class="cms-header">
+  <div class="cms-header-inner">
+    <a href="/" class="cms-logo">
+      {{- with .Site.Params.logo -}}
+        <img src="{{ . }}" alt="{{ $.Site.Title }}" />
+      {{- else -}}
+        <span>{{ .Site.Title }}</span>
+      {{- end -}}
+    </a>
+    <nav class="cms-nav" aria-label="primary">
+      {{- range .Site.Menus.main -}}
+        <a href="{{ .URL }}">{{ partial "cms-menu-name.html" . }}</a>
+      {{- end -}}
+    </nav>
+  </div>
+</header>

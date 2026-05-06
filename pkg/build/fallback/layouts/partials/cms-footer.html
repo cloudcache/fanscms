@@ -1,0 +1,25 @@
+{{- /*
+  CMS fallback site footer — description, social links, optional footer menu.
+  The credit bar is rendered separately by cms-footer-credit.html so it can be
+  appended even when the theme provides its own footer.
+*/ -}}
+<footer class="cms-footer">
+  <div class="cms-footer-inner">
+
+    {{- with .Site.Params.description }}
+    <p class="cms-footer-desc">{{ . }}</p>
+    {{- end }}
+
+    {{- partial "cms-social-links.html" . -}}
+
+    {{- $foot := index .Site.Menus "footer" -}}
+    {{- if $foot -}}
+    <nav class="cms-footer-nav">
+      {{- range $foot -}}
+        <a href="{{ .URL }}">{{ partial "cms-menu-name.html" . }}</a>
+      {{- end -}}
+    </nav>
+    {{- end -}}
+
+  </div>
+</footer>

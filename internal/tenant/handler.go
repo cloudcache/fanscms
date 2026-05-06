@@ -87,6 +87,9 @@ func (h *Handler) RegisterRoutes(
 	creatorGroup.PUT("/site", h.UpdateSite)
 	creatorGroup.PUT("/site/design", h.RequireCapability("action.design.update"), h.UpdateDesign)
 	creatorGroup.PUT("/site/navigation", h.UpdateNavigation)
+	// New multi-language menus endpoint — accepts {menuName:{lang:[items]}}.
+	// See docs/theme-fallback-architecture.md §4.3.
+	creatorGroup.PUT("/site/menus", h.UpdateMenus)
 	creatorGroup.PUT("/site/seo", h.UpdateSEO)
 	creatorGroup.GET("/site/localization", h.GetLocalization)
 	creatorGroup.PUT("/site/localization", h.RequireCapability("action.site.localization.update"), h.UpdateLocalization)
@@ -412,6 +415,31 @@ func (h *Handler) UpdateNavigation(c *gin.Context) {
 		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "navigation_update", build.WithFullRebuild())
 	}
 
+	h.decorateTenantQuickAccess(updated)
+	response.Success(c, updated)
+}
+
+// UpdateMenus handles PUT /creator/site/menus — the multi-language
+// version of UpdateNavigation. Writes settings.navigation as the new
+// {menuName:{lang:[items]}} shape directly.
+func (h *Handler) UpdateMenus(c *gin.Context) {
+	tenant, ok := h.getTenant(c)
+	if !ok {
+		return
+	}
+	var req UpdateMenusRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+	updated, err := h.service.UpdateMenus(c.Request.Context(), tenant.ID, req.Menus)
+	if err != nil {
+		response.InternalError(c, "更新导航菜单失败")
+		return
+	}
+	if h.buildPublisher != nil {
+		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "menus_update", build.WithFullRebuild())
+	}
 	h.decorateTenantQuickAccess(updated)
 	response.Success(c, updated)
 }

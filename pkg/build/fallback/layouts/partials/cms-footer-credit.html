@@ -1,0 +1,21 @@
+{{- /*
+  CMS credit bar — "Powered by" footer.
+  Always rendered unless Site.Params.cms_hide_credit is true (paid plan, P1).
+  In P0 cms_hide_credit is always false and this is always shown.
+
+  Layer 4 (HTML post-processor) ensures this is injected even if the theme
+  uses its own baseof and never calls this partial.
+*/ -}}
+{{- if not .Site.Params.cms_hide_credit -}}
+<div class="cms-credit">
+  <span>{{ .Site.Title }} · Powered by
+    {{- with .Site.Data.platform.platform_url -}}
+      <a href="{{ . }}" rel="noopener">
+        {{- $.Site.Data.platform.platform_name | default "CMS" -}}
+      </a>
+    {{- else -}}
+      <span>{{ $.Site.Data.platform.platform_name | default "CMS" }}</span>
+    {{- end -}}
+  </span>
+</div>
+{{- end -}}

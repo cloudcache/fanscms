@@ -272,6 +272,44 @@ func (s *Service) UpdateNavigation(ctx context.Context, tenantID uint64, items [
 	return s.GetByID(ctx, tenantID)
 }
 
+// UpdateMenus replaces tenants.settings.navigation with the multi-language
+// menu structure { menuName: { lang: [items] } }. Used by
+// PUT /creator/site/menus. Empty inner maps and arrays are preserved as
+// "explicit empty" intent (see three-state semantics in
+// docs/theme-fallback-architecture.md §4.3.2).
+func (s *Service) UpdateMenus(
+	ctx context.Context, tenantID uint64,
+	menus map[string]map[string][]MenuItemPayload,
+) (*Tenant, error) {
+
+	t, err := s.GetByID(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+
+	settings := make(map[string]interface{})
+	if t.Settings != nil && *t.Settings != "" {
+		_ = json.Unmarshal([]byte(*t.Settings), &settings)
+	}
+
+	// Pass through verbatim — the build pipeline (BuildAllMenus) is the
+	// canonical interpreter of three-state semantics. Storing as plain
+	// maps avoids a Go-side schema and keeps the JSON exactly what the
+	// frontend sent.
+	if menus == nil {
+		menus = map[string]map[string][]MenuItemPayload{}
+	}
+	settings["navigation"] = menus
+
+	data, _ := json.Marshal(settings)
+	settingsStr := string(data)
+	if err := s.db.WithContext(ctx).Model(&Tenant{}).
+		Where("id = ?", tenantID).Update("settings", settingsStr).Error; err != nil {
+		return nil, err
+	}
+	return s.GetByID(ctx, tenantID)
+}
+
 // UpdateSEO updates the SEO configuration in the tenant's settings JSON.
 func (s *Service) UpdateSEO(ctx context.Context, tenantID uint64, req *UpdateSEORequest) (*Tenant, error) {
 	t, err := s.GetByID(ctx, tenantID)

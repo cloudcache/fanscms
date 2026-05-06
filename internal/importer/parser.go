@@ -23,8 +23,38 @@ type parsedImportData struct {
 	SourceType     string
 	Entries        []importEntry
 	Navigation     []tenant.NavigationItem
+	// Menus is the new multi-language navigation structure parsed from
+	// Hugo config (config.toml/yaml `[languages.<lang>.menu.main]` etc.).
+	// Format: { menuName: { lang: [items] } }. When present it is the
+	// authoritative source; the legacy Navigation slice is kept for
+	// backward compatibility with existing apply paths.
+	// Items use the same shape that build.MenuItem JSON-encodes to.
+	Menus          MenuConfigJSON      `json:"-"`
+	// ThemeName extracted from config.toml/yaml's `theme` key. Set on
+	// the tenant only when a matching platform theme exists.
+	ThemeName      string
+	// ThemeParams extracted from config's `params` block. Stored as JSON
+	// in tenant_theme_config.theme_params.
+	ThemeParams    map[string]any      `json:"-"`
+	// StaticFiles enumerates files under static/ in the import archive.
+	// Paths are relative to static/ root.
+	StaticFiles    []importStaticFile  `json:"-"`
 	LanguageCounts map[string]int
 	Warnings       []string
+}
+
+// MenuConfigJSON mirrors build.MenuConfig without importing the build
+// package (which would create an import cycle). Same JSON shape, hence
+// stored verbatim into tenants.settings.navigation.
+type MenuConfigJSON map[string]map[string][]map[string]interface{}
+
+// importStaticFile is one file extracted from an import archive's static/
+// directory. The bytes are kept in memory because static/ is typically
+// small (< 10 MB); large sites will hit the per-file readZipFile cap and
+// be skipped with a warning.
+type importStaticFile struct {
+	Path string // relative to static/ root, e.g. "css/site.css"
+	Body []byte
 }
 
 type importEntry struct {
@@ -85,6 +115,8 @@ func parseHugoArchive(storagePath string) (*parsedImportData, error) {
 		LanguageCounts: map[string]int{},
 	}
 
+	out.ThemeParams = map[string]any{}
+	out.Menus = MenuConfigJSON{}
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() {
 			continue
@@ -100,13 +132,45 @@ func parseHugoArchive(storagePath string) (*parsedImportData, error) {
 			if readErr != nil {
 				return nil, readErr
 			}
-			nav, warn := parseHugoNavigationFromConfig(lower, data)
+			parsed, warn := parseHugoConfigFile(lower, data)
 			if warn != "" {
 				out.Warnings = append(out.Warnings, warn)
 			}
-			if len(nav) > 0 {
-				out.Navigation = nav
+			if parsed != nil {
+				// Legacy single-array nav: only set when no multi-lang
+				// version was found yet.
+				if len(parsed.Nav) > 0 && len(out.Navigation) == 0 {
+					out.Navigation = parsed.Nav
+				}
+				// Multi-language menus take priority — merge across files.
+				for menuName, perLang := range parsed.Menus {
+					if _, ok := out.Menus[menuName]; !ok {
+						out.Menus[menuName] = map[string][]map[string]interface{}{}
+					}
+					for lang, items := range perLang {
+						out.Menus[menuName][lang] = items
+					}
+				}
+				if parsed.Theme != "" && out.ThemeName == "" {
+					out.ThemeName = parsed.Theme
+				}
+				for k, v := range parsed.Params {
+					if _, ok := out.ThemeParams[k]; !ok {
+						out.ThemeParams[k] = v
+					}
+				}
 			}
+			continue
+		}
+
+		if isHugoStaticFile(lower) {
+			data, readErr := readZipFile(f, 8*1024*1024)
+			if readErr != nil {
+				out.Warnings = append(out.Warnings, fmt.Sprintf("跳过过大静态文件: %s", name))
+				continue
+			}
+			rel := strings.TrimPrefix(name, "static/")
+			out.StaticFiles = append(out.StaticFiles, importStaticFile{Path: rel, Body: data})
 			continue
 		}
 
@@ -381,7 +445,27 @@ func parseFrontMatter(raw string) (map[string]interface{}, string) {
 	return map[string]interface{}{}, raw
 }
 
-func parseHugoNavigationFromConfig(path string, data []byte) ([]tenant.NavigationItem, string) {
+// parsedHugoConfig is what one Hugo config file (or a config/_default/menus.*
+// file) yields after parsing. Aggregated across files in parseHugoArchive.
+type parsedHugoConfig struct {
+	Nav    []tenant.NavigationItem // legacy single-language fallback
+	Menus  MenuConfigJSON           // multi-language: menuName → lang → items
+	Theme  string                   // top-level `theme` setting
+	Params map[string]any           // top-level `params`
+}
+
+// parseHugoConfigFile decodes a Hugo config file and extracts:
+//
+//   - top-level `menu.<name>`         (single-language; mapped to default lang)
+//   - `[languages.<lang>.menu.<name>]` blocks (multi-language)
+//   - per-language menus.<lang>.<name> file (Hugo's split-config layout)
+//   - `theme = "..."`
+//   - `[params]`
+//
+// The function tolerates both top-level menus (`menu.main`) and Hugo's
+// split-config style (`config/_default/menus.<lang>.<name>` listing items
+// directly).
+func parseHugoConfigFile(path string, data []byte) (*parsedHugoConfig, string) {
 	ext := strings.ToLower(filepath.Ext(path))
 	cfg := map[string]interface{}{}
 	switch ext {
@@ -401,25 +485,160 @@ func parseHugoNavigationFromConfig(path string, data []byte) ([]tenant.Navigatio
 		return nil, ""
 	}
 
-	menuNode := cfg["menu"]
-	// Support config/_default/menus.*: { main: [...] } without top-level menu.
-	if menuNode == nil {
-		menuNode = cfg
+	out := &parsedHugoConfig{
+		Menus:  MenuConfigJSON{},
+		Params: map[string]any{},
 	}
-	menuMap := asMap(menuNode)
-	main := menuMap["main"]
-	mainList, _ := main.([]interface{})
-	items := make([]tenant.NavigationItem, 0, len(mainList))
-	for _, it := range mainList {
+
+	// 1) Hugo split-config: config/_default/menus.<lang>.<ext>
+	//    File body itself maps menu name → list (no nesting under "menu").
+	//    Accepts paths like config/_default/menus.en.toml.
+	if strings.Contains(path, "config/_default/menus.") {
+		base := filepath.Base(path)
+		// menus.<lang>.<ext>
+		stripped := strings.TrimPrefix(base, "menus.")
+		stripped = strings.TrimSuffix(stripped, ext)
+		lang := strings.ToLower(stripped)
+		if lang == "" {
+			lang = "zh"
+		}
+		for menuName, raw := range cfg {
+			items := decodeMenuItems(raw)
+			if len(items) > 0 {
+				if _, ok := out.Menus[menuName]; !ok {
+					out.Menus[menuName] = map[string][]map[string]interface{}{}
+				}
+				out.Menus[menuName][lang] = items
+			}
+		}
+		return out, ""
+	}
+
+	// 2) Theme + params from main config.
+	if v := toString(cfg["theme"]); v != "" {
+		out.Theme = v
+	}
+	if pm := asMap(cfg["params"]); len(pm) > 0 {
+		for k, v := range pm {
+			out.Params[k] = v
+		}
+	}
+
+	// 3) Top-level `menu.<name>` (single language).
+	defaultLang := strings.ToLower(toString(cfg["defaultContentLanguage"]))
+	if defaultLang == "" {
+		defaultLang = strings.ToLower(toString(cfg["languageCode"]))
+	}
+	if defaultLang == "" {
+		defaultLang = "zh"
+	}
+	if dash := strings.IndexByte(defaultLang, '-'); dash > 0 {
+		defaultLang = defaultLang[:dash]
+	}
+
+	if menuMap := asMap(cfg["menu"]); len(menuMap) > 0 {
+		for menuName, raw := range menuMap {
+			items := decodeMenuItems(raw)
+			if len(items) > 0 {
+				if _, ok := out.Menus[menuName]; !ok {
+					out.Menus[menuName] = map[string][]map[string]interface{}{}
+				}
+				out.Menus[menuName][defaultLang] = items
+				if menuName == "main" {
+					out.Nav = legacyNavFromMenuItems(items)
+				}
+			}
+		}
+	}
+
+	// 4) Multi-language: [languages.<lang>] { menu = { main = [...] } }
+	if langsMap := asMap(cfg["languages"]); len(langsMap) > 0 {
+		for rawLang, langCfg := range langsMap {
+			lang := strings.ToLower(rawLang)
+			if dash := strings.IndexByte(lang, '-'); dash > 0 {
+				lang = lang[:dash]
+			}
+			lc := asMap(langCfg)
+			menuMap := asMap(lc["menu"])
+			if len(menuMap) == 0 {
+				// Hugo also accepts [languages.<lang>.menus.<name>]
+				menuMap = asMap(lc["menus"])
+			}
+			for menuName, raw := range menuMap {
+				items := decodeMenuItems(raw)
+				if len(items) == 0 {
+					continue
+				}
+				if _, ok := out.Menus[menuName]; !ok {
+					out.Menus[menuName] = map[string][]map[string]interface{}{}
+				}
+				out.Menus[menuName][lang] = items
+			}
+		}
+	}
+
+	return out, ""
+}
+
+// decodeMenuItems converts a config menu list into the [{name,url,...}] shape
+// our MenuItem encoder expects. Tolerates both `[[menu.main]]` array-of-table
+// (TOML) and `menu.main: [...]` (YAML) forms.
+func decodeMenuItems(raw interface{}) []map[string]interface{} {
+	list, ok := raw.([]interface{})
+	if !ok {
+		return nil
+	}
+	out := make([]map[string]interface{}, 0, len(list))
+	for i, it := range list {
 		m := asMap(it)
-		label := pickFirstNonEmpty(toString(m["name"]), toString(m["title"]))
-		url := normalizeNavURL(pickFirstNonEmpty(toString(m["url"]), toString(m["link"]), toString(m["pageRef"]), toString(m["identifier"])))
-		if label == "" || url == "" {
+		name := pickFirstNonEmpty(toString(m["name"]), toString(m["title"]))
+		url := normalizeNavURL(pickFirstNonEmpty(
+			toString(m["url"]), toString(m["link"]),
+			toString(m["pageRef"]), toString(m["identifier"]),
+		))
+		if name == "" || url == "" {
 			continue
 		}
-		items = append(items, tenant.NavigationItem{Label: label, URL: url})
+		item := map[string]interface{}{
+			"name":   name,
+			"url":    url,
+			"weight": menuItemWeight(m, i),
+		}
+		// Optional i18n_key is preserved when source explicitly sets it.
+		if key := toString(m["i18n_key"]); key != "" {
+			item["params"] = map[string]interface{}{"i18n_key": key}
+		}
+		out = append(out, item)
 	}
-	return items, ""
+	return out
+}
+
+func menuItemWeight(m map[string]interface{}, fallbackIndex int) int {
+	for _, key := range []string{"weight", "Weight"} {
+		switch v := m[key].(type) {
+		case int:
+			return v
+		case int64:
+			return int(v)
+		case float64:
+			return int(v)
+		}
+	}
+	return (fallbackIndex + 1) * 10
+}
+
+// legacyNavFromMenuItems projects the new shape back into the legacy
+// []tenant.NavigationItem so existing single-language apply paths keep
+// working. Multi-language imports rely on parsedImportData.Menus directly.
+func legacyNavFromMenuItems(items []map[string]interface{}) []tenant.NavigationItem {
+	out := make([]tenant.NavigationItem, 0, len(items))
+	for _, it := range items {
+		out = append(out, tenant.NavigationItem{
+			Label: toString(it["name"]),
+			URL:   toString(it["url"]),
+		})
+	}
+	return out
 }
 
 func readZipFile(f *zip.File, limit int64) ([]byte, error) {
@@ -450,6 +669,13 @@ func isHugoContentFile(path string) bool {
 		return false
 	}
 	return strings.HasSuffix(path, ".md") || strings.HasSuffix(path, ".markdown")
+}
+
+// isHugoStaticFile matches files under the archive's static/ directory.
+// We pull these into the tenant's static workspace so themes that reference
+// /css/style.css, /js/app.js etc. continue to work after import.
+func isHugoStaticFile(path string) bool {
+	return strings.HasPrefix(path, "static/")
 }
 
 func isUnsafeArchivePath(name string) bool {

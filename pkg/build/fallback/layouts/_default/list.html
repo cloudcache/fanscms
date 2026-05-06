@@ -1,0 +1,53 @@
+{{- /*
+  CMS fallback list layout — covers section, taxonomy and term pages.
+  Uses the theme's article-card partial when available; falls back to a
+  built-in card otherwise.
+*/ -}}
+{{ define "main" }}
+<section class="cms-fb-list">
+  <header class="cms-fb-list-head">
+    <h1>{{ if .Title }}{{ .Title }}{{ else if .Data.Term }}{{ .Data.Term }}{{ else }}{{ .Site.Title }}{{ end }}</h1>
+    {{ with .Description }}<p class="cms-fb-list-desc">{{ . }}</p>{{ end }}
+  </header>
+
+  {{ $pages := .Pages }}
+  {{ with .Paginator }}{{ $pages = .Pages }}{{ end }}
+
+  {{ if $pages }}
+  <div class="cms-fb-grid">
+    {{ range $pages }}
+      {{ if (templates.Exists "partials/article-card.html") }}
+        {{ partial "article-card.html" . }}
+      {{ else if (templates.Exists "partials/post-card.html") }}
+        {{ partial "post-card.html" . }}
+      {{ else }}
+        <article class="cms-fb-card">
+          <a href="{{ .RelPermalink }}">
+            {{ with (.Params.image | default .Params.cover.image) }}
+              <img src="{{ . }}" alt="" loading="lazy" />
+            {{ end }}
+            <h3>{{ .Title }}</h3>
+            {{ with .Description }}<p>{{ truncate 140 . }}</p>{{ end }}
+            <span class="cms-fb-meta">
+              {{ if not .Date.IsZero }}{{ .Date.Format "2006-01-02" }}{{ end }}
+              {{ with .ReadingTime }} · {{ . }} min{{ end }}
+            </span>
+          </a>
+        </article>
+      {{ end }}
+    {{ end }}
+  </div>
+
+  {{ if and .Paginator (gt .Paginator.TotalPages 1) }}
+  <nav class="cms-fb-pagination" aria-label="pagination">
+    {{ with .Paginator.Prev }}<a href="{{ .URL }}" rel="prev">←</a>{{ end }}
+    <span>{{ .Paginator.PageNumber }} / {{ .Paginator.TotalPages }}</span>
+    {{ with .Paginator.Next }}<a href="{{ .URL }}" rel="next">→</a>{{ end }}
+  </nav>
+  {{ end }}
+
+  {{ else }}
+  <p class="cms-fb-empty">{{ i18n "empty_section" | default "暂无内容" }}</p>
+  {{ end }}
+</section>
+{{ end }}

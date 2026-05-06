@@ -17,6 +17,12 @@ type Content struct {
 	CoverImageURL *string        `gorm:"type:varchar(512)" json:"cover_image_url,omitempty"`
 	AuthorID      uint64         `json:"-"`
 	Type          string         `gorm:"type:varchar(20);default:post" json:"type"`
+	// Layout — Hugo front matter `layout` value. Maps to layouts/<type>/<layout>.html
+	// or layouts/_default/<layout>.html in Hugo's lookup chain.
+	// Empty string = use Hugo's default lookup. Set per-content from the editor's
+	// "Layout" selector (theme contract driven).
+	// See docs/theme-fallback-architecture.md §4.5.
+	Layout        string         `gorm:"type:varchar(64);default:''" json:"layout"`
 	Status        string         `gorm:"type:varchar(20);default:draft" json:"status"`
 	RenderMode    string         `gorm:"type:varchar(20);default:static" json:"render_mode"`
 	Visibility    string         `gorm:"type:varchar(20);default:public" json:"visibility"`
@@ -30,6 +36,12 @@ type Content struct {
 	Language      string         `gorm:"type:varchar(16);default:zh" json:"language"`
 	Version       uint           `gorm:"default:1" json:"version"`
 	SEOMeta       *string        `gorm:"type:json" json:"seo_meta,omitempty"`
+	// MetaJSON — theme-specific front matter passthrough (JSON object, free-form).
+	// Reserved keys (title/slug/type/draft/date/layout/categories/tags/aliases/url)
+	// are filtered at export time. Used for theme-declared custom front matter
+	// surfaced via the contract (e.g. show_toc, hero_image).
+	// See docs/theme-fallback-architecture.md §4.5.
+	MetaJSON      *string        `gorm:"type:text;column:meta_json" json:"meta_json,omitempty"`
 	PublishedAt   *time.Time     `json:"published_at,omitempty"`
 	ScheduledAt   *time.Time     `json:"scheduled_at,omitempty"`
 	ExpiredAt     *time.Time     `json:"expired_at,omitempty"`

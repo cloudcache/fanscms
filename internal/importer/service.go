@@ -19,6 +19,7 @@ import (
 	"cms/internal/build"
 	"cms/internal/plangate"
 	"cms/internal/tenant"
+	"cms/pkg/tenantfs"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -35,6 +36,11 @@ type Service struct {
 	buildPublisher *build.BuildPublisher
 	uploadDir      string
 	contentDir     string
+	// tenantFS is optional: when set, full-site imports persist static/
+	// files into data/tenants/<slug>/static/ for the build pipeline to
+	// pick up. When nil, static files are silently skipped (with a
+	// warning recorded in job summary).
+	tenantFS       *tenantfs.Manager
 }
 
 func NewService(db *gorm.DB, tenantService *tenant.Service, buildPublisher *build.BuildPublisher, uploadDir string, contentDir string) *Service {
@@ -54,6 +60,11 @@ func NewService(db *gorm.DB, tenantService *tenant.Service, buildPublisher *buil
 		contentDir:     contentDir,
 	}
 }
+
+// SetTenantFS attaches a tenant filesystem manager so imports can persist
+// static/ files into the tenant's data directory.  Called by the wiring
+// code in cmd/server/main.go.
+func (s *Service) SetTenantFS(m *tenantfs.Manager) { s.tenantFS = m }
 
 func (s *Service) ResolveTenantByCreator(ctx context.Context, userID uint64) (*tenant.Tenant, error) {
 	return s.tenantService.GetByCreatorID(ctx, userID)
@@ -380,11 +391,29 @@ func (s *Service) Execute(ctx context.Context, tenantID uint64, id uint64, req *
 			}
 
 			if navigationMode != "skip" {
-				navCount, navErr := s.applyNavigation(ctx, tx, tenantID, navigationMode, parsed.Navigation)
+				navCount, navErr := s.applyNavigation(ctx, tx, tenantID, navigationMode, parsed.Navigation, parsed.Menus)
 				if navErr != nil {
 					return navErr
 				}
 				result.NavigationItems = navCount
+			}
+
+			// Static files & theme params are best-effort: failures are
+			// logged into job summary as warnings, never block the import.
+			if len(parsed.StaticFiles) > 0 {
+				if cnt, err := s.applyStaticFiles(tenantID, parsed.StaticFiles); err != nil {
+					execSummary["static_warning"] = err.Error()
+				} else {
+					execSummary["static_files"] = cnt
+				}
+			}
+			if parsed.ThemeName != "" || len(parsed.ThemeParams) > 0 {
+				applied, err := s.applyThemeFromImport(ctx, tx, tenantID, parsed.ThemeName, parsed.ThemeParams)
+				if err != nil {
+					execSummary["theme_warning"] = err.Error()
+				} else if applied {
+					execSummary["theme_applied"] = parsed.ThemeName
+				}
 			}
 			return nil
 		})
@@ -740,10 +769,31 @@ func (s *Service) upsertMapping(ctx context.Context, tx *gorm.DB, jobID uint64, 
 	}).Create(&item).Error
 }
 
-func (s *Service) applyNavigation(ctx context.Context, tx *gorm.DB, tenantID uint64, mode string, incoming []tenant.NavigationItem) (int, error) {
-	if len(incoming) == 0 {
+// applyNavigation persists navigation into tenants.settings.navigation.
+//
+// Priority:
+//
+//   1. multiLang non-empty  → write the new {menu:{lang:[items]}} format
+//      directly. Multi-language imports go through this path.
+//
+//   2. legacy non-empty     → wrap into {main:{<primary_lang>:[items]}}
+//      so downstream readers (build.BuildAllMenus) see the new shape
+//      regardless of source.
+//
+//   3. neither              → no-op.
+//
+// `mode` ("replace" / "append" / "skip") still applies but operates on the
+// upgraded structure: replace overwrites the entire navigation map; append
+// merges per-(menu,lang) lists with deduplication.
+func (s *Service) applyNavigation(
+	ctx context.Context, tx *gorm.DB, tenantID uint64, mode string,
+	legacy []tenant.NavigationItem, multiLang MenuConfigJSON,
+) (int, error) {
+
+	if len(legacy) == 0 && len(multiLang) == 0 {
 		return 0, nil
 	}
+
 	var site tenant.Tenant
 	q := tx.WithContext(ctx).Where("id = ?", tenantID).Limit(1).Find(&site)
 	if q.Error != nil {
@@ -752,27 +802,221 @@ func (s *Service) applyNavigation(ctx context.Context, tx *gorm.DB, tenantID uin
 	if q.RowsAffected == 0 {
 		return 0, gorm.ErrRecordNotFound
 	}
-
-	existing := parseNavigationFromSettings(site.Settings)
-	merged := incoming
-	if mode == "append" {
-		merged = dedupeNavigation(append(existing, incoming...))
+	primaryLang := strings.ToLower(strings.TrimSpace(site.Language))
+	if primaryLang == "" {
+		primaryLang = "zh"
 	}
-	if mode != "replace" && mode != "append" {
-		merged = incoming
+	if dash := strings.IndexByte(primaryLang, '-'); dash > 0 {
+		primaryLang = primaryLang[:dash]
+	}
+
+	// Compose the desired navigation map.
+	desired := MenuConfigJSON{}
+	if len(multiLang) > 0 {
+		// Deep copy
+		for menuName, perLang := range multiLang {
+			if _, ok := desired[menuName]; !ok {
+				desired[menuName] = map[string][]map[string]interface{}{}
+			}
+			for lang, items := range perLang {
+				desired[menuName][lang] = items
+			}
+		}
+	}
+	if len(legacy) > 0 {
+		legacyItems := make([]map[string]interface{}, 0, len(legacy))
+		for i, it := range legacy {
+			legacyItems = append(legacyItems, map[string]interface{}{
+				"name":   it.Label,
+				"url":    it.URL,
+				"weight": (i + 1) * 10,
+			})
+		}
+		// Only fill main.<primaryLang> if the multi-lang source didn't
+		// already supply it (multi-lang takes priority).
+		if _, ok := desired["main"]; !ok {
+			desired["main"] = map[string][]map[string]interface{}{}
+		}
+		if _, ok := desired["main"][primaryLang]; !ok {
+			desired["main"][primaryLang] = legacyItems
+		}
+	}
+
+	if mode == "append" {
+		existing := parseExistingMenuConfig(site.Settings)
+		desired = mergeMenuConfigs(existing, desired)
 	}
 
 	settingsMap := map[string]interface{}{}
 	if site.Settings != nil && strings.TrimSpace(*site.Settings) != "" {
 		_ = json.Unmarshal([]byte(*site.Settings), &settingsMap)
 	}
-	settingsMap["navigation"] = merged
+	settingsMap["navigation"] = desired
 	raw, _ := json.Marshal(settingsMap)
 	settingsStr := string(raw)
 	if err := tx.WithContext(ctx).Model(&tenant.Tenant{}).Where("id = ?", tenantID).Update("settings", settingsStr).Error; err != nil {
 		return 0, err
 	}
-	return len(merged), nil
+
+	// Total item count across all (menu,lang) for the summary.
+	total := 0
+	for _, perLang := range desired {
+		for _, items := range perLang {
+			total += len(items)
+		}
+	}
+	return total, nil
+}
+
+// parseExistingMenuConfig reads tenants.settings.navigation in the new
+// MenuConfig format, transparently upgrading the legacy single-array form.
+func parseExistingMenuConfig(raw *string) MenuConfigJSON {
+	if raw == nil || strings.TrimSpace(*raw) == "" {
+		return MenuConfigJSON{}
+	}
+	settings := map[string]json.RawMessage{}
+	if err := json.Unmarshal([]byte(*raw), &settings); err != nil {
+		return MenuConfigJSON{}
+	}
+	navRaw, ok := settings["navigation"]
+	if !ok || len(navRaw) == 0 {
+		return MenuConfigJSON{}
+	}
+	// Detect legacy [items] form.
+	for _, b := range navRaw {
+		if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+			continue
+		}
+		if b == '[' {
+			var legacy []map[string]interface{}
+			if json.Unmarshal(navRaw, &legacy) != nil {
+				return MenuConfigJSON{}
+			}
+			items := make([]map[string]interface{}, 0, len(legacy))
+			for _, m := range legacy {
+				name := pickFirstNonEmpty(toString(m["name"]), toString(m["label"]), toString(m["title"]))
+				url := normalizeNavURL(toString(m["url"]))
+				if name == "" || url == "" {
+					continue
+				}
+				items = append(items, map[string]interface{}{"name": name, "url": url})
+			}
+			return MenuConfigJSON{"main": map[string][]map[string]interface{}{"zh": items}}
+		}
+		break
+	}
+	var cfg MenuConfigJSON
+	if json.Unmarshal(navRaw, &cfg) != nil {
+		return MenuConfigJSON{}
+	}
+	if cfg == nil {
+		return MenuConfigJSON{}
+	}
+	return cfg
+}
+
+// mergeMenuConfigs combines two MenuConfigs. For each (menu,lang), `b`'s
+// items are appended to `a`'s with dedup by lowercased name+url.
+func mergeMenuConfigs(a, b MenuConfigJSON) MenuConfigJSON {
+	out := MenuConfigJSON{}
+	for k, v := range a {
+		out[k] = map[string][]map[string]interface{}{}
+		for lang, items := range v {
+			cp := make([]map[string]interface{}, len(items))
+			copy(cp, items)
+			out[k][lang] = cp
+		}
+	}
+	for menuName, perLang := range b {
+		if _, ok := out[menuName]; !ok {
+			out[menuName] = map[string][]map[string]interface{}{}
+		}
+		for lang, incoming := range perLang {
+			merged := append([]map[string]interface{}{}, out[menuName][lang]...)
+			seen := map[string]struct{}{}
+			for _, m := range merged {
+				k := strings.ToLower(toString(m["name"])) + "|" + strings.ToLower(toString(m["url"]))
+				seen[k] = struct{}{}
+			}
+			for _, m := range incoming {
+				k := strings.ToLower(toString(m["name"])) + "|" + strings.ToLower(toString(m["url"]))
+				if _, ok := seen[k]; ok {
+					continue
+				}
+				seen[k] = struct{}{}
+				merged = append(merged, m)
+			}
+			out[menuName][lang] = merged
+		}
+	}
+	return out
+}
+
+// applyStaticFiles writes imported static/ files into the tenant's
+// persistent static directory. The build pipeline will pull from there
+// on each build.
+func (s *Service) applyStaticFiles(tenantID uint64, files []importStaticFile) (int, error) {
+	if s.tenantFS == nil {
+		return 0, fmt.Errorf("tenant filesystem manager not configured")
+	}
+	var t tenant.Tenant
+	if err := s.db.Where("id = ?", tenantID).First(&t).Error; err != nil {
+		return 0, err
+	}
+	staticRoot := filepath.Join(s.tenantFS.GetDataRoot(), t.Slug, "static")
+	if err := os.MkdirAll(staticRoot, 0o755); err != nil {
+		return 0, err
+	}
+	written := 0
+	for _, f := range files {
+		// Defence in depth: even though the parser rejected unsafe paths,
+		// re-clean here.
+		clean := filepath.Clean(f.Path)
+		if strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
+			continue
+		}
+		dst := filepath.Join(staticRoot, clean)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return written, err
+		}
+		if err := os.WriteFile(dst, f.Body, 0o644); err != nil {
+			return written, err
+		}
+		written++
+	}
+	return written, nil
+}
+
+// applyThemeFromImport sets the tenant's theme name + theme params if a
+// matching platform theme exists. Skips silently when the theme is unknown
+// to the platform — it's not safe to install a third-party theme this way.
+func (s *Service) applyThemeFromImport(
+	ctx context.Context, tx *gorm.DB, tenantID uint64,
+	themeName string, params map[string]any,
+) (bool, error) {
+
+	updates := map[string]interface{}{}
+	if themeName != "" && s.tenantFS != nil {
+		// Only accept the theme name if a platform theme by that name exists.
+		platformDir := s.tenantFS.PlatformThemeDir(themeName)
+		if info, err := os.Stat(platformDir); err == nil && info.IsDir() {
+			updates["theme_name"] = themeName
+		}
+	}
+	if len(params) > 0 {
+		raw, _ := json.Marshal(params)
+		updates["theme_params"] = string(raw)
+	}
+	if len(updates) == 0 {
+		return false, nil
+	}
+	if err := tx.WithContext(ctx).
+		Table("tenant_theme_config").
+		Where("tenant_id = ?", tenantID).
+		Updates(updates).Error; err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func parseNavigationFromSettings(raw *string) []tenant.NavigationItem {
