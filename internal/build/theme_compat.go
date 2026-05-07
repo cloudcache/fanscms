@@ -1,0 +1,229 @@
+package build
+
+// theme_compat.go — automatic Hugo theme template compatibility patches.
+//
+// Many Hugo themes use APIs that vary across Hugo versions. When a tenant
+// installs a third-party theme, the build may fail with cryptic template
+// errors like "can't evaluate field IsServer in type page.Site".
+//
+// This module scans theme template files BEFORE Hugo runs and applies
+// safe, deterministic text replacements for known incompatibilities.
+// Each patch is a regex substitution with a clear rationale.
+//
+// The scanner runs on the workspace copy of the theme (under
+// <workspace>/themes/<name>/) so the original theme directory is never
+// modified.
+//
+// Architecture:
+//   1. PatchThemeCompat is called from framework.go after fallback injection
+//      but before Hugo build.
+//   2. It walks all .html files under the theme layouts directory.
+//   3. For each file, it applies all known patches in order.
+//   4. If any patch fires, the file is rewritten in place.
+//   5. A report of all patches applied is returned for build diagnostics.
+
+import (
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+)
+
+// ThemeCompatPatch defines a single compatibility patch.
+type ThemeCompatPatch struct {
+	// ID is a short identifier for diagnostics, e.g. "site-isserver".
+	ID string
+	// Description explains what the patch does.
+	Description string
+	// Pattern matches the incompatible template code.
+	Pattern *regexp.Regexp
+	// Replacement is the Go template code that replaces the match.
+	// May use $1, $2 etc. for capture groups.
+	Replacement string
+}
+
+// ThemeCompatReport summarises patches applied during a build.
+type ThemeCompatReport struct {
+	// PatchesApplied lists every individual patch application.
+	PatchesApplied []ThemeCompatPatchEntry `json:"patches_applied,omitempty"`
+	// FilesScanned is the total number of .html files examined.
+	FilesScanned int `json:"files_scanned"`
+	// FilesPatched is the number of files that were modified.
+	FilesPatched int `json:"files_patched"`
+}
+
+// ThemeCompatPatchEntry records one patch application.
+type ThemeCompatPatchEntry struct {
+	File    string `json:"file"`
+	PatchID string `json:"patch_id"`
+	Desc    string `json:"description"`
+}
+
+// knownPatches is the ordered list of compatibility patches.
+// Add new patches here as we discover more theme incompatibilities.
+var knownPatches = []ThemeCompatPatch{
+	{
+		// .Site.IsServer — not available in all Hugo builds/versions.
+		// Safe replacement: false (we never run in server mode for SSG).
+		ID:          "site-isserver",
+		Description: "Replace .Site.IsServer with false (not available in SSG builds)",
+		Pattern:     regexp.MustCompile(`\.\s*Site\s*\.\s*IsServer\b`),
+		Replacement: "false",
+	},
+	{
+		// hugo.IsServer — same issue, function-style variant.
+		ID:          "hugo-isserver",
+		Description: "Replace hugo.IsServer with false",
+		Pattern:     regexp.MustCompile(`\bhugo\s*\.\s*IsServer\b`),
+		Replacement: "false",
+	},
+	{
+		// .Hugo.Generator — deprecated in Hugo 0.120+, replaced by hugo.Generator.
+		// The old .Hugo global was removed; templates referencing it fail.
+		ID:          "hugo-generator-dot",
+		Description: "Replace .Hugo.Generator with hugo.Generator",
+		Pattern:     regexp.MustCompile(`\.\s*Hugo\s*\.\s*Generator\b`),
+		Replacement: "hugo.Generator",
+	},
+	{
+		// .Hugo.Version — same deprecation; use hugo.Version instead.
+		ID:          "hugo-version-dot",
+		Description: "Replace .Hugo.Version with hugo.Version",
+		Pattern:     regexp.MustCompile(`\.\s*Hugo\s*\.\s*Version\b`),
+		Replacement: "hugo.Version",
+	},
+	{
+		// .Hugo.Environment — deprecated; use hugo.Environment.
+		ID:          "hugo-environment-dot",
+		Description: "Replace .Hugo.Environment with hugo.Environment",
+		Pattern:     regexp.MustCompile(`\.\s*Hugo\s*\.\s*Environment\b`),
+		Replacement: "hugo.Environment",
+	},
+	{
+		// .Hugo.CommitHash — deprecated; replace with empty string.
+		ID:          "hugo-commithash-dot",
+		Description: "Replace .Hugo.CommitHash with empty string",
+		Pattern:     regexp.MustCompile(`\.\s*Hugo\s*\.\s*CommitHash\b`),
+		Replacement: `""`,
+	},
+	{
+		// .Hugo.BuildDate — deprecated; replace with now.
+		ID:          "hugo-builddate-dot",
+		Description: "Replace .Hugo.BuildDate with now",
+		Pattern:     regexp.MustCompile(`\.\s*Hugo\s*\.\s*BuildDate\b`),
+		Replacement: "now",
+	},
+	{
+		// os.Getenv — disabled in non-server builds for security.
+		// Replace with empty string since env vars are not available in SSG.
+		ID:          "os-getenv",
+		Description: `Replace os.Getenv calls with empty string (not available in SSG)`,
+		Pattern:     regexp.MustCompile(`os\.Getenv\s+"[^"]*"`),
+		Replacement: `""`,
+	},
+}
+
+// PatchThemeCompatOptions controls theme compatibility patching.
+type PatchThemeCompatOptions struct {
+	// WorkDir is the Hugo workspace root.
+	WorkDir string
+	// ThemeName is the theme directory name under themes/.
+	ThemeName string
+	// Log is an optional logger.
+	Log func(format string, args ...any)
+}
+
+// PatchThemeCompat scans and patches theme template files for known
+// Hugo compatibility issues. It operates on the workspace copy so the
+// original theme is never modified.
+//
+// Returns a report of all patches applied. Safe to call with empty
+// ThemeName (returns immediately with zero report).
+func PatchThemeCompat(opts PatchThemeCompatOptions) (*ThemeCompatReport, error) {
+	report := &ThemeCompatReport{}
+	logf := opts.Log
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+
+	if opts.ThemeName == "" || opts.WorkDir == "" {
+		return report, nil
+	}
+
+	layoutsDir := filepath.Join(opts.WorkDir, "themes", opts.ThemeName, "layouts")
+	info, err := os.Stat(layoutsDir)
+	if err != nil || !info.IsDir() {
+		// Theme has no layouts/ — nothing to patch.
+		return report, nil
+	}
+
+	// If the theme is a symlink, we need to make a writable copy first.
+	// Check if the themes/<name> path is a symlink.
+	themeRoot := filepath.Join(opts.WorkDir, "themes", opts.ThemeName)
+	linkTarget, linkErr := os.Readlink(themeRoot)
+	if linkErr == nil && linkTarget != "" {
+		// It's a symlink — we need to replace it with a copy to safely patch.
+		logf("[compat] theme %s is symlinked to %s; copying for patching", opts.ThemeName, linkTarget)
+		if err := os.Remove(themeRoot); err != nil {
+			return report, fmt.Errorf("compat: remove symlink: %w", err)
+		}
+		if err := copyDir(linkTarget, themeRoot); err != nil {
+			return report, fmt.Errorf("compat: copy theme for patching: %w", err)
+		}
+	}
+
+	err = filepath.WalkDir(layoutsDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil // skip unreadable entries
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if !strings.HasSuffix(strings.ToLower(d.Name()), ".html") {
+			return nil
+		}
+
+		report.FilesScanned++
+
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return nil // skip unreadable files
+		}
+		content := string(data)
+		original := content
+		patched := false
+
+		for _, patch := range knownPatches {
+			if patch.Pattern.MatchString(content) {
+				content = patch.Pattern.ReplaceAllString(content, patch.Replacement)
+				rel, _ := filepath.Rel(opts.WorkDir, path)
+				report.PatchesApplied = append(report.PatchesApplied, ThemeCompatPatchEntry{
+					File:    rel,
+					PatchID: patch.ID,
+					Desc:    patch.Description,
+				})
+				logf("[compat] patched %s: %s", rel, patch.ID)
+				patched = true
+			}
+		}
+
+		if patched && content != original {
+			report.FilesPatched++
+			if writeErr := os.WriteFile(path, []byte(content), 0o644); writeErr != nil {
+				return fmt.Errorf("compat: write patched file %s: %w", path, writeErr)
+			}
+		}
+
+		return nil
+	})
+
+	if err != nil {
+		return report, fmt.Errorf("compat: walk theme layouts: %w", err)
+	}
+
+	logf("[compat] scanned %d files, patched %d, %d patches applied",
+		report.FilesScanned, report.FilesPatched, len(report.PatchesApplied))
+	return report, nil
+}

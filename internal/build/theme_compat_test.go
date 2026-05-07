@@ -1,0 +1,194 @@
+package build
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestPatchThemeCompat_IsServer(t *testing.T) {
+	workDir := t.TempDir()
+	themeName := "test-theme"
+	layoutsDir := filepath.Join(workDir, "themes", themeName, "layouts", "partials")
+	if err := os.MkdirAll(layoutsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Write a template that uses .Site.IsServer
+	tmpl := `{{ if .Site.IsServer }}
+<script src="/livereload.js"></script>
+{{ end }}
+<link rel="stylesheet" href="/css/main.css" />`
+	if err := os.WriteFile(filepath.Join(layoutsDir, "head.html"), []byte(tmpl), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := PatchThemeCompat(PatchThemeCompatOptions{
+		WorkDir:   workDir,
+		ThemeName: themeName,
+	})
+	if err != nil {
+		t.Fatalf("PatchThemeCompat: %v", err)
+	}
+
+	if report.FilesScanned != 1 {
+		t.Errorf("FilesScanned = %d, want 1", report.FilesScanned)
+	}
+	if report.FilesPatched != 1 {
+		t.Errorf("FilesPatched = %d, want 1", report.FilesPatched)
+	}
+	if len(report.PatchesApplied) != 1 {
+		t.Errorf("PatchesApplied = %d, want 1", len(report.PatchesApplied))
+	}
+	if report.PatchesApplied[0].PatchID != "site-isserver" {
+		t.Errorf("PatchID = %q, want site-isserver", report.PatchesApplied[0].PatchID)
+	}
+
+	// Verify the file was actually patched
+	patched, _ := os.ReadFile(filepath.Join(layoutsDir, "head.html"))
+	content := string(patched)
+	if strings.Contains(content, ".Site.IsServer") {
+		t.Error("patched file still contains .Site.IsServer")
+	}
+	if !strings.Contains(content, "false") {
+		t.Error("patched file does not contain 'false' replacement")
+	}
+}
+
+func TestPatchThemeCompat_HugoGenerator(t *testing.T) {
+	workDir := t.TempDir()
+	themeName := "gen-theme"
+	layoutsDir := filepath.Join(workDir, "themes", themeName, "layouts", "partials")
+	if err := os.MkdirAll(layoutsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	tmpl := `{{ .Hugo.Generator }}
+{{ .Hugo.Version }}
+{{ .Hugo.Environment }}`
+	if err := os.WriteFile(filepath.Join(layoutsDir, "head.html"), []byte(tmpl), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := PatchThemeCompat(PatchThemeCompatOptions{
+		WorkDir:   workDir,
+		ThemeName: themeName,
+	})
+	if err != nil {
+		t.Fatalf("PatchThemeCompat: %v", err)
+	}
+
+	if len(report.PatchesApplied) != 3 {
+		t.Errorf("PatchesApplied = %d, want 3", len(report.PatchesApplied))
+	}
+
+	patched, _ := os.ReadFile(filepath.Join(layoutsDir, "head.html"))
+	content := string(patched)
+	if strings.Contains(content, ".Hugo.Generator") {
+		t.Error("still contains .Hugo.Generator")
+	}
+	if !strings.Contains(content, "hugo.Generator") {
+		t.Error("missing hugo.Generator replacement")
+	}
+	if !strings.Contains(content, "hugo.Version") {
+		t.Error("missing hugo.Version replacement")
+	}
+	if !strings.Contains(content, "hugo.Environment") {
+		t.Error("missing hugo.Environment replacement")
+	}
+}
+
+func TestPatchThemeCompat_NoTheme(t *testing.T) {
+	report, err := PatchThemeCompat(PatchThemeCompatOptions{
+		WorkDir:   t.TempDir(),
+		ThemeName: "",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.FilesScanned != 0 {
+		t.Errorf("FilesScanned = %d, want 0", report.FilesScanned)
+	}
+}
+
+func TestPatchThemeCompat_CleanTemplate(t *testing.T) {
+	workDir := t.TempDir()
+	themeName := "clean-theme"
+	layoutsDir := filepath.Join(workDir, "themes", themeName, "layouts")
+	if err := os.MkdirAll(layoutsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// A template with no compatibility issues
+	tmpl := `<!DOCTYPE html>
+<html>
+<head><title>{{ .Title }}</title></head>
+<body>{{ block "main" . }}{{ end }}</body>
+</html>`
+	if err := os.WriteFile(filepath.Join(layoutsDir, "baseof.html"), []byte(tmpl), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := PatchThemeCompat(PatchThemeCompatOptions{
+		WorkDir:   workDir,
+		ThemeName: themeName,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if report.FilesScanned != 1 {
+		t.Errorf("FilesScanned = %d, want 1", report.FilesScanned)
+	}
+	if report.FilesPatched != 0 {
+		t.Errorf("FilesPatched = %d, want 0", report.FilesPatched)
+	}
+}
+
+func TestPatchThemeCompat_Symlink(t *testing.T) {
+	// Create the "real" theme directory outside the workspace
+	realTheme := t.TempDir()
+	layoutsDir := filepath.Join(realTheme, "layouts")
+	if err := os.MkdirAll(layoutsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tmpl := `{{ if .Site.IsServer }}dev{{ end }}`
+	if err := os.WriteFile(filepath.Join(layoutsDir, "baseof.html"), []byte(tmpl), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create workspace with symlink to the real theme
+	workDir := t.TempDir()
+	themesDir := filepath.Join(workDir, "themes")
+	if err := os.MkdirAll(themesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realTheme, filepath.Join(themesDir, "sym-theme")); err != nil {
+		t.Skip("symlinks not supported")
+	}
+
+	report, err := PatchThemeCompat(PatchThemeCompatOptions{
+		WorkDir:   workDir,
+		ThemeName: "sym-theme",
+	})
+	if err != nil {
+		t.Fatalf("PatchThemeCompat: %v", err)
+	}
+
+	if report.FilesPatched != 1 {
+		t.Errorf("FilesPatched = %d, want 1", report.FilesPatched)
+	}
+
+	// Verify the original theme was NOT modified
+	original, _ := os.ReadFile(filepath.Join(realTheme, "layouts", "baseof.html"))
+	if !strings.Contains(string(original), ".Site.IsServer") {
+		t.Error("original theme was modified — should remain untouched")
+	}
+
+	// Verify the workspace copy was patched
+	patched, _ := os.ReadFile(filepath.Join(workDir, "themes", "sym-theme", "layouts", "baseof.html"))
+	if strings.Contains(string(patched), ".Site.IsServer") {
+		t.Error("workspace copy still contains .Site.IsServer")
+	}
+}

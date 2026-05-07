@@ -32,6 +32,12 @@ other = "搜索"
 [read_more]
 other = "阅读更多"
 
+[prev_page]
+other = "上一页"
+
+[next_page]
+other = "下一页"
+
 [recent_posts]
 other = "最近文章"
 

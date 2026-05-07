@@ -1,6 +1,6 @@
 {{- /*
   CMS fallback homepage — only used when theme provides no index.html.
-  Renders a hero (from site params), recent posts grid and a category cloud.
+  Renders a hero (from site params), paginated recent posts and a category cloud.
 */ -}}
 {{ define "main" }}
 <section class="cms-fb-home">
@@ -11,14 +11,17 @@
     {{ with .Site.Params.description }}<p class="cms-fb-desc">{{ . }}</p>{{ end }}
   </header>
 
-  {{ $recent := where (where site.RegularPages "Type" "in" (slice "post" "article" "posts" "articles")) "Draft" false }}
-  {{ if not $recent }}{{ $recent = where site.RegularPages "Draft" false }}{{ end }}
+  {{ $all := where (where site.RegularPages "Type" "in" (slice "post" "article" "posts" "articles")) "Draft" false }}
+  {{ if not $all }}{{ $all = where site.RegularPages "Draft" false }}{{ end }}
 
-  {{ if $recent }}
+  {{ if $all }}
   <section class="cms-fb-section">
     <h2 class="cms-fb-section-title">{{ i18n "recent_posts" | default "最近文章" }}</h2>
+
+    {{ $paginator := .Paginate ($all.ByDate.Reverse) 12 }}
+
     <div class="cms-fb-grid">
-      {{ range first 9 $recent.ByDate.Reverse }}
+      {{ range $paginator.Pages }}
         {{ if (templates.Exists "partials/article-card.html") }}
           {{ partial "article-card.html" . }}
         {{ else if (templates.Exists "partials/post-card.html") }}
@@ -29,12 +32,21 @@
               {{ with (.Params.image | default .Params.cover.image) }}<img src="{{ . }}" alt="" loading="lazy" />{{ end }}
               <h3>{{ .Title }}</h3>
               {{ with .Description }}<p>{{ truncate 120 . }}</p>{{ end }}
-              <span class="cms-fb-meta">{{ if not .Date.IsZero }}{{ .Date.Format "2006-01-02" }}{{ end }}</span>
+              <span class="cms-fb-meta">{{ if not .Date.IsZero }}{{ .Date.Format "2006-01-02" }}{{ end }}{{ with .ReadingTime }} · {{ . }} min{{ end }}</span>
             </a>
           </article>
         {{ end }}
       {{ end }}
     </div>
+
+    {{ if gt $paginator.TotalPages 1 }}
+    <nav class="cms-fb-pagination" aria-label="pagination">
+      {{ with $paginator.Prev }}<a href="{{ .URL }}" rel="prev">← {{ i18n "prev_page" | default "上一页" }}</a>{{ end }}
+      <span>{{ $paginator.PageNumber }} / {{ $paginator.TotalPages }}</span>
+      {{ with $paginator.Next }}<a href="{{ .URL }}" rel="next">{{ i18n "next_page" | default "下一页" }} →</a>{{ end }}
+    </nav>
+    {{ end }}
+
   </section>
   {{ end }}
 

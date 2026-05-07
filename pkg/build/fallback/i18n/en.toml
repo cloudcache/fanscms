@@ -30,6 +30,12 @@ other = "Search"
 [read_more]
 other = "Read more"
 
+[prev_page]
+other = "Previous"
+
+[next_page]
+other = "Next"
+
 [recent_posts]
 other = "Recent posts"
 

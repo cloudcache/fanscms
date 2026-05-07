@@ -319,6 +319,33 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 		}
 	}
 
+	// ── 1.10. Theme compatibility patches ─────────────────────────────
+	// Scan theme templates for known Hugo API incompatibilities and apply
+	// safe text replacements (e.g. .Site.IsServer → false). Operates on
+	// the workspace copy so the original theme is never modified.
+	if req.TenantCfg != nil && req.TenantCfg.ThemeName != "" {
+		compatLog := func(format string, args ...any) {
+			if req.Log != nil {
+				req.Log(fmt.Sprintf("[compat] "+format, args...))
+			}
+		}
+		compatReport, compatErr := PatchThemeCompat(PatchThemeCompatOptions{
+			WorkDir:   hugoWorkspace,
+			ThemeName: req.TenantCfg.ThemeName,
+			Log:       compatLog,
+		})
+		if compatErr != nil {
+			if req.Log != nil {
+				req.Log(fmt.Sprintf("[compat] error (non-fatal): %v", compatErr))
+			}
+		} else if len(compatReport.PatchesApplied) > 0 {
+			if req.Log != nil {
+				req.Log(fmt.Sprintf("[compat] applied %d patches across %d files",
+					len(compatReport.PatchesApplied), compatReport.FilesPatched))
+			}
+		}
+	}
+
 	// Diagnostic: log config.yaml content and workspace tree so operators can
 	// verify the export without SSH-ing into the server.
 	if req.Log != nil {
