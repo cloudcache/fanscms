@@ -1299,6 +1299,8 @@ func (b *SSGBuilder) queryContents(where string, args []interface{}) ([]ContentR
 		Visibility    string     `gorm:"column:visibility"`
 		RequiredTier  string     `gorm:"column:required_tier"`
 		Language      string     `gorm:"column:language"`
+		Layout        string     `gorm:"column:layout"`
+		MetaJSON      string     `gorm:"column:meta_json"`
 		Version       int        `gorm:"column:version"`
 		PublishedAt   *time.Time `gorm:"column:published_at"`
 		UpdatedAt     time.Time  `gorm:"column:updated_at"`
@@ -1315,7 +1317,7 @@ func (b *SSGBuilder) queryContents(where string, args []interface{}) ([]ContentR
 		         NULLIF(JSON_UNQUOTE(JSON_EXTRACT(c.pricing_rule, '$.required_tier')), 'null'),
 		         ''
 		       ) AS required_tier,
-		       c.language, c.version, c.published_at, c.updated_at, c.block_file_path
+		       c.language, c.layout, c.meta_json, c.version, c.published_at, c.updated_at, c.block_file_path
 		FROM contents c
 		LEFT JOIN users u ON u.id = c.author_id
 		WHERE ` + where + `
@@ -1344,6 +1346,8 @@ func (b *SSGBuilder) queryContents(where string, args []interface{}) ([]ContentR
 			Visibility:    r.Visibility,
 			RequiredTier:  r.RequiredTier,
 			Language:      r.Language,
+			Layout:        r.Layout,
+			MetaJSON:      r.MetaJSON,
 			Version:       r.Version,
 			PublishedAt:   r.PublishedAt,
 			UpdatedAt:     r.UpdatedAt,

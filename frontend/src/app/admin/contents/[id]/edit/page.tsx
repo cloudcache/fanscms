@@ -112,6 +112,8 @@ export default function EditContentPage() {
   const [coverImageUrl, setCoverImageUrl] = useState('');
   const [visibility, setVisibility] = useState('public');
   const [language, setLanguage] = useState('zh-CN');
+  const [layout, setLayout] = useState('');
+  const [themeLayouts, setThemeLayouts] = useState<string[]>([]);
   const [categoryIds, setCategoryIds] = useState<number[]>([]);
   const [tagIds, setTagIds] = useState<number[]>([]);
 
@@ -160,6 +162,7 @@ export default function EditContentPage() {
         setCoverImageUrl(c.cover_image_url || '');
         setVisibility(c.visibility || 'public');
         setLanguage(c.language || 'zh-CN');
+        setLayout(c.layout || '');
         setCategoryIds(c.categories?.map((cat) => cat.id) || []);
         setTagIds(c.tags?.map((tag) => tag.id) || []);
         if (c.single_price != null) setSinglePrice(String(c.single_price));
@@ -172,6 +175,11 @@ export default function EditContentPage() {
 
         setCategories(catRes.data || []);
         setTags(tagRes.data || []);
+
+        // Load available layouts from active theme
+        api.creatorGetThemeLayouts()
+          .then((res) => { if (!cancelled) setThemeLayouts((res as ApiResponse<string[]>).data || []); })
+          .catch(() => {});
 
         // Load visitor plans for paid content tags
         if (c.tenant_id) {
@@ -248,6 +256,7 @@ export default function EditContentPage() {
         cover_image_url: coverImageUrl.trim() || undefined,
         visibility,
         language,
+        layout,
         category_ids: categoryIds,
         tag_ids: tagIds,
       });
@@ -416,6 +425,34 @@ export default function EditContentPage() {
                 <option value="subscription_required">需订阅</option>
                 <option value="hidden">隐藏</option>
               </select>
+            </div>
+
+            {/* Layout — free input + datalist autocomplete from active theme */}
+            <div>
+              <label className="block text-xs font-medium text-text-secondary mb-1">
+                布局模板
+                <span className="ml-1 text-text-muted font-normal">(layout)</span>
+              </label>
+              <input
+                type="text"
+                list="admin-theme-layouts"
+                value={layout}
+                onChange={(e) => setLayout(e.target.value)}
+                placeholder="留空使用默认布局"
+                className="w-full h-9 px-2 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary"
+              />
+              {themeLayouts.length > 0 && (
+                <datalist id="admin-theme-layouts">
+                  {themeLayouts.map((l) => (
+                    <option key={l} value={l} />
+                  ))}
+                </datalist>
+              )}
+              {layout && (
+                <p className="mt-1 text-xs text-text-muted">
+                  对应主题中的 <code className="px-1 py-0.5 rounded bg-bg-secondary">{layout}.html</code>
+                </p>
+              )}
             </div>
 
             <div>

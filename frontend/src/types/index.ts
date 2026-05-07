@@ -285,6 +285,12 @@ export interface BuildJob {
   started_at?: string;
   finished_at?: string;
   error_log?: string;
+  diagnostics_json?: string;
+  error_file?: string;
+  error_line?: number;
+  git_mode?: string;
+  retry_count?: number;
+  max_retry?: number;
 }
 
 export interface BuildStats {

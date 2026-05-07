@@ -61,6 +61,8 @@ export default function NewContentPage() {
   const [coverImageUrl, setCoverImageUrl] = useState('');
   const [visibility, setVisibility] = useState('public');
   const [language, setLanguage] = useState('zh-CN');
+  const [layout, setLayout] = useState('');
+  const [themeLayouts, setThemeLayouts] = useState<string[]>([]);
   const [categoryIds, setCategoryIds] = useState<number[]>([]);
   const [tagIds, setTagIds] = useState<number[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -80,6 +82,9 @@ export default function NewContentPage() {
         const data = res as ApiResponse<Tag[]>;
         setTags(data.data || []);
       })
+      .catch(() => {});
+    api.creatorGetThemeLayouts()
+      .then((res) => setThemeLayouts((res as ApiResponse<string[]>).data || []))
       .catch(() => {});
   }, []);
 
@@ -104,6 +109,7 @@ export default function NewContentPage() {
         cover_image_url: coverImageUrl.trim() || undefined,
         visibility,
         language,
+        layout: layout || undefined,
         category_ids: categoryIds.length > 0 ? categoryIds : undefined,
         tag_ids: tagIds.length > 0 ? tagIds : undefined,
       })) as ApiResponse<{ id: string }>;
@@ -190,6 +196,34 @@ export default function NewContentPage() {
               <option value="en">English</option>
             </select>
           </div>
+        </div>
+
+        {/* Layout */}
+        <div>
+          <label className="block text-sm font-medium text-text mb-1.5">
+            布局模板
+            <span className="ml-1 text-text-muted font-normal text-xs">(layout)</span>
+          </label>
+          <input
+            type="text"
+            list="admin-new-theme-layouts"
+            value={layout}
+            onChange={(e) => setLayout(e.target.value)}
+            placeholder="留空使用默认布局"
+            className="w-full h-9 px-4 rounded-lg border border-border bg-white text-sm text-text placeholder:text-text-muted focus:outline-none focus:border-primary transition-colors"
+          />
+          {themeLayouts.length > 0 && (
+            <datalist id="admin-new-theme-layouts">
+              {themeLayouts.map((l) => (
+                <option key={l} value={l} />
+              ))}
+            </datalist>
+          )}
+          {layout && (
+            <p className="mt-1 text-xs text-text-muted">
+              对应主题中的 <code className="px-1 py-0.5 rounded bg-bg-secondary">{layout}.html</code>
+            </p>
+          )}
         </div>
 
         {/* Excerpt */}

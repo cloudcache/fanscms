@@ -1074,6 +1074,25 @@ class ApiClient {
     return this.request<ApiResponse<CreatorStats>>('/creator/stats');
   }
 
+  // ─────────────────────────── Creator: Builds ───────────────────────────
+
+  async creatorListBuilds(params?: { page?: number; per_page?: number }) {
+    const q: Record<string, string> = {};
+    if (params?.page) q.page = String(params.page);
+    if (params?.per_page) q.per_page = String(params.per_page);
+    return this.request<ApiResponse<BuildJob[]>>(`/creator/builds${this.buildQs(q)}`);
+  }
+
+  async creatorGetBuild(id: number) {
+    return this.request<ApiResponse<BuildJob>>(`/creator/builds/${id}`);
+  }
+
+  // ─────────────────────────── Creator: Theme Layouts ───────────────────────────
+
+  async creatorGetThemeLayouts() {
+    return this.request<ApiResponse<string[]>>('/creator/themes/active/layouts');
+  }
+
   async creatorGetDashboard() {
     return this.request<ApiResponse<CreatorDashboard>>('/creator/dashboard');
   }

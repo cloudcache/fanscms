@@ -625,6 +625,16 @@ func (s *Service) importOneEntry(ctx context.Context, tx *gorm.DB, job *ImportJo
 			"published_at":    entry.PublishedAt,
 			"updated_at":      time.Now(),
 		}
+		// Preserve imported metadata fields when non-empty.
+		if entry.Layout != "" {
+			updates["layout"] = entry.Layout
+		}
+		if entry.Excerpt != "" {
+			updates["excerpt"] = entry.Excerpt
+		}
+		if entry.CoverImageURL != "" {
+			updates["cover_image_url"] = entry.CoverImageURL
+		}
 		if updates["language"] == "" {
 			updates["language"] = "zh"
 		}
@@ -666,6 +676,9 @@ func (s *Service) importOneEntry(ctx context.Context, tx *gorm.DB, job *ImportJo
 		RenderMode:    "static",
 		Visibility:    "public",
 		Language:      lang,
+		Layout:        entry.Layout,
+		Excerpt:       entry.Excerpt,
+		CoverImageURL: entry.CoverImageURL,
 		Version:       1,
 		BlockFilePath: &blockPath,
 		ContentHash:   &contentHash,
@@ -1176,6 +1189,9 @@ type contentRow struct {
 	RenderMode    string         `gorm:"column:render_mode"`
 	Visibility    string         `gorm:"column:visibility"`
 	Language      string         `gorm:"type:varchar(16)"`
+	Layout        string         `gorm:"column:layout"`
+	Excerpt       string         `gorm:"column:excerpt"`
+	CoverImageURL string         `gorm:"column:cover_image_url"`
 	Version       uint           `gorm:"column:version"`
 	BlockFilePath *string        `gorm:"column:block_file_path"`
 	ContentHash   *string        `gorm:"column:content_hash"`

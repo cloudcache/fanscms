@@ -58,16 +58,19 @@ type importStaticFile struct {
 }
 
 type importEntry struct {
-	SourceID    string
-	SourceSlug  string
-	SourcePath  string
-	Type        string
-	Title       string
-	Slug        string
-	Body        string
-	Language    string
-	Status      string
-	PublishedAt *time.Time
+	SourceID      string
+	SourceSlug    string
+	SourcePath    string
+	Type          string
+	Title         string
+	Slug          string
+	Body          string
+	Language      string
+	Status        string
+	Layout        string
+	Excerpt       string
+	CoverImageURL string
+	PublishedAt   *time.Time
 }
 
 var (
@@ -289,6 +292,8 @@ func parseWordPressXML(storagePath string) (*parsedImportData, error) {
 			publishedAt = t
 		}
 
+		wpExcerpt := stripXMLText(extractXMLTag(item, "excerpt:encoded"))
+
 		out.Entries = append(out.Entries, importEntry{
 			SourceID:    postID,
 			SourceSlug:  slug,
@@ -299,6 +304,7 @@ func parseWordPressXML(storagePath string) (*parsedImportData, error) {
 			Body:        body,
 			Language:    lang,
 			Status:      status,
+			Excerpt:     wpExcerpt,
 			PublishedAt: publishedAt,
 		})
 	}
@@ -346,17 +352,28 @@ func parseGhostEntries(out *parsedImportData, node interface{}, entryType string
 			language = "en"
 		}
 
+		excerpt := pickFirstNonEmpty(
+			toString(m["custom_excerpt"]),
+			toString(m["meta_description"]),
+		)
+		coverImage := pickFirstNonEmpty(
+			toString(m["feature_image"]),
+			toString(m["og_image"]),
+		)
+
 		out.Entries = append(out.Entries, importEntry{
-			SourceID:    toString(m["id"]),
-			SourceSlug:  slug,
-			SourcePath:  "ghost:" + slug,
-			Type:        entryType,
-			Title:       pickFirstNonEmpty(title, slug),
-			Slug:        slug,
-			Body:        body,
-			Language:    language,
-			Status:      status,
-			PublishedAt: publishedAt,
+			SourceID:      toString(m["id"]),
+			SourceSlug:    slug,
+			SourcePath:    "ghost:" + slug,
+			Type:          entryType,
+			Title:         pickFirstNonEmpty(title, slug),
+			Slug:          slug,
+			Body:          body,
+			Language:      language,
+			Status:        status,
+			Excerpt:       excerpt,
+			CoverImageURL: coverImage,
+			PublishedAt:   publishedAt,
 		})
 	}
 }
@@ -408,16 +425,38 @@ func parseHugoContentFile(path string, raw string) (importEntry, bool) {
 		publishedAt = parseFlexibleTime(getMetaString(meta, "publishDate"))
 	}
 
+	layout := getMetaString(meta, "layout")
+	excerpt := pickFirstNonEmpty(
+		getMetaString(meta, "description"),
+		getMetaString(meta, "summary"),
+	)
+	coverImage := pickFirstNonEmpty(
+		getMetaString(meta, "image"),
+		getMetaString(meta, "cover"),
+		getMetaString(meta, "featured_image"),
+		getMetaString(meta, "thumbnail"),
+	)
+	// Hugo sometimes uses images.cover or params.cover as a map; try
+	// to extract string value from nested structures.
+	if coverImage == "" {
+		if images, ok := meta["images"].([]interface{}); ok && len(images) > 0 {
+			coverImage = toString(images[0])
+		}
+	}
+
 	return importEntry{
-		SourceSlug:  slug,
-		SourcePath:  path,
-		Type:        typ,
-		Title:       title,
-		Slug:        slug,
-		Body:        body,
-		Language:    lang,
-		Status:      status,
-		PublishedAt: publishedAt,
+		SourceSlug:    slug,
+		SourcePath:    path,
+		Type:          typ,
+		Title:         title,
+		Slug:          slug,
+		Body:          body,
+		Language:      lang,
+		Status:        status,
+		Layout:        layout,
+		Excerpt:       excerpt,
+		CoverImageURL: coverImage,
+		PublishedAt:   publishedAt,
 	}, true
 }
 

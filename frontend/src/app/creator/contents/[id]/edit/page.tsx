@@ -119,6 +119,7 @@ export default function CreatorEditContentPage() {
   // "docs", "full-width") are surfaced when the active theme contract
   // lists them; for P0 we ship a small built-in list.
   const [layout, setLayout] = useState<string>('');
+  const [themeLayouts, setThemeLayouts] = useState<string[]>([]);
   const [categoryIds, setCategoryIds] = useState<number[]>([]);
   const [tagIds, setTagIds] = useState<number[]>([]);
 
@@ -182,6 +183,11 @@ export default function CreatorEditContentPage() {
         // Load visitor plans for paid content tags
         api.creatorGetVisitorPlans()
           .then((res) => { if (!cancelled) setVisitorPlans(res.data || []); })
+          .catch(() => {});
+
+        // Load available layouts from the active theme
+        api.creatorGetThemeLayouts()
+          .then((res) => { if (!cancelled) setThemeLayouts((res as ApiResponse<string[]>).data || []); })
           .catch(() => {});
 
         // Resolve the live site URL so "访问站点" works after publish.
@@ -440,30 +446,30 @@ export default function CreatorEditContentPage() {
               </div>
             </div>
 
-            {/* Layout selector — Hugo front matter `layout`.
-                Empty = use the theme's default lookup chain (most users).
-                Other options surface theme-specific layouts when the
-                active theme advertises them via cms.theme.yaml. P0 ships
-                a small built-in list; P1 will load options from the
-                theme contract API. */}
+            {/* Layout — free input + datalist autocomplete from active theme */}
             <div>
               <label className="block text-xs font-medium text-text-secondary mb-1">
                 布局模板
-                <span className="ml-1 text-text-muted font-normal">(主题特定)</span>
+                <span className="ml-1 text-text-muted font-normal">(layout)</span>
               </label>
-              <select
+              <input
+                type="text"
+                list="theme-layouts"
                 value={layout}
                 onChange={(e) => setLayout(e.target.value)}
+                placeholder="留空使用默认布局"
                 className="w-full h-9 px-2 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary"
-              >
-                <option value="">默认（推荐）</option>
-                <option value="landing">着陆页 (landing)</option>
-                <option value="docs">文档 (docs)</option>
-                <option value="full-width">宽屏 (full-width)</option>
-              </select>
+              />
+              {themeLayouts.length > 0 && (
+                <datalist id="theme-layouts">
+                  {themeLayouts.map((l) => (
+                    <option key={l} value={l} />
+                  ))}
+                </datalist>
+              )}
               {layout && (
                 <p className="mt-1 text-xs text-text-muted">
-                  仅当当前主题包含 <code className="px-1 py-0.5 rounded bg-bg-secondary">{layout}.html</code> 模板时生效；不存在时 Hugo 自动退回默认布局
+                  对应主题中的 <code className="px-1 py-0.5 rounded bg-bg-secondary">{layout}.html</code>
                 </p>
               )}
             </div>

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -106,6 +107,7 @@ func (h *Handler) RegisterRoutes(
 	creatorGroup.POST("/themes/install/:id", h.InstallTheme)
 	creatorGroup.DELETE("/themes/uninstall/:id", h.UninstallTheme)
 	creatorGroup.PUT("/themes/activate", h.ActivateTheme)
+	creatorGroup.GET("/themes/active/layouts", h.ListActiveThemeLayouts)
 
 	// --- Creator: Template Editing ---
 	creatorGroup.GET("/template-tree", h.RequireCapability("action.template.read"), h.ListTemplateFiles)
@@ -976,6 +978,100 @@ func (h *Handler) AdminReviewTheme(c *gin.Context) {
 		return
 	}
 	response.Success(c, theme)
+}
+
+// ─────────────────────────── Creator: Theme Layouts ───────────────────────────
+
+// ListActiveThemeLayouts handles GET /creator/themes/active/layouts.
+// Scans the active theme's layouts/ directory and returns available layout
+// slugs that creators can assign to individual content pages via the
+// Content.Layout field. Only returns layout files from _default/ and the
+// root of layouts/ — partials and shortcodes are excluded.
+func (h *Handler) ListActiveThemeLayouts(c *gin.Context) {
+	tenant, ok := h.getTenant(c)
+	if !ok {
+		return
+	}
+
+	themeName := tenant.ThemeName
+	if themeName == "" {
+		themeName = "default"
+	}
+
+	var layoutsDir string
+	if h.tenantFS != nil {
+		layoutsDir = h.tenantFS.LayoutsPath(tenant.Slug, themeName)
+	} else {
+		layoutsDir = filepath.Join(h.themesDir, themeName, "layouts")
+	}
+
+	if _, err := os.Stat(layoutsDir); os.IsNotExist(err) {
+		response.Success(c, []string{})
+		return
+	}
+
+	// Collect layout names. We look at:
+	// 1. layouts/_default/*.html  — e.g. single.html, list.html, landing.html
+	// 2. layouts/*.html           — top-level overrides
+	// 3. layouts/<section>/       — section-specific layouts
+	// Exclude: partials/, shortcodes/, _default/baseof.html, any dot-prefixed files.
+	seen := make(map[string]bool)
+	var layouts []string
+
+	err := filepath.Walk(layoutsDir, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return nil // skip inaccessible paths
+		}
+		if info.IsDir() {
+			base := filepath.Base(path)
+			// Skip partials, shortcodes directories
+			if base == "partials" || base == "shortcodes" || base == "_internal" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		// Only .html files
+		if filepath.Ext(path) != ".html" {
+			return nil
+		}
+
+		rel, _ := filepath.Rel(layoutsDir, path)
+		name := strings.TrimSuffix(filepath.Base(path), ".html")
+
+		// Skip baseof (it's a base template, not a layout choice)
+		if name == "baseof" {
+			return nil
+		}
+		// Skip dot-prefixed
+		if strings.HasPrefix(name, ".") {
+			return nil
+		}
+
+		// For _default/ layouts, use the filename as-is (e.g. "single", "landing")
+		// For section layouts (e.g. blog/single.html), use "blog/single"
+		dir := filepath.Dir(rel)
+		var layoutSlug string
+		switch dir {
+		case ".", "_default":
+			layoutSlug = name
+		default:
+			layoutSlug = filepath.ToSlash(filepath.Join(dir, name))
+		}
+
+		if !seen[layoutSlug] {
+			seen[layoutSlug] = true
+			layouts = append(layouts, layoutSlug)
+		}
+		return nil
+	})
+	if err != nil {
+		response.InternalError(c, "扫描主题布局失败")
+		return
+	}
+
+	// Sort for stable output
+	sort.Strings(layouts)
+	response.Success(c, layouts)
 }
 
 // ─────────────────────────── Creator: Template Editing ───────────────────────────

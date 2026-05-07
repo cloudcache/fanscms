@@ -34,6 +34,7 @@ import {
   Menu,
   X,
   Zap,
+  Hammer,
 } from 'lucide-react';
 
 const CREATOR_ROLES = ['creator', 'editor', 'admin', 'super_admin'];
@@ -98,6 +99,7 @@ const NAV_ITEMS: NavItem[] = [
 
   // ── 站点设置 ──────────────────────────────────────────────────────────────
   { type: 'divider', label: '设置' },
+  { href: '/creator/builds', label: '构建记录', icon: Hammer },
   { href: '/creator/settings', label: '基本设置', icon: Settings },
   { href: '/creator/settings/navigation', label: '导航菜单', icon: Navigation },
   { href: '/creator/settings/domain', label: '域名管理', icon: Globe, permissionCode: 'menu.creator.settings.domain' },

@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
 import { api } from '@/lib/api';
 import type { CreatorDashboard, Content, ApiResponse } from '@/types';
+import type { BuildJob } from '@/types';
 import {
   FileText,
   Eye,
@@ -14,6 +15,10 @@ import {
   Wallet,
   BarChart3,
   ArrowRight,
+  CheckCircle2,
+  XCircle,
+  Clock,
+  Loader2,
 } from 'lucide-react';
 
 const STATUS_LABELS: Record<string, string> = {
@@ -60,14 +65,22 @@ const STAT_CONFIGS = [
 export default function CreatorDashboardPage() {
   const { user } = useAuth();
   const [dashboard, setDashboard] = useState<CreatorDashboard | null>(null);
+  const [latestBuild, setLatestBuild] = useState<BuildJob | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
     async function fetchDashboard() {
       try {
-        const res = (await api.creatorGetDashboard()) as ApiResponse<CreatorDashboard>;
-        if (!cancelled) setDashboard(res.data);
+        const [dashRes, buildRes] = await Promise.all([
+          api.creatorGetDashboard() as Promise<ApiResponse<CreatorDashboard>>,
+          api.creatorListBuilds({ page: 1, per_page: 1 }).catch(() => null),
+        ]);
+        if (!cancelled) {
+          setDashboard(dashRes.data);
+          const builds = (buildRes as ApiResponse<BuildJob[]> | null)?.data;
+          if (builds && builds.length > 0) setLatestBuild(builds[0]);
+        }
       } catch (err) {
         console.error('Failed to load dashboard:', err);
       } finally {
@@ -128,6 +141,56 @@ export default function CreatorDashboardPage() {
               );
             })}
       </div>
+
+      {/* Build status card */}
+      {!loading && latestBuild && (
+        <Link
+          href="/creator/builds"
+          className={`block rounded-xl border p-4 transition-colors hover:shadow-sm ${
+            latestBuild.status === 'failed' || latestBuild.status === 'mq_failed'
+              ? 'border-red-200 bg-red-50/50 hover:bg-red-50'
+              : latestBuild.status === 'success'
+                ? 'border-green-200 bg-green-50/50 hover:bg-green-50'
+                : latestBuild.status === 'running' || latestBuild.status === 'queued'
+                  ? 'border-blue-200 bg-blue-50/50 hover:bg-blue-50'
+                  : 'border-border bg-white hover:bg-bg-secondary'
+          }`}
+        >
+          <div className="flex items-center gap-3">
+            {latestBuild.status === 'success' && <CheckCircle2 size={20} className="text-green-600" />}
+            {latestBuild.status === 'failed' && <XCircle size={20} className="text-red-600" />}
+            {latestBuild.status === 'mq_failed' && <XCircle size={20} className="text-red-600" />}
+            {latestBuild.status === 'running' && <Loader2 size={20} className="text-blue-600 animate-spin" />}
+            {latestBuild.status === 'queued' && <Clock size={20} className="text-amber-600" />}
+            {latestBuild.status === 'cancelled' && <Clock size={20} className="text-gray-400" />}
+            <div className="flex-1 min-w-0">
+              <span className="text-sm font-medium text-text">
+                最新构建:
+                {latestBuild.status === 'success' && ' 成功'}
+                {latestBuild.status === 'failed' && ' 失败'}
+                {latestBuild.status === 'mq_failed' && ' 队列失败'}
+                {latestBuild.status === 'running' && ' 正在构建...'}
+                {latestBuild.status === 'queued' && ' 排队中'}
+                {latestBuild.status === 'cancelled' && ' 已取消'}
+              </span>
+              {latestBuild.duration_ms != null && (
+                <span className="ml-2 text-xs text-text-muted">
+                  耗时 {latestBuild.duration_ms < 1000 ? `${latestBuild.duration_ms}ms` : `${(latestBuild.duration_ms / 1000).toFixed(1)}s`}
+                </span>
+              )}
+            </div>
+            <span className="text-xs text-text-muted shrink-0">
+              {new Date(latestBuild.created_at).toLocaleString('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+            </span>
+            <ArrowRight size={14} className="text-text-muted shrink-0" />
+          </div>
+          {(latestBuild.status === 'failed' || latestBuild.status === 'mq_failed') && latestBuild.error_log && (
+            <p className="mt-2 text-xs text-red-600 line-clamp-2 font-mono">
+              {latestBuild.error_log.slice(0, 200)}
+            </p>
+          )}
+        </Link>
+      )}
 
       {/* Three-line shortcut cards */}
       <div className="grid sm:grid-cols-3 gap-4">
