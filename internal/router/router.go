@@ -148,9 +148,13 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// 6. Page routing via manifest
 	entry := m.LookupEntry(p)
 
-	// Non-manifest pages: try serving from output root (list pages, sitemap, etc.)
+	// Non-manifest pages: try serving from public/ (list pages, sitemap, etc.)
 	if entry == nil {
-		// Try direct file in tenant output dir (index.html, category/, tag/, sitemap.xml, etc.)
+		// Hugo output lives under public/ — try public/{path} first, then root {path}
+		// for backward compatibility with older builds.
+		if r.tryServeRootFile(w, req, tenant.Slug, filepath.Join("public", p)) {
+			return
+		}
 		if r.tryServeRootFile(w, req, tenant.Slug, p) {
 			return
 		}

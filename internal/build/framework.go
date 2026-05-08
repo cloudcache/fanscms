@@ -482,7 +482,14 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 		mb.AddPublic("", 0)
 
 		for _, c := range contents {
-			relPath := c.Slug + "/index.html"
+			// Path must match Hugo's output: <section>/<slug>/index.html
+			section := resolveContentSection(c)
+			var relPath string
+			if section != "" {
+				relPath = section + "/" + c.Slug + "/index.html"
+			} else {
+				relPath = c.Slug + "/index.html"
+			}
 			if isProtectedContent(c) {
 				maxTierLevel := f.resolveMaxTierLevel(c, req.PreFetched)
 				mb.AddProtected(relPath, c.ID,
@@ -646,7 +653,7 @@ func (f *BuildFramework) extractTaxonomy(pf *render.PreFetchedData) ([]CategoryM
 	}
 	cats := make([]CategoryMeta, 0, len(pf.Categories))
 	for _, c := range pf.Categories {
-		cats = append(cats, CategoryMeta{Name: c.Name, Slug: c.Slug, ContentCount: c.Count, ShowInMenu: true})
+		cats = append(cats, CategoryMeta{Name: c.Name, Slug: c.Slug, ContentCount: c.Count, ShowInMenu: c.ShowInMenu})
 	}
 	tags := make([]TagMeta, 0, len(pf.Tags))
 	for _, t := range pf.Tags {

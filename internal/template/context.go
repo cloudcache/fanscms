@@ -151,6 +151,7 @@ type CategoryContext struct {
 	Slug         string `json:"slug"`
 	ParentID     *uint  `json:"parent_id,omitempty"`
 	Count        int    `json:"count"`
+	ShowInMenu   bool   `json:"show_in_menu"`
 	// Hugo-compatible URL fields.  RelPermalink is the path relative to the
 	// site root (e.g. "/categories/go/"); URL is an alias for the same value.
 	RelPermalink string `json:"rel_permalink"`

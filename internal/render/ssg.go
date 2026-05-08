@@ -935,6 +935,7 @@ func (b *SSGBuilder) buildSiteContext() (*template.SiteContext, error) {
 	} else if b.db != nil {
 		catQuery := `
 			SELECT c.id, c.name, c.slug, c.parent_id,
+			       COALESCE(c.show_in_menu, 1) AS show_in_menu,
 			       COUNT(cc.content_id) AS count
 			FROM categories c
 			LEFT JOIN content_categories cc ON cc.category_id = c.id`

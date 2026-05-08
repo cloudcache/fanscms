@@ -123,6 +123,50 @@ var knownPatches = []ThemeCompatPatch{
 		Pattern:     regexp.MustCompile(`os\.Getenv\s+"[^"]*"`),
 		Replacement: `""`,
 	},
+	{
+		// .Site.RSSLink — removed in Hugo 0.114+.
+		// Replaced by OutputFormats.Get "RSS" pipeline, but for compat
+		// we substitute the standard /index.xml path.
+		ID:          "site-rsslink",
+		Description: "Replace .Site.RSSLink with /index.xml (removed in Hugo 0.114+)",
+		Pattern:     regexp.MustCompile(`\.Site\s*\.\s*RSSLink\b`),
+		Replacement: `"/index.xml"`,
+	},
+	{
+		// .Site.DisqusShortname — removed in Hugo 0.120+.
+		// Replaced by .Site.Config.Services.Disqus.Shortname, but since
+		// we don't configure Disqus, replace with empty string so the
+		// conditional block evaluates to false.
+		ID:          "site-disqusshortname",
+		Description: "Replace .Site.DisqusShortname with empty string (removed in Hugo 0.120+)",
+		Pattern:     regexp.MustCompile(`\.Site\s*\.\s*DisqusShortname\b`),
+		Replacement: `""`,
+	},
+	{
+		// .Site.GoogleAnalytics — removed in Hugo 0.120+.
+		// Replaced by .Site.Config.Services.GoogleAnalytics.ID.
+		ID:          "site-googleanalytics",
+		Description: "Replace .Site.GoogleAnalytics with empty string (removed in Hugo 0.120+)",
+		Pattern:     regexp.MustCompile(`\.Site\s*\.\s*GoogleAnalytics\b`),
+		Replacement: `""`,
+	},
+	{
+		// .Site.Author — removed in Hugo 0.120+.
+		// Was a map, now lives in .Site.Params.author. Replace with
+		// .Site.Params.author so themes that iterate over it still work.
+		ID:          "site-author",
+		Description: "Replace .Site.Author with .Site.Params.author (removed in Hugo 0.120+)",
+		Pattern:     regexp.MustCompile(`\.Site\s*\.\s*Author\b`),
+		Replacement: `.Site.Params.author`,
+	},
+	{
+		// .Site.Social — removed in Hugo 0.120+.
+		// Was a map, now lives in .Site.Params.social.
+		ID:          "site-social",
+		Description: "Replace .Site.Social with .Site.Params.social (removed in Hugo 0.120+)",
+		Pattern:     regexp.MustCompile(`\.Site\s*\.\s*Social\b`),
+		Replacement: `.Site.Params.social`,
+	},
 }
 
 // PatchThemeCompatOptions controls theme compatibility patching.

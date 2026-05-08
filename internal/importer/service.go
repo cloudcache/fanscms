@@ -593,6 +593,12 @@ func (s *Service) importOneEntry(ctx context.Context, tx *gorm.DB, job *ImportJo
 		return "", nil, nil, err
 	}
 
+	// If the existing record was soft-deleted, treat it as an overwrite
+	// regardless of strategy — the user deleted it and is re-importing.
+	if existing != nil && existing.DeletedAt.Valid {
+		slugStrategy = "overwrite"
+	}
+
 	if existing != nil && slugStrategy == "skip" {
 		return "skipped", nil, nil, nil
 	}
@@ -642,7 +648,10 @@ func (s *Service) importOneEntry(ctx context.Context, tx *gorm.DB, job *ImportJo
 		if updates["language"] == "" {
 			updates["language"] = "zh"
 		}
-		if err := tx.Model(&contentRow{}).Where("id = ?", existing.ID).Updates(updates).Error; err != nil {
+		// Use Unscoped so the UPDATE also clears deleted_at for soft-deleted records,
+		// effectively restoring them. Without Unscoped, GORM skips soft-deleted rows.
+		updates["deleted_at"] = nil
+		if err := tx.Unscoped().Model(&contentRow{}).Where("id = ?", existing.ID).Updates(updates).Error; err != nil {
 			return "", nil, nil, err
 		}
 		tid := existing.ID
@@ -738,7 +747,10 @@ func (s *Service) importOneEntry(ctx context.Context, tx *gorm.DB, job *ImportJo
 
 func (s *Service) findContentBySlug(ctx context.Context, tx *gorm.DB, tenantID uint64, slug string) (*contentRow, error) {
 	var row contentRow
-	q := tx.WithContext(ctx).Where("tenant_id = ? AND slug = ?", tenantID, slug).Limit(1).Find(&row)
+	// Unscoped to include soft-deleted records — the DB unique index
+	// uk_tenant_slug covers ALL rows regardless of deleted_at, so we must
+	// detect soft-deleted slugs to avoid duplicate-entry errors on re-import.
+	q := tx.WithContext(ctx).Unscoped().Where("tenant_id = ? AND slug = ?", tenantID, slug).Limit(1).Find(&row)
 	if q.Error != nil {
 		return nil, q.Error
 	}
@@ -755,6 +767,8 @@ func (s *Service) generateUniqueSlug(ctx context.Context, tx *gorm.DB, tenantID 
 	}
 	slug := base
 	for i := 2; i <= 9999; i++ {
+		// findContentBySlug is Unscoped (includes soft-deleted), which is
+		// correct here — the DB unique index covers all rows.
 		found, err := s.findContentBySlug(ctx, tx, tenantID, slug)
 		if err != nil {
 			return "", err
