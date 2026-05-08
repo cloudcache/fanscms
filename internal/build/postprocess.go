@@ -333,48 +333,74 @@ func DefaultNoticeHTML(message string) string {
 	)
 }
 
-// DefaultAuthBarHTML returns auth link elements that get injected into the
-// existing <nav> of whatever theme the site uses. The links inherit the nav's
-// own font/color/layout so they look native.
+// DefaultAuthBarHTML returns auth link elements injected into the site's <nav>.
 //
-// Behaviour:
-//   - Not logged in → shows 订阅 / 登录 / 注册
-//   - Logged in → fetches /api/v1/users/me, shows username + 个人中心 link
+// Not logged in → 订阅 / 登录 / 注册
+// Logged in → username (hover dropdown: 创作者中心 / 充值 / 退出登录)
 //
-// platformURL is used to build the 个人中心 link (e.g. "https://app.263x.com").
+// All labels follow the page's <html lang="…"> via an i18n map so the UI
+// matches the site language automatically.
+//
+// platformURL is used to build the 创作者中心 link.
 func DefaultAuthBarHTML(platformURL string) string {
 	safeURL := htmlEscape(platformURL)
-	return `<span class="cms-auth-bar" id="cms-auth-bar"><style>` +
-		`.cms-auth-bar{margin-left:auto;display:inline-flex;align-items:center;gap:.5rem}` +
-		`.cms-ab-subscribe{background:#6366f1;color:#fff!important;padding:.3rem .75rem;border-radius:4px;font-size:.8rem;font-weight:600;text-decoration:none}` +
-		`.cms-ab-subscribe:hover{background:#4f46e5}` +
-		`.cms-ab-user{font-size:.85rem;font-weight:500}` +
-		`</style>` +
-		`<a href="/subscribe" class="cms-ab-subscribe cms-ab-guest">订阅</a>` +
-		` <a href="/login" class="cms-ab-guest">登录</a>` +
-		` <a href="/register" class="cms-ab-guest">注册</a>` +
-		`<span class="cms-ab-user cms-ab-authed" style="display:none"></span>` +
-		` <a href="` + safeURL + `" class="cms-ab-authed" style="display:none">个人中心</a>` +
-		`</span>` +
-		`<script>(function(){` +
-		`var tk=(document.cookie.match(/(?:^|;\s*)access_token=([^;]*)/)||[])[1];` +
-		`if(!tk)return;` +
-		// hide guest links
-		`var gs=document.querySelectorAll('.cms-ab-guest');for(var i=0;i<gs.length;i++)gs[i].style.display='none';` +
-		// fetch user info and show authed elements
-		`fetch('/api/v1/users/me',{headers:{'Authorization':'Bearer '+decodeURIComponent(tk)}})` +
-		`.then(function(r){return r.json()})` +
-		`.then(function(d){` +
-		`if(d.code!==0)return;` +
-		`var u=d.data;` +
-		`var nameEl=document.querySelector('.cms-ab-user');` +
-		`if(nameEl){nameEl.textContent=u.username||u.email||'';nameEl.style.display='';}` +
-		`var as=document.querySelectorAll('.cms-ab-authed');for(var i=0;i<as.length;i++)as[i].style.display='';` +
-		`}).catch(function(){` +
-		// fetch failed — show guest links back
-		`var gs=document.querySelectorAll('.cms-ab-guest');for(var i=0;i<gs.length;i++)gs[i].style.display='';` +
-		`});` +
-		`})()</script>`
+	return `<span class="cms-auth-bar" id="cms-auth-bar">
+<style>
+.cms-auth-bar{margin-left:auto;display:inline-flex;align-items:center;gap:.5rem;position:relative}
+.cms-ab-subscribe{background:#6366f1;color:#fff!important;padding:.3rem .75rem;border-radius:4px;font-size:.8rem;font-weight:600;text-decoration:none}
+.cms-ab-subscribe:hover{background:#4f46e5}
+.cms-ab-menu{position:relative;display:inline-block}
+.cms-ab-name{cursor:pointer;font-weight:500;font-size:.85rem;padding:.25rem .5rem;border-radius:4px;user-select:none}
+.cms-ab-name:hover{background:rgba(0,0,0,.05)}
+.cms-ab-dd{display:none;position:absolute;right:0;top:100%;min-width:140px;background:#fff;border:1px solid #e5e7eb;border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.1);padding:.35rem 0;z-index:9999;white-space:nowrap}
+.cms-ab-menu:hover .cms-ab-dd{display:block}
+.cms-ab-dd a,.cms-ab-dd button{display:block;width:100%;text-align:left;padding:.5rem .9rem;font-size:.82rem;color:#374151;text-decoration:none;background:none;border:none;cursor:pointer;font-family:inherit}
+.cms-ab-dd a:hover,.cms-ab-dd button:hover{background:#f3f4f6}
+.cms-ab-dd hr{border:none;border-top:1px solid #e5e7eb;margin:.25rem 0}
+</style>
+<a href="/subscribe" class="cms-ab-subscribe cms-ab-guest" data-i18n="subscribe"></a>
+<a href="/login" class="cms-ab-guest" data-i18n="login"></a>
+<a href="/register" class="cms-ab-guest" data-i18n="register"></a>
+<span class="cms-ab-menu cms-ab-authed" style="display:none">
+<span class="cms-ab-name" id="cms-ab-name"></span>
+<span class="cms-ab-dd">
+<a href="` + safeURL + `/creator" data-i18n="creator_center"></a>
+<a href="/subscribe" data-i18n="topup"></a>
+<hr>
+<button data-i18n="logout" id="cms-ab-logout"></button>
+</span>
+</span>
+<script>(function(){
+var I={
+zh:{subscribe:"订阅",login:"登录",register:"注册",creator_center:"创作者中心",topup:"充值",logout:"退出登录"},
+en:{subscribe:"Subscribe",login:"Log in",register:"Sign up",creator_center:"Creator Studio",topup:"Top up",logout:"Log out"},
+ja:{subscribe:"購読",login:"ログイン",register:"新規登録",creator_center:"クリエイターセンター",topup:"チャージ",logout:"ログアウト"},
+ko:{subscribe:"구독",login:"로그인",register:"회원가입",creator_center:"크리에이터 센터",topup:"충전",logout:"로그아웃"}
+};
+var h=document.documentElement,lang=(h.getAttribute("lang")||"zh").toLowerCase().split("-")[0];
+var t=I[lang]||I.zh;
+var els=document.querySelectorAll("[data-i18n]");
+for(var i=0;i<els.length;i++){var k=els[i].getAttribute("data-i18n");if(t[k])els[i].textContent=t[k];}
+
+var tk=(document.cookie.match(/(?:^|;\s*)access_token=([^;]*)/)||[])[1];
+if(!tk)return;
+var gs=document.querySelectorAll(".cms-ab-guest");for(var i=0;i<gs.length;i++)gs[i].style.display="none";
+
+fetch("/api/v1/users/me",{headers:{"Authorization":"Bearer "+decodeURIComponent(tk)}})
+.then(function(r){return r.json()})
+.then(function(d){
+if(d.code!==0){for(var i=0;i<gs.length;i++)gs[i].style.display="";return;}
+document.getElementById("cms-ab-name").textContent=d.data.username||d.data.email||"";
+var as=document.querySelectorAll(".cms-ab-authed");for(var i=0;i<as.length;i++)as[i].style.display="";
+}).catch(function(){for(var i=0;i<gs.length;i++)gs[i].style.display="";});
+
+document.getElementById("cms-ab-logout").addEventListener("click",function(){
+document.cookie="access_token=;path=/;expires=Thu,01 Jan 1970 00:00:00 GMT";
+localStorage.removeItem("access_token");localStorage.removeItem("refresh_token");
+location.reload();
+});
+})()</script>
+</span>`
 }
 
 func htmlEscape(s string) string {
