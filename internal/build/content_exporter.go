@@ -40,6 +40,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -309,8 +310,12 @@ func writeHugoConfig(wd string, tc *render.TenantBuildConfig, categories []Categ
 	//   Still omitted — causes nil pointer panic in Hugo ≤0.90.
 	//   Theme is passed via --theme CLI flag as primary source.
 	//
-	// defaultContentLanguage / disableKinds: []
-	//   Still omitted — both cause nil pointer panics in older Hugo.
+	// defaultContentLanguage controls .Site.Language.Lang which themes use
+	// for <html lang="…">. Without it Hugo defaults to "en" regardless of
+	// languageCode. Safe on Hugo ≥ 0.92 (platform minimum is v0.148).
+	//
+	// disableKinds: []
+	//   Still omitted — causes nil pointer panics in older Hugo.
 
 	// baseURL: use the tenant's resolved SiteURL when available, else "/".
 	baseURL := safeStr(tc, func(t *render.TenantBuildConfig) string { return t.SiteURL })
@@ -321,6 +326,8 @@ func writeHugoConfig(wd string, tc *render.TenantBuildConfig, categories []Categ
 	cfg := map[string]interface{}{
 		"baseURL": baseURL,
 		"title":   title,
+		// defaultContentLanguage drives .Site.Language.Lang → <html lang="…">.
+		"defaultContentLanguage": lang,
 		// languageCode was deprecated in Hugo v0.158 and removed in v0.160+.
 		// locale is the replacement. We write both so the config works on
 		// Hugo ≥ 0.92 (languageCode) and ≥ 0.158 (locale).
@@ -334,6 +341,16 @@ func writeHugoConfig(wd string, tc *render.TenantBuildConfig, categories []Categ
 		"taxonomies": map[string]interface{}{
 			"category": "categories",
 			"tag":      "tags",
+		},
+		// Allow raw HTML in markdown so inline HTML (embeds, iframes, custom
+		// divs) survives Goldmark rendering. Without this Hugo silently
+		// strips all raw HTML from content files.
+		"markup": map[string]interface{}{
+			"goldmark": map[string]interface{}{
+				"renderer": map[string]interface{}{
+					"unsafe": true,
+				},
+			},
 		},
 	}
 	if theme != "" {
@@ -531,7 +548,29 @@ func exportContent(wd string, contentBase string, c render.ContentRecord) error 
 	// Body — read the markdown body from the block file on disk.
 	body := resolveBlockContent(c, contentBase)
 
+	// Convert GoEngine-style paid markers to Hugo shortcodes so they
+	// survive Goldmark rendering without requiring unsafe mode.
+	body = convertPaidMarkers(body)
+
 	return writeFrontMatter(filepath.Join(contentDir, "index.md"), fm, body)
+}
+
+// convertPaidMarkers replaces HTML comment paid markers with Hugo shortcodes.
+//
+//	<!-- paid -->  →  {{< paid >}}
+//	<!-- /paid --> →  {{< /paid >}}
+//
+// Also handles the long form (<!-- paid-content-start/end -->).
+// Hugo shortcodes survive Goldmark rendering without unsafe mode.
+var (
+	paidOpenRE  = regexp.MustCompile(`(?i)<!--\s*(?:paid-content-start|paid)\s*-->`)
+	paidCloseRE = regexp.MustCompile(`(?i)<!--\s*(?:paid-content-end|/paid)\s*-->`)
+)
+
+func convertPaidMarkers(body string) string {
+	body = paidOpenRE.ReplaceAllString(body, "{{< paid >}}")
+	body = paidCloseRE.ReplaceAllString(body, "{{< /paid >}}")
+	return body
 }
 
 // isReservedFrontMatterKey returns true for keys the CMS controls and that

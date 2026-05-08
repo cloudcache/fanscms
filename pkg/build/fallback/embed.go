@@ -59,6 +59,7 @@ import (
 //go:embed layouts/partials/cms-chrome-notice.html
 //go:embed layouts/partials/cms-social-links.html
 //go:embed layouts/partials/cms-social-icon.html
+//go:embed layouts/shortcodes/paid.html
 //go:embed static/css/cms-shell.css
 //go:embed i18n/zh.toml
 //go:embed i18n/en.toml
@@ -121,6 +122,12 @@ var PartialFiles = []string{
 	"cms-chrome-notice.html",
 	"cms-social-links.html",
 	"cms-social-icon.html",
+}
+
+// ShortcodeFiles lists fallback shortcodes. Injected only when the theme
+// does not provide its own version (same name takes precedence).
+var ShortcodeFiles = []string{
+	"paid.html",
 }
 
 // SupportedI18nLangs are the language codes for which a fallback dictionary

@@ -1,11 +1,14 @@
 {{- /*
   CMS fallback homepage — only used when theme provides no index.html.
-  Renders a hero (from site params), paginated recent posts and a category cloud.
+  Clean, Medium-inspired layout: hero → recent posts → categories.
 */ -}}
 {{ define "main" }}
 <section class="cms-fb-home">
 
   <header class="cms-fb-hero">
+    {{ with .Site.Params.logo }}
+    <img src="{{ . }}" alt="{{ $.Site.Title }}" class="cms-fb-hero-logo" />
+    {{ end }}
     <h1>{{ .Site.Title }}</h1>
     {{ with .Site.Params.tagline }}<p class="cms-fb-tagline">{{ . }}</p>{{ end }}
     {{ with .Site.Params.description }}<p class="cms-fb-desc">{{ . }}</p>{{ end }}
@@ -20,19 +23,25 @@
 
     {{ $paginator := .Paginate ($all.ByDate.Reverse) 12 }}
 
-    <div class="cms-fb-grid">
+    <div class="cms-fb-articles">
       {{ range $paginator.Pages }}
         {{ if (templates.Exists "partials/article-card.html") }}
           {{ partial "article-card.html" . }}
-        {{ else if (templates.Exists "partials/post-card.html") }}
-          {{ partial "post-card.html" . }}
         {{ else }}
-          <article class="cms-fb-card">
+          <article class="cms-fb-article">
             <a href="{{ .RelPermalink }}">
-              {{ with (.Params.image | default .Params.cover.image) }}<img src="{{ . }}" alt="" loading="lazy" />{{ end }}
-              <h3>{{ .Title }}</h3>
-              {{ with .Description }}<p>{{ truncate 120 . }}</p>{{ end }}
-              <span class="cms-fb-meta">{{ if not .Date.IsZero }}{{ .Date.Format "2006-01-02" }}{{ end }}{{ with .ReadingTime }} · {{ . }} min{{ end }}</span>
+              {{ with (.Params.image | default .Params.cover.image) }}
+              <img src="{{ . }}" alt="" loading="lazy" class="cms-fb-article-img" />
+              {{ end }}
+              <div class="cms-fb-article-body">
+                <h3>{{ .Title }}</h3>
+                {{ with .Description }}<p>{{ truncate 160 . }}</p>{{ end }}
+                <span class="cms-fb-article-meta">
+                  {{ with .Params.author }}{{ . }} · {{ end }}
+                  {{ if not .Date.IsZero }}{{ .Date.Format "2006-01-02" }}{{ end }}
+                  {{ with .ReadingTime }} · {{ . }} min read{{ end }}
+                </span>
+              </div>
             </a>
           </article>
         {{ end }}
@@ -48,10 +57,14 @@
     {{ end }}
 
   </section>
+  {{ else }}
+  <section class="cms-fb-section">
+    <p class="cms-fb-empty">{{ i18n "empty_section" | default "暂无内容，敬请期待。" }}</p>
+  </section>
   {{ end }}
 
   {{ if .Site.Taxonomies.categories }}
-  <section class="cms-fb-section">
+  <section class="cms-fb-section cms-fb-cats">
     <h2 class="cms-fb-section-title">{{ i18n "categories" | default "分类" }}</h2>
     <ul class="cms-fb-tag-cloud">
       {{ range $term, $pages := .Site.Taxonomies.categories }}

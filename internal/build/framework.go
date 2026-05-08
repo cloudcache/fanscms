@@ -646,14 +646,14 @@ func splitAndBlur(html string, blurCfg blur.Config) string {
 // paidBlockCTA is the HTML snippet injected after blurred paid content.
 // Uses relative URLs so the router's auth pages handle it on any domain.
 // Self-contained CSS — no dependency on the theme's stylesheet.
-const paidBlockCTA = `<div class="cms-paid-cta" style="position:relative;text-align:center;padding:2rem 1rem;margin:1rem 0;background:linear-gradient(180deg,rgba(255,255,255,0) 0%,rgba(255,255,255,.95) 30%,#fff 100%);border-radius:0 0 8px 8px">
-  <div style="display:inline-flex;align-items:center;gap:.5rem;margin-bottom:.75rem;color:#6b7280">
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-    <span style="font-size:.9rem">以下内容需要订阅后查看</span>
+const paidBlockCTA = `<div class="cms-paid-cta" style="position:relative;text-align:center;padding:2.5rem 1rem 2rem;margin:1rem 0;background:linear-gradient(180deg,rgba(255,255,255,0) 0%,rgba(255,255,255,.95) 30%,#fff 100%)">
+  <div style="display:inline-flex;align-items:center;gap:.5rem;margin-bottom:1rem;color:#6b6b6b;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+    <span style="font-size:.85rem">以下内容需要订阅后查看</span>
   </div>
-  <div style="display:flex;gap:.75rem;justify-content:center;flex-wrap:wrap">
-    <a href="/subscribe" style="display:inline-block;padding:.6rem 1.5rem;background:#0d6efd;color:#fff;border-radius:8px;text-decoration:none;font-size:.9rem;font-weight:600">订阅解锁</a>
-    <a href="/login" style="display:inline-block;padding:.6rem 1.5rem;background:#fff;color:#0d6efd;border:1px solid #0d6efd;border-radius:8px;text-decoration:none;font-size:.9rem;font-weight:600">已有账号？登录</a>
+  <div style="display:flex;gap:.75rem;justify-content:center;flex-wrap:wrap;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif">
+    <a href="/subscribe" style="display:inline-block;padding:.6rem 1.75rem;background:#1a8917;color:#fff;border-radius:99px;text-decoration:none;font-size:.9rem;font-weight:600;transition:background .15s">订阅解锁</a>
+    <a href="/login" style="display:inline-block;padding:.6rem 1.75rem;background:transparent;color:#292929;border:1px solid #e6e6e6;border-radius:99px;text-decoration:none;font-size:.9rem;font-weight:500;transition:border-color .15s">已有账号？登录</a>
   </div>
 </div>`
 

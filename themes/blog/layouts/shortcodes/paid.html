@@ -1,12 +1,1 @@
-<div class="paid-gate">
-  <div class="paid-gate-inner">
-    <svg class="paid-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-      <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
-    </svg>
-    <p class="paid-text">此内容需要 <strong>{{ if .tier }}{{ .tier }}{{ else }}付费{{ end }}</strong> 订阅。</p>
-    <div class="paid-gate-actions">
-      {{ if .Site.Data.platform.subscribe_url }}<a href="{{ .Site.Data.platform.subscribe_url }}" class="paid-btn paid-btn--primary">立即订阅</a>{{ end }}
-      <a href="{{ if .Site.Data.platform.login_url }}{{ .Site.Data.platform.login_url }}{{ else }}/login{{ end }}" class="paid-btn paid-btn--secondary">登录</a>
-    </div>
-  </div>
-</div>
+<!-- paid -->{{ .Inner }}<!-- /paid -->

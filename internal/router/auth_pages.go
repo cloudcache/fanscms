@@ -151,21 +151,22 @@ const loginPageHTML = `<!doctype html>
 <title>登录 · %[1]s</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
-body{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#f8f9fa;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#212529;padding:1rem}
-.card{width:100%%;max-width:400px;background:#fff;border-radius:12px;padding:2rem;box-shadow:0 2px 16px rgba(0,0,0,.08)}
-h1{font-size:1.4rem;font-weight:700;margin-bottom:.3rem}
-p.sub{color:#6c757d;font-size:.9rem;margin-bottom:1.5rem}
-label{display:block;font-size:.85rem;font-weight:500;margin-bottom:.35rem;color:#495057}
-input{width:100%%;padding:.65rem .9rem;border:1px solid #dee2e6;border-radius:8px;font-size:.95rem;outline:none;transition:border-color .15s}
-input:focus{border-color:#0d6efd;box-shadow:0 0 0 3px rgba(13,110,253,.15)}
-.field{margin-bottom:1rem}
-button{width:100%%;padding:.75rem;background:#0d6efd;color:#fff;border:none;border-radius:8px;font-size:1rem;font-weight:600;cursor:pointer;transition:background .15s;margin-top:.5rem}
-button:hover{background:#0b5ed7}
-button:disabled{background:#6c757d;cursor:not-allowed}
-.err{background:#fff5f5;border:1px solid #fca5a5;border-radius:8px;padding:.7rem 1rem;color:#dc2626;font-size:.88rem;margin-bottom:1rem;display:none}
-.link-row{text-align:center;margin-top:1.25rem;font-size:.88rem;color:#6c757d}
-.link-row a{color:#0d6efd;text-decoration:none}
+body{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#fff;font-family:charter,Georgia,Cambria,"Times New Roman",serif;color:#292929;padding:1rem;-webkit-font-smoothing:antialiased}
+.card{width:100%%;max-width:400px;padding:2rem 0}
+h1{font-size:1.75rem;font-weight:700;letter-spacing:-.02em;margin-bottom:8px;text-align:center}
+p.sub{color:#6b6b6b;font-size:.95rem;margin-bottom:2rem;text-align:center;line-height:1.5}
+label{display:block;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:.8rem;font-weight:500;margin-bottom:6px;color:#6b6b6b}
+input{width:100%%;padding:.7rem 0;border:none;border-bottom:1px solid #e6e6e6;font-family:inherit;font-size:1rem;outline:none;transition:border-color .15s;background:transparent}
+input:focus{border-color:#292929}
+.field{margin-bottom:1.5rem}
+button{width:100%%;padding:.75rem;background:#1a8917;color:#fff;border:none;border-radius:99px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:.95rem;font-weight:600;cursor:pointer;transition:background .15s;margin-top:.5rem}
+button:hover{background:#167014}
+button:disabled{background:#999;cursor:not-allowed}
+.err{border-left:3px solid #dc2626;padding:.6rem .8rem;color:#dc2626;font-size:.88rem;margin-bottom:1rem;display:none}
+.link-row{text-align:center;margin-top:1.5rem;font-size:.88rem;color:#6b6b6b}
+.link-row a{color:#1a8917;text-decoration:none;font-weight:500}
 .link-row a:hover{text-decoration:underline}
+.divider{border-top:1px solid #e6e6e6;margin:2rem 0 0;padding-top:1.5rem}
 </style>
 </head>
 <body>
@@ -185,7 +186,7 @@ button:disabled{background:#6c757d;cursor:not-allowed}
   </div>
   <button id="btn" onclick="doLogin()">登录</button>
 
-  <div class="link-row">
+  <div class="link-row divider">
     还没有账号？<a href="/register?return_to=%[2]s">立即注册</a>
   </div>
 </div>
@@ -253,22 +254,23 @@ const registerPageHTML = `<!doctype html>
 <title>注册 · %[1]s</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
-body{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#f8f9fa;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#212529;padding:1rem}
-.card{width:100%%;max-width:400px;background:#fff;border-radius:12px;padding:2rem;box-shadow:0 2px 16px rgba(0,0,0,.08)}
-h1{font-size:1.4rem;font-weight:700;margin-bottom:.3rem}
-p.sub{color:#6c757d;font-size:.9rem;margin-bottom:1.5rem}
-label{display:block;font-size:.85rem;font-weight:500;margin-bottom:.35rem;color:#495057}
-input{width:100%%;padding:.65rem .9rem;border:1px solid #dee2e6;border-radius:8px;font-size:.95rem;outline:none;transition:border-color .15s}
-input:focus{border-color:#0d6efd;box-shadow:0 0 0 3px rgba(13,110,253,.15)}
-.field{margin-bottom:1rem}
-button{width:100%%;padding:.75rem;background:#0d6efd;color:#fff;border:none;border-radius:8px;font-size:1rem;font-weight:600;cursor:pointer;transition:background .15s;margin-top:.5rem}
-button:hover{background:#0b5ed7}
-button:disabled{background:#6c757d;cursor:not-allowed}
-.err{background:#fff5f5;border:1px solid #fca5a5;border-radius:8px;padding:.7rem 1rem;color:#dc2626;font-size:.88rem;margin-bottom:1rem;display:none}
-.ok{background:#f0fdf4;border:1px solid #86efac;border-radius:8px;padding:.7rem 1rem;color:#16a34a;font-size:.88rem;margin-bottom:1rem;display:none}
-.link-row{text-align:center;margin-top:1.25rem;font-size:.88rem;color:#6c757d}
-.link-row a{color:#0d6efd;text-decoration:none}
+body{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#fff;font-family:charter,Georgia,Cambria,"Times New Roman",serif;color:#292929;padding:1rem;-webkit-font-smoothing:antialiased}
+.card{width:100%%;max-width:400px;padding:2rem 0}
+h1{font-size:1.75rem;font-weight:700;letter-spacing:-.02em;margin-bottom:8px;text-align:center}
+p.sub{color:#6b6b6b;font-size:.95rem;margin-bottom:2rem;text-align:center;line-height:1.5}
+label{display:block;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:.8rem;font-weight:500;margin-bottom:6px;color:#6b6b6b}
+input{width:100%%;padding:.7rem 0;border:none;border-bottom:1px solid #e6e6e6;font-family:inherit;font-size:1rem;outline:none;transition:border-color .15s;background:transparent}
+input:focus{border-color:#292929}
+.field{margin-bottom:1.5rem}
+button{width:100%%;padding:.75rem;background:#1a8917;color:#fff;border:none;border-radius:99px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:.95rem;font-weight:600;cursor:pointer;transition:background .15s;margin-top:.5rem}
+button:hover{background:#167014}
+button:disabled{background:#999;cursor:not-allowed}
+.err{border-left:3px solid #dc2626;padding:.6rem .8rem;color:#dc2626;font-size:.88rem;margin-bottom:1rem;display:none}
+.ok{border-left:3px solid #1a8917;padding:.6rem .8rem;color:#1a8917;font-size:.88rem;margin-bottom:1rem;display:none}
+.link-row{text-align:center;margin-top:1.5rem;font-size:.88rem;color:#6b6b6b}
+.link-row a{color:#1a8917;text-decoration:none;font-weight:500}
 .link-row a:hover{text-decoration:underline}
+.divider{border-top:1px solid #e6e6e6;margin:2rem 0 0;padding-top:1.5rem}
 </style>
 </head>
 <body>
@@ -293,7 +295,7 @@ button:disabled{background:#6c757d;cursor:not-allowed}
   </div>
   <button id="btn" onclick="doRegister()">注册</button>
 
-  <div class="link-row">
+  <div class="link-row divider">
     已有账号？<a href="/login?return_to=%[2]s">立即登录</a>
   </div>
 </div>
@@ -369,27 +371,27 @@ const subscribePageHTML = `<!doctype html>
 <title>订阅 · %[1]s</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
-body{min-height:100vh;display:flex;flex-direction:column;align-items:center;background:#f8f9fa;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#212529;padding:2rem 1rem}
-.page{width:100%%;max-width:720px}
-h1{font-size:1.6rem;font-weight:700;text-align:center;margin-bottom:.5rem}
-p.sub{color:#6c757d;font-size:.95rem;text-align:center;margin-bottom:2rem}
-.plans{display:grid;gap:1.25rem}
+body{min-height:100vh;display:flex;flex-direction:column;align-items:center;background:#fff;font-family:charter,Georgia,Cambria,"Times New Roman",serif;color:#292929;padding:48px 24px;-webkit-font-smoothing:antialiased}
+.page{width:100%%;max-width:680px}
+h1{font-size:2rem;font-weight:700;letter-spacing:-.02em;text-align:center;margin-bottom:8px}
+p.sub{color:#6b6b6b;font-size:.95rem;text-align:center;margin-bottom:40px;line-height:1.5}
+.plans{display:grid;gap:20px}
 @media(min-width:640px){.plans{grid-template-columns:repeat(auto-fill,minmax(280px,1fr))}}
-.plan-card{background:#fff;border:2px solid #e9ecef;border-radius:12px;padding:1.75rem;transition:border-color .2s,box-shadow .2s}
-.plan-card:hover{border-color:#0d6efd;box-shadow:0 4px 20px rgba(13,110,253,.1)}
-.plan-name{font-size:1.15rem;font-weight:700;margin-bottom:.5rem}
-.plan-price{font-size:1.5rem;font-weight:800;color:#0d6efd;margin-bottom:.75rem}
-.plan-price .cycle{font-size:.85rem;font-weight:400;color:#6c757d}
-.plan-desc{color:#6c757d;font-size:.9rem;line-height:1.6;margin-bottom:1.25rem}
-.plan-btn{display:block;width:100%%;padding:.7rem;background:#0d6efd;color:#fff;border:none;border-radius:8px;font-size:.95rem;font-weight:600;cursor:pointer;text-align:center;text-decoration:none;transition:background .15s}
-.plan-btn:hover{background:#0b5ed7}
-.plan-btn:disabled{background:#6c757d;cursor:not-allowed}
-.plan-free .plan-price{color:#16a34a}
-.empty{text-align:center;padding:3rem;color:#6c757d}
-.loading{text-align:center;padding:3rem;color:#6c757d}
-.err-msg{background:#fff5f5;border:1px solid #fca5a5;border-radius:8px;padding:.7rem 1rem;color:#dc2626;font-size:.88rem;margin-bottom:1rem;display:none;text-align:center}
-.login-hint{text-align:center;margin-top:1.5rem;font-size:.88rem;color:#6c757d}
-.login-hint a{color:#0d6efd;text-decoration:none}
+.plan-card{background:#fff;border:1px solid #e6e6e6;border-radius:4px;padding:28px;transition:border-color .15s}
+.plan-card:hover{border-color:#292929}
+.plan-name{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:1rem;font-weight:700;margin-bottom:8px}
+.plan-price{font-size:1.75rem;font-weight:700;color:#292929;margin-bottom:12px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}
+.plan-price .cycle{font-size:.8rem;font-weight:400;color:#6b6b6b}
+.plan-desc{color:#6b6b6b;font-size:.9rem;line-height:1.6;margin-bottom:20px}
+.plan-btn{display:block;width:100%%;padding:.7rem;background:#1a8917;color:#fff;border:none;border-radius:99px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:.9rem;font-weight:600;cursor:pointer;text-align:center;text-decoration:none;transition:background .15s}
+.plan-btn:hover{background:#167014}
+.plan-btn:disabled{background:#999;cursor:not-allowed}
+.plan-free .plan-price{color:#1a8917}
+.empty{text-align:center;padding:48px 0;color:#6b6b6b;font-size:.95rem}
+.loading{text-align:center;padding:48px 0;color:#6b6b6b;font-size:.95rem}
+.err-msg{border-left:3px solid #dc2626;padding:.6rem .8rem;color:#dc2626;font-size:.88rem;margin-bottom:1rem;display:none}
+.login-hint{text-align:center;margin-top:32px;padding-top:24px;border-top:1px solid #e6e6e6;font-size:.88rem;color:#6b6b6b}
+.login-hint a{color:#1a8917;text-decoration:none;font-weight:500}
 .login-hint a:hover{text-decoration:underline}
 </style>
 </head>

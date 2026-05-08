@@ -1,24 +1,30 @@
 {{- /*
-  CMS fallback site footer — description, social links, optional footer menu.
-  The credit bar is rendered separately by cms-footer-credit.html so it can be
-  appended even when the theme provides its own footer.
+  CMS fallback site footer — clean single-row layout.
+  Site title + optional footer menu + social links, all in one line.
+  The credit bar is rendered separately by cms-footer-credit.html.
 */ -}}
 <footer class="cms-footer">
   <div class="cms-footer-inner">
 
-    {{- with .Site.Params.description }}
-    <p class="cms-footer-desc">{{ . }}</p>
-    {{- end }}
-
-    {{- partial "cms-social-links.html" . -}}
+    <div class="cms-footer-left">
+      <span class="cms-footer-title">{{ .Site.Title }}</span>
+      {{- with .Site.Params.description }}
+      <p class="cms-footer-desc">{{ . }}</p>
+      {{- end }}
+    </div>
 
     {{- $foot := index .Site.Menus "footer" -}}
-    {{- if $foot -}}
-    <nav class="cms-footer-nav">
-      {{- range $foot -}}
-        <a href="{{ .URL }}">{{ partial "cms-menu-name.html" . }}</a>
+    {{- if or $foot .Site.Params.social -}}
+    <div class="cms-footer-right">
+      {{- if $foot -}}
+      <nav class="cms-footer-nav">
+        {{- range $foot -}}
+          <a href="{{ .URL }}">{{ partial "cms-menu-name.html" . }}</a>
+        {{- end -}}
+      </nav>
       {{- end -}}
-    </nav>
+      {{- partial "cms-social-links.html" . -}}
+    </div>
     {{- end -}}
 
   </div>

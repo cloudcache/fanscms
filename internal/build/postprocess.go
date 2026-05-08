@@ -346,17 +346,17 @@ func DefaultAuthBarHTML(platformURL string) string {
 	safeURL := htmlEscape(platformURL)
 	return `<span class="cms-auth-bar" id="cms-auth-bar">
 <style>
-.cms-auth-bar{margin-left:auto;display:inline-flex;align-items:center;gap:.5rem;position:relative}
-.cms-ab-subscribe{background:#6366f1;color:#fff!important;padding:.3rem .75rem;border-radius:4px;font-size:.8rem;font-weight:600;text-decoration:none}
-.cms-ab-subscribe:hover{background:#4f46e5}
+.cms-auth-bar{margin-left:auto;display:inline-flex;align-items:center;gap:.75rem;position:relative;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}
+.cms-ab-subscribe{background:#1a8917;color:#fff!important;padding:.35rem .9rem;border-radius:99px;font-size:.8rem;font-weight:600;text-decoration:none;transition:background .15s}
+.cms-ab-subscribe:hover{background:#167014}
 .cms-ab-menu{position:relative;display:inline-block}
-.cms-ab-name{cursor:pointer;font-weight:500;font-size:.85rem;padding:.25rem .5rem;border-radius:4px;user-select:none}
-.cms-ab-name:hover{background:rgba(0,0,0,.05)}
-.cms-ab-dd{display:none;position:absolute;right:0;top:100%;min-width:140px;background:#fff;border:1px solid #e5e7eb;border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.1);padding:.35rem 0;z-index:9999;white-space:nowrap}
+.cms-ab-name{cursor:pointer;font-weight:500;font-size:.8rem;padding:.25rem .5rem;border-radius:4px;user-select:none;color:#6b6b6b;transition:color .15s}
+.cms-ab-name:hover{color:#292929}
+.cms-ab-dd{display:none;position:absolute;right:0;top:calc(100% + 4px);min-width:140px;background:#fff;border:1px solid #e6e6e6;border-radius:4px;box-shadow:0 4px 12px rgba(0,0,0,.08);padding:.25rem 0;z-index:9999;white-space:nowrap}
 .cms-ab-menu:hover .cms-ab-dd{display:block}
-.cms-ab-dd a,.cms-ab-dd button{display:block;width:100%;text-align:left;padding:.5rem .9rem;font-size:.82rem;color:#374151;text-decoration:none;background:none;border:none;cursor:pointer;font-family:inherit}
-.cms-ab-dd a:hover,.cms-ab-dd button:hover{background:#f3f4f6}
-.cms-ab-dd hr{border:none;border-top:1px solid #e5e7eb;margin:.25rem 0}
+.cms-ab-dd a,.cms-ab-dd button{display:block;width:100%;text-align:left;padding:.5rem .9rem;font-size:.8rem;color:#6b6b6b;text-decoration:none;background:none;border:none;cursor:pointer;font-family:inherit;transition:color .15s}
+.cms-ab-dd a:hover,.cms-ab-dd button:hover{color:#292929;background:#f9f9f9}
+.cms-ab-dd hr{border:none;border-top:1px solid #e6e6e6;margin:.25rem 0}
 </style>
 <a href="/subscribe" class="cms-ab-subscribe cms-ab-guest" data-i18n="subscribe"></a>
 <a href="/login" class="cms-ab-guest" data-i18n="login"></a>

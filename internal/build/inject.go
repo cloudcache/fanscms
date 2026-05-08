@@ -107,6 +107,22 @@ func InjectFallbackBundle(opts InjectOptions) (*InjectionReport, error) {
 		rep.PartialsCopied++
 	}
 
+	// 2.5) Always-on shortcodes — injected only when the theme does NOT
+	// provide one with the same name, so theme overrides are respected.
+	for _, sc := range fallback.ShortcodeFiles {
+		dst := filepath.Join(opts.WorkDir, "layouts", "shortcodes", sc)
+		// Skip if theme already has this shortcode.
+		themeSC := filepath.Join(opts.ThemeDir, "layouts", "shortcodes", sc)
+		if _, err := os.Stat(themeSC); err == nil {
+			logf("[inject] skip shortcode %s (theme provides it)", sc)
+			continue
+		}
+		if err := copyEmbeddedFile(fallback.FS, "layouts/shortcodes/"+sc, dst); err != nil {
+			return rep, fmt.Errorf("inject: copy shortcode %s: %w", sc, err)
+		}
+		logf("[inject] write layouts/shortcodes/%s", sc)
+	}
+
 	// 3) Always-on static assets (currently only cms-shell.css).
 	staticFS, err := fallback.Static()
 	if err != nil {
