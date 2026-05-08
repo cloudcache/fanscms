@@ -456,14 +456,14 @@ class ApiClient {
     return this.request<ApiResponse<Category[]>>('/creator/categories');
   }
 
-  async creatorCreateCategory(data: { name: string; slug?: string; parent_id?: number; description?: string; sort_order?: number }) {
+  async creatorCreateCategory(data: { name: string; slug?: string; parent_id?: number; description?: string; sort_order?: number; show_in_menu?: boolean }) {
     return this.request<ApiResponse<Category>>('/creator/categories', {
       method: 'POST',
       body: JSON.stringify(data),
     });
   }
 
-  async creatorUpdateCategory(id: number, data: { name: string; slug?: string; parent_id?: number; description?: string; sort_order?: number }) {
+  async creatorUpdateCategory(id: number, data: { name: string; slug?: string; parent_id?: number; description?: string; sort_order?: number; show_in_menu?: boolean }) {
     return this.request<ApiResponse<Category>>(`/creator/categories/${id}`, {
       method: 'PUT',
       body: JSON.stringify(data),
@@ -645,14 +645,14 @@ class ApiClient {
 
   // ─────────────────────────── Admin Categories ───────────────────────────
 
-  async adminCreateCategory(data: { name: string; slug?: string; parent_id?: number }) {
+  async adminCreateCategory(data: { name: string; slug?: string; parent_id?: number; show_in_menu?: boolean }) {
     return this.request<ApiResponse<Category>>('/admin/categories', {
       method: 'POST',
       body: JSON.stringify(data),
     });
   }
 
-  async adminUpdateCategory(id: number, data: { name: string; slug?: string }) {
+  async adminUpdateCategory(id: number, data: { name: string; slug?: string; show_in_menu?: boolean }) {
     return this.request<ApiResponse<Category>>(`/admin/categories/${id}`, {
       method: 'PUT',
       body: JSON.stringify(data),
