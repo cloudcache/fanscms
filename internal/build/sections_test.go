@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"cms/internal/render"
+	"cms/internal/template"
 )
 
 func TestGenerateSectionIndexes_PostsAndTaxonomy(t *testing.T) {
@@ -16,8 +17,8 @@ func TestGenerateSectionIndexes_PostsAndTaxonomy(t *testing.T) {
 		Contents: []render.ContentRecord{
 			{Slug: "a", Type: "post"},
 			{Slug: "b", Type: "post"},
-			{Slug: "c", Type: "article"},
-			{Slug: "about", Type: "page"}, // page → no section index
+			{Slug: "c", Type: "article"},   // article normalises to "posts"
+			{Slug: "about", Type: "page"},   // page → no section index
 		},
 		Categories: []CategoryMeta{{Slug: "tech", Name: "Tech"}},
 		Tags:       []TagMeta{{Slug: "go", Name: "Go"}},
@@ -26,11 +27,10 @@ func TestGenerateSectionIndexes_PostsAndTaxonomy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Should have written: posts/_index, articles/_index,
+	// Should have written: posts/_index (both post and article types),
 	// categories/_index, tags/_index, categories/tech/_index, tags/go/_index
 	wantSubstrings := []string{
 		"content/posts/_index.md",
-		"content/articles/_index.md",
 		"content/categories/_index.md",
 		"content/tags/_index.md",
 		"content/categories/tech/_index.md",
@@ -41,7 +41,6 @@ func TestGenerateSectionIndexes_PostsAndTaxonomy(t *testing.T) {
 		if _, err := os.Stat(path); err != nil {
 			t.Errorf("expected %s to exist: %v", want, err)
 		}
-		// also reflected in `written`
 		found := false
 		for _, w := range written {
 			if strings.Contains(filepath.ToSlash(w), want) {
@@ -52,6 +51,12 @@ func TestGenerateSectionIndexes_PostsAndTaxonomy(t *testing.T) {
 		if !found {
 			t.Errorf("expected %s in written list, got %v", want, written)
 		}
+	}
+
+	// "articles" should NOT exist — article type maps to "posts"
+	articlesPath := filepath.Join(wd, "content/articles/_index.md")
+	if _, err := os.Stat(articlesPath); err == nil {
+		t.Error("content/articles/_index.md should NOT exist — article normalises to posts")
 	}
 
 	// Verify content of one index
@@ -89,22 +94,70 @@ func TestGenerateSectionIndexes_DoesNotOverwriteExisting(t *testing.T) {
 	}
 }
 
-func TestSectionForContent(t *testing.T) {
+func TestResolveContentSection(t *testing.T) {
 	cases := []struct {
-		typ, want string
+		name       string
+		record     render.ContentRecord
+		wantSection string
 	}{
-		{"post", "posts"},
-		{"posts", "posts"},
-		{"Article", "articles"},
-		{"page", ""},
-		{"", ""},
-		{"review", "reviews"}, // unknown plural heuristic
-		{"News", "news"},      // already has trailing 's' after lowercasing
+		{
+			name:        "post type no category → posts",
+			record:      render.ContentRecord{Type: "post"},
+			wantSection: "posts",
+		},
+		{
+			name:        "article type no category → posts",
+			record:      render.ContentRecord{Type: "article"},
+			wantSection: "posts",
+		},
+		{
+			name:        "page type → empty (root)",
+			record:      render.ContentRecord{Type: "page"},
+			wantSection: "",
+		},
+		{
+			name:        "empty type → empty",
+			record:      render.ContentRecord{Type: ""},
+			wantSection: "",
+		},
+		{
+			name: "has category → uses category slug",
+			record: render.ContentRecord{
+				Type: "post",
+				Categories: []template.CategoryContext{
+					{Slug: "tech"},
+				},
+			},
+			wantSection: "tech",
+		},
+		{
+			name: "has category blog → blog",
+			record: render.ContentRecord{
+				Type: "article",
+				Categories: []template.CategoryContext{
+					{Slug: "blog"},
+					{Slug: "tech"},
+				},
+			},
+			wantSection: "blog", // primary (first) category wins
+		},
+		{
+			name: "page with category → uses category",
+			record: render.ContentRecord{
+				Type: "page",
+				Categories: []template.CategoryContext{
+					{Slug: "docs"},
+				},
+			},
+			wantSection: "docs",
+		},
 	}
-	for _, c := range cases {
-		got := sectionForContent(render.ContentRecord{Type: c.typ})
-		if got != c.want {
-			t.Errorf("sectionForContent(%q) = %q, want %q", c.typ, got, c.want)
-		}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := resolveContentSection(tc.record)
+			if got != tc.wantSection {
+				t.Errorf("resolveContentSection() = %q, want %q", got, tc.wantSection)
+			}
+		})
 	}
 }

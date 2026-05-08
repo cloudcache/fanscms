@@ -19,9 +19,19 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// sectionMeta stores metadata extracted from _index.md files.
+// Used to name categories during import.
+type sectionMeta struct {
+	Title string // front matter title from _index.md
+	Path  string // e.g. "posts", "blog/tutorials"
+}
+
 type parsedImportData struct {
 	SourceType     string
 	Entries        []importEntry
+	// SectionMetas holds titles extracted from _index.md files, keyed by
+	// section path (e.g. "posts" → {Title: "Blog Posts"}).
+	SectionMetas   map[string]sectionMeta
 	Navigation     []tenant.NavigationItem
 	// Menus is the new multi-language navigation structure parsed from
 	// Hugo config (config.toml/yaml `[languages.<lang>.menu.main]` etc.).
@@ -70,7 +80,15 @@ type importEntry struct {
 	Layout        string
 	Excerpt       string
 	CoverImageURL string
-	PublishedAt   *time.Time
+	// Section is the Hugo content section derived from the source directory
+	// path (e.g. "posts" from content/posts/my-article/index.md).
+	// Empty for root-level pages.
+	Section string
+	// Categories extracted from front matter (categories: [xxx]).
+	Categories []string
+	// Tags extracted from front matter (tags: [xxx]).
+	FrontMatterTags []string
+	PublishedAt     *time.Time
 }
 
 var (
@@ -184,6 +202,37 @@ func parseHugoArchive(storagePath string) (*parsedImportData, error) {
 		if readErr != nil {
 			return nil, readErr
 		}
+
+		// _index.md files are branch bundles (section metadata), not content.
+		// Extract their title as section metadata for category naming.
+		baseName := strings.ToLower(filepath.Base(name))
+		if baseName == "_index.md" || baseName == "_index.markdown" {
+			section := extractHugoSection(name)
+			if section == "" {
+				// Root _index.md — skip, it's the homepage.
+				// But also try without section (e.g. content/_index.md).
+				trimmed := strings.TrimPrefix(filepath.ToSlash(name), "content/")
+				dir := filepath.Dir(trimmed)
+				if dir != "." && dir != "" {
+					section = strings.Split(dir, "/")[0]
+				}
+			}
+			if section != "" {
+				meta, _ := parseFrontMatter(string(data))
+				title := getMetaString(meta, "title")
+				if title != "" {
+					if out.SectionMetas == nil {
+						out.SectionMetas = map[string]sectionMeta{}
+					}
+					out.SectionMetas[section] = sectionMeta{
+						Title: title,
+						Path:  section,
+					}
+				}
+			}
+			continue // don't import _index.md as content
+		}
+
 		entry, ok := parseHugoContentFile(name, string(data))
 		if !ok {
 			continue
@@ -444,19 +493,36 @@ func parseHugoContentFile(path string, raw string) (importEntry, bool) {
 		}
 	}
 
+	// Extract Hugo section from directory structure.
+	section := extractHugoSection(path)
+
+	// Extract categories and tags from front matter.
+	fmCategories := extractFrontMatterList(meta, "categories")
+	fmTags := extractFrontMatterList(meta, "tags")
+
+	// If no front matter categories but we have a section, use the section
+	// as an implicit category — this preserves the Hugo convention where
+	// content/posts/ means the content belongs to the "posts" section.
+	if len(fmCategories) == 0 && section != "" {
+		fmCategories = []string{section}
+	}
+
 	return importEntry{
-		SourceSlug:    slug,
-		SourcePath:    path,
-		Type:          typ,
-		Title:         title,
-		Slug:          slug,
-		Body:          body,
-		Language:      lang,
-		Status:        status,
-		Layout:        layout,
-		Excerpt:       excerpt,
-		CoverImageURL: coverImage,
-		PublishedAt:   publishedAt,
+		SourceSlug:      slug,
+		SourcePath:      path,
+		Type:            typ,
+		Title:           title,
+		Slug:            slug,
+		Body:            body,
+		Language:        lang,
+		Status:          status,
+		Layout:          layout,
+		Excerpt:         excerpt,
+		CoverImageURL:   coverImage,
+		Section:         section,
+		Categories:      fmCategories,
+		FrontMatterTags: fmTags,
+		PublishedAt:     publishedAt,
 	}, true
 }
 
@@ -733,13 +799,83 @@ func isUnsafeArchivePath(name string) bool {
 
 func inferContentTypeFromPath(path string) string {
 	lower := strings.ToLower(path)
-	if strings.Contains(lower, "/posts/") || strings.Contains(lower, "/post/") {
-		return "post"
-	}
-	if strings.Contains(lower, "/pages/") || strings.HasSuffix(lower, "/_index.md") || strings.HasSuffix(lower, "/index.md") {
+	if strings.Contains(lower, "/pages/") || strings.HasSuffix(lower, "/_index.md") {
 		return "page"
 	}
 	return "post"
+}
+
+// extractHugoSection derives the Hugo section from a content file path.
+// Hugo sections correspond to the first-level directory under content/:
+//   content/posts/my-article/index.md → "posts"
+//   content/en/blog/hello.md          → "blog" (language prefix stripped)
+//   content/about/index.md            → "" (leaf bundle at root)
+//   content/my-page.md                → "" (root-level file)
+func extractHugoSection(path string) string {
+	// Strip "content/" prefix.
+	trimmed := strings.TrimPrefix(filepath.ToSlash(path), "content/")
+	parts := strings.Split(trimmed, "/")
+
+	// Need at least 2 parts for a section: section/file.md or section/slug/index.md
+	if len(parts) < 2 {
+		return ""
+	}
+
+	first := parts[0]
+
+	// Check if the first part is a language code (e.g. "en", "zh-CN").
+	if langCodeRe.MatchString(normalizeLanguage(first)) {
+		// Skip lang prefix: content/en/posts/... → section = "posts"
+		if len(parts) < 3 {
+			return ""
+		}
+		first = parts[1]
+		parts = parts[1:]
+	}
+
+	// If only 2 parts remain (section/file.md), it's a standalone file in a section.
+	// If 3+ parts (section/slug/index.md), it's a leaf bundle in a section.
+	// Either way, first directory is the section.
+	// But if it's just "slug/index.md" with no deeper nesting, that's a root leaf bundle.
+	if len(parts) == 2 {
+		// section/file.md — only a section if the file is not index.md (that would be a root leaf bundle)
+		base := strings.ToLower(parts[1])
+		if base == "index.md" || base == "index.markdown" {
+			return "" // root-level leaf bundle like content/about/index.md
+		}
+		// section/article.md — the first part is the section
+		return first
+	}
+
+	// 3+ parts: section/slug/index.md or deeper
+	return first
+}
+
+// extractFrontMatterList extracts a string slice from front matter.
+// Handles both []interface{} and []string representations.
+func extractFrontMatterList(meta map[string]interface{}, key string) []string {
+	val, ok := meta[key]
+	if !ok {
+		return nil
+	}
+	switch v := val.(type) {
+	case []interface{}:
+		result := make([]string, 0, len(v))
+		for _, item := range v {
+			s := toString(item)
+			if s != "" {
+				result = append(result, s)
+			}
+		}
+		return result
+	case []string:
+		return v
+	case string:
+		if v != "" {
+			return []string{v}
+		}
+	}
+	return nil
 }
 
 func detectLanguageFromHugoPath(path string) string {

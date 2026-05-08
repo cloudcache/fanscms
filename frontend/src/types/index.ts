@@ -63,6 +63,7 @@ export interface Category {
   parent_id?: number;
   description?: string;
   sort_order: number;
+  show_in_menu?: boolean;
   children?: Category[];
 }
 

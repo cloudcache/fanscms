@@ -130,6 +130,30 @@ func (h *HugoPlugin) Build(ctx PluginBuildContext) (*PluginBuildResult, error) {
 		}
 	}
 
+	// 1b. Apply compatibility patches to theme templates.
+	// Must run AFTER mountTheme so the workspace copy exists.
+	if ctx.ThemeName != "" {
+		compatLog := func(format string, args ...any) {
+			if ctx.Log != nil {
+				ctx.Log(fmt.Sprintf(format, args...))
+			}
+		}
+		if report, err := PatchThemeCompat(PatchThemeCompatOptions{
+			WorkDir:   ctx.ContentDir,
+			ThemeName: ctx.ThemeName,
+			Log:       compatLog,
+		}); err != nil {
+			if ctx.Log != nil {
+				ctx.Log(fmt.Sprintf("[compat] error (non-fatal): %v", err))
+			}
+		} else if len(report.PatchesApplied) > 0 {
+			if ctx.Log != nil {
+				ctx.Log(fmt.Sprintf("[compat] applied %d patches across %d files",
+					len(report.PatchesApplied), report.FilesPatched))
+			}
+		}
+	}
+
 	// 2. Build the hugo command.
 	// No --logLevel / --quiet flags: Hugo's default output is captured by
 	// LogSink and written to the build log, giving operators full visibility.

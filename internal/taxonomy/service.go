@@ -54,6 +54,11 @@ func (s *TaxonomyService) CreateCategory(tenantID uint64, req *CreateCategoryReq
 		desc = &req.Description
 	}
 
+	showInMenu := boolPtr(true) // default to visible
+	if req.ShowInMenu != nil {
+		showInMenu = req.ShowInMenu
+	}
+
 	cat := &Category{
 		TenantID:    tenantID,
 		Name:        req.Name,
@@ -61,6 +66,7 @@ func (s *TaxonomyService) CreateCategory(tenantID uint64, req *CreateCategoryReq
 		ParentID:    req.ParentID,
 		Description: desc,
 		SortOrder:   req.SortOrder,
+		ShowInMenu:  showInMenu,
 	}
 
 	if err := s.catRepo.Create(cat); err != nil {
@@ -110,6 +116,9 @@ func (s *TaxonomyService) UpdateCategory(tenantID uint64, id uint, req *UpdateCa
 	cat.ParentID = req.ParentID
 	cat.Description = desc
 	cat.SortOrder = req.SortOrder
+	if req.ShowInMenu != nil {
+		cat.ShowInMenu = req.ShowInMenu
+	}
 
 	if err := s.catRepo.Update(cat); err != nil {
 		return nil, fmt.Errorf("failed to update category: %w", err)
@@ -260,6 +269,8 @@ func buildTree(categories []Category) []Category {
 	}
 	return result
 }
+
+func boolPtr(v bool) *bool { return &v }
 
 // ensureUniqueCategorySlug returns a unique slug, appending a suffix if necessary.
 func (s *TaxonomyService) ensureUniqueCategorySlug(tenantID uint64, base string, excludeID uint) (string, error) {

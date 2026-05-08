@@ -2,6 +2,11 @@
   CMS fallback list layout — covers section, taxonomy and term pages.
   Uses the theme's article-card partial when available; falls back to a
   built-in card otherwise.
+
+  Features:
+  - Paginated content listing
+  - Tag cloud navigation on section pages (e.g. /posts/)
+  - Works for /posts/, /categories/<term>/, /tags/<term>/ etc.
 */ -}}
 {{ define "main" }}
 <section class="cms-fb-list">
@@ -9,6 +14,17 @@
     <h1>{{ if .Title }}{{ .Title }}{{ else if .Data.Term }}{{ .Data.Term }}{{ else }}{{ .Site.Title }}{{ end }}</h1>
     {{ with .Description }}<p class="cms-fb-list-desc">{{ . }}</p>{{ end }}
   </header>
+
+  {{/* Show tag cloud on section pages (not on taxonomy term pages) */}}
+  {{ if and (not .Data.Term) .Site.Taxonomies.tags }}
+  <nav class="cms-fb-tag-nav" aria-label="tags">
+    <ul class="cms-fb-tag-cloud">
+      {{ range $term, $pages := .Site.Taxonomies.tags }}
+      <li><a href="/tags/{{ $term }}/">{{ $term }} <span>({{ len $pages }})</span></a></li>
+      {{ end }}
+    </ul>
+  </nav>
+  {{ end }}
 
   {{ $pages := .Pages }}
   {{ with .Paginator }}{{ $pages = .Pages }}{{ end }}
@@ -40,9 +56,9 @@
 
   {{ if and .Paginator (gt .Paginator.TotalPages 1) }}
   <nav class="cms-fb-pagination" aria-label="pagination">
-    {{ with .Paginator.Prev }}<a href="{{ .URL }}" rel="prev">←</a>{{ end }}
+    {{ with .Paginator.Prev }}<a href="{{ .URL }}" rel="prev">← {{ i18n "prev_page" | default "上一页" }}</a>{{ end }}
     <span>{{ .Paginator.PageNumber }} / {{ .Paginator.TotalPages }}</span>
-    {{ with .Paginator.Next }}<a href="{{ .URL }}" rel="next">→</a>{{ end }}
+    {{ with .Paginator.Next }}<a href="{{ .URL }}" rel="next">{{ i18n "next_page" | default "下一页" }} →</a>{{ end }}
   </nav>
   {{ end }}
 

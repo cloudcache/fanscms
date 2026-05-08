@@ -11,6 +11,7 @@ type Category struct {
 	ParentID    *uint      `json:"parent_id,omitempty"`
 	Description *string    `gorm:"type:text" json:"description,omitempty"`
 	SortOrder   int        `gorm:"default:0" json:"sort_order"`
+	ShowInMenu  *bool      `gorm:"default:true" json:"show_in_menu"`
 	CreatedAt   time.Time  `json:"created_at"`
 	Children    []Category `gorm:"foreignKey:ParentID" json:"children,omitempty"`
 	TenantSlug  string     `gorm:"->;column:tenant_slug" json:"tenant_slug,omitempty"`
@@ -33,6 +34,7 @@ type CreateCategoryRequest struct {
 	ParentID    *uint  `json:"parent_id"`
 	Description string `json:"description"`
 	SortOrder   int    `json:"sort_order"`
+	ShowInMenu  *bool  `json:"show_in_menu"`
 }
 
 // UpdateCategoryRequest is the request body for updating a category.
@@ -42,6 +44,7 @@ type UpdateCategoryRequest struct {
 	ParentID    *uint  `json:"parent_id"`
 	Description string `json:"description"`
 	SortOrder   int    `json:"sort_order"`
+	ShowInMenu  *bool  `json:"show_in_menu"`
 }
 
 // CreateTagRequest is the request body for creating a tag.

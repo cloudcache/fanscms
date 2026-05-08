@@ -112,29 +112,41 @@ func GenerateSectionIndexes(opts SectionAutoOptions) ([]string, error) {
 	return written, nil
 }
 
-// sectionForContent maps a content record to its section directory.
+// resolveContentSection determines the Hugo section directory for a content
+// record. Hugo's section = directory under content/.
 //
-// Pluralisation: posts goes under "posts/", articles under "articles/".
-// Pages don't get a section index — they're written directly under content/<slug>/.
-func sectionForContent(c render.ContentRecord) string {
+// Resolution order:
+//  1. Primary category slug — category IS the section (Hugo convention)
+//  2. Type-based fallback — post/article → "posts" (when no category)
+//  3. Empty — pages and unknown types go to content root
+func resolveContentSection(c render.ContentRecord) string {
+	// Primary category slug = Hugo section directory.
+	if len(c.Categories) > 0 {
+		slug := strings.ToLower(strings.TrimSpace(c.Categories[0].Slug))
+		if slug != "" {
+			return slug
+		}
+	}
+
+	// Fallback: infer from content type when no category is set.
 	t := strings.ToLower(strings.TrimSpace(c.Type))
 	switch t {
 	case "post", "posts":
 		return "posts"
 	case "article", "articles":
-		return "articles"
+		return "posts" // normalise to "posts" for menu consistency
 	case "page", "pages":
 		return ""
 	default:
-		// Unknown types default to their type name (pluralised heuristically).
-		if t == "" {
-			return ""
-		}
-		if !strings.HasSuffix(t, "s") {
-			return t + "s"
-		}
-		return t
+		return ""
 	}
+}
+
+// sectionForContent maps a content record to its section directory.
+// Used by GenerateSectionIndexes to determine which section _index.md files
+// need to be created.
+func sectionForContent(c render.ContentRecord) string {
+	return resolveContentSection(c)
 }
 
 func sectionTitle(slug string, labels map[string]string) string {

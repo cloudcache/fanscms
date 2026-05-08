@@ -90,6 +90,28 @@ func (r *CategoryRepository) HasContent(id uint) (bool, error) {
 	return count > 0, nil
 }
 
+// CategoryWithCount extends Category with the number of published content items.
+type CategoryWithCount struct {
+	Category
+	ContentCount int `json:"content_count"`
+}
+
+// FindMenuCategories returns top-level categories that have show_in_menu = true,
+// ordered by content count descending. Used by the build pipeline to generate
+// auto-constructed navigation menus.
+func (r *CategoryRepository) FindMenuCategories(tenantID uint64) ([]CategoryWithCount, error) {
+	var results []CategoryWithCount
+	query := r.db.Table("categories").
+		Select("categories.*, COALESCE(cc.cnt, 0) AS content_count").
+		Joins("LEFT JOIN (SELECT category_id, COUNT(*) AS cnt FROM content_categories GROUP BY category_id) cc ON cc.category_id = categories.id").
+		Where("categories.tenant_id = ? AND (categories.parent_id IS NULL OR categories.parent_id = 0) AND categories.show_in_menu = 1", tenantID).
+		Order("content_count DESC, categories.sort_order ASC, categories.id ASC")
+	if err := query.Find(&results).Error; err != nil {
+		return nil, err
+	}
+	return results, nil
+}
+
 // SlugExists checks if a slug is already taken within a tenant, optionally excluding a given ID.
 func (r *CategoryRepository) SlugExists(tenantID uint64, slug string, excludeID uint) (bool, error) {
 	var count int64

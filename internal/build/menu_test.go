@@ -12,10 +12,15 @@ func TestBuildAllMenus_AutoMain(t *testing.T) {
 		DefaultLang:   "zh",
 		LangPrefix:    func(l string) string { if l == "zh" { return "" }; return "/" + l },
 		HasCategories: true,
+		Categories: []CategoryMenuEntry{
+			{Name: "技术", Slug: "tech", ContentCount: 10},
+			{Name: "生活", Slug: "life", ContentCount: 5},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	// home + 2 category links = 3 items
 	if len(out["zh"]["main"]) != 3 {
 		t.Fatalf("zh main expected 3 items, got %d", len(out["zh"]["main"]))
 	}
@@ -28,8 +33,44 @@ func TestBuildAllMenus_AutoMain(t *testing.T) {
 	if got := out["zh"]["main"][0].URL; got != "/" {
 		t.Errorf("zh home url = %q, want /", got)
 	}
+	// Category links should use category slug
+	if got := out["zh"]["main"][1].URL; got != "/tech/" {
+		t.Errorf("zh cat1 url = %q, want /tech/", got)
+	}
+	if got := out["zh"]["main"][2].URL; got != "/life/" {
+		t.Errorf("zh cat2 url = %q, want /life/", got)
+	}
 	if prov["zh"]["main"] != menuSourceAuto {
 		t.Errorf("zh main source = %v, want auto", prov["zh"]["main"])
+	}
+}
+
+func TestBuildAllMenus_AutoMainOverflow(t *testing.T) {
+	// When more than 5 categories (default max), a "more" link is appended.
+	cats := make([]CategoryMenuEntry, 7)
+	for i := range cats {
+		cats[i] = CategoryMenuEntry{Name: "Cat" + string(rune('A'+i)), Slug: "cat-" + string(rune('a'+i)), ContentCount: 100 - i}
+	}
+	out, _, err := BuildAllMenus("", MenuBuildOptions{
+		SiteLangs:     []string{"zh"},
+		DefaultLang:   "zh",
+		HasCategories: true,
+		Categories:    cats,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := out["zh"]["main"]
+	// home + 5 categories + "more" = 7
+	if len(items) != 7 {
+		t.Fatalf("expected 7 items (home+5+more), got %d", len(items))
+	}
+	last := items[len(items)-1]
+	if last.URL != "/posts/" {
+		t.Errorf("overflow 'more' url = %q, want /posts/", last.URL)
+	}
+	if last.Name != "更多" {
+		t.Errorf("overflow 'more' name = %q, want 更多", last.Name)
 	}
 }
 
@@ -149,6 +190,7 @@ func TestBuildAllMenus_FooterMenuOptional(t *testing.T) {
 	})
 	out, _, _ := BuildAllMenus(settings, MenuBuildOptions{
 		SiteLangs: []string{"zh"}, DefaultLang: "zh", HasCategories: true,
+		Categories: []CategoryMenuEntry{{Name: "技术", Slug: "tech", ContentCount: 3}},
 	})
 	if len(out["zh"]["main"]) == 0 {
 		t.Fatal("main should be auto-constructed even when footer is configured")

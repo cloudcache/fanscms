@@ -72,10 +72,28 @@ type MenuBuildOptions struct {
 	// HasCategories is true when at least one site-level category exists.
 	// Drives whether the auto-built menu includes a "categories" entry.
 	HasCategories bool
+	// Categories holds category metadata with content counts, ordered by
+	// content count descending. Only categories with ShowInMenu=true are
+	// included. Used to build per-category menu items when no creator
+	// menu is configured.
+	Categories []CategoryMenuEntry
+	// MaxCategoryMenuItems caps how many per-category links appear in the
+	// auto-built menu. When there are more menu-visible categories, a
+	// "more" link pointing to /posts/ (the full article list) is appended.
+	// 0 means use the default (5).
+	MaxCategoryMenuItems int
 	// I18n is the merged i18n dictionary used to label auto-built menu
 	// items. Maps lang → key → text. When the lookup misses we fall back
 	// to a built-in default label table (§4.3.4).
 	I18n map[string]map[string]string
+}
+
+// CategoryMenuEntry is the minimal category info needed for auto-menu
+// construction. Populated from the build pipeline's CategoryMeta.
+type CategoryMenuEntry struct {
+	Name         string
+	Slug         string
+	ContentCount int
 }
 
 // resolvedMenu is one fully resolved (menu_name, lang) menu with provenance.
@@ -198,6 +216,12 @@ func resolveMenuForLang(
 // autoConstructMainMenu builds the default main menu for a given language.
 // Items use i18n_key for label translation; the "Name" field is a sensible
 // default (label looked up from i18n table or a built-in fallback).
+//
+// When categories are available (opts.Categories), individual category links
+// are added to the menu ordered by content count (most articles first).
+// If there are more menu-visible categories than MaxCategoryMenuItems (default
+// 5), only the top N are shown and a trailing "more" link pointing to /posts/
+// is appended so visitors can browse the full article list.
 func autoConstructMainMenu(lang string, opts MenuBuildOptions) []MenuItem {
 	prefix := opts.LangPrefix(lang)
 	items := []MenuItem{
@@ -207,21 +231,50 @@ func autoConstructMainMenu(lang string, opts MenuBuildOptions) []MenuItem {
 			Weight: 10,
 			Params: map[string]interface{}{"i18n_key": "home"},
 		},
-		{
+	}
+
+	maxItems := opts.MaxCategoryMenuItems
+	if maxItems <= 0 {
+		maxItems = 5
+	}
+
+	// When we have per-category metadata, emit individual category links
+	// instead of a single "posts" entry. This gives visitors direct access
+	// to the sections they care about.
+	if len(opts.Categories) > 0 {
+		overflow := len(opts.Categories) > maxItems
+		shown := opts.Categories
+		if overflow {
+			shown = opts.Categories[:maxItems]
+		}
+
+		for i, cat := range shown {
+			items = append(items, MenuItem{
+				Name:   cat.Name,
+				URL:    prefix + "/" + cat.Slug + "/",
+				Weight: 20 + i,
+			})
+		}
+
+		if overflow {
+			// "More" / "更多" link pointing to full article list
+			items = append(items, MenuItem{
+				Name:   menuLabel(lang, "more", opts.I18n),
+				URL:    prefix + "/posts/",
+				Weight: 20 + maxItems,
+				Params: map[string]interface{}{"i18n_key": "more"},
+			})
+		}
+	} else {
+		// No category data — fall back to a generic "posts" link.
+		items = append(items, MenuItem{
 			Name:   menuLabel(lang, "posts", opts.I18n),
 			URL:    prefix + "/posts/",
 			Weight: 20,
 			Params: map[string]interface{}{"i18n_key": "posts"},
-		},
-	}
-	if opts.HasCategories {
-		items = append(items, MenuItem{
-			Name:   menuLabel(lang, "categories", opts.I18n),
-			URL:    prefix + "/categories/",
-			Weight: 30,
-			Params: map[string]interface{}{"i18n_key": "categories"},
 		})
 	}
+
 	return items
 }
 
@@ -255,14 +308,14 @@ func menuLabel(lang, key string, dict map[string]map[string]string) string {
 // the merged i18n dictionary nor the theme has a translation. Kept tight
 // (only auto-menu keys) — full i18n bundle lives in pkg/build/fallback/i18n.
 var builtinMenuLabels = map[string]map[string]string{
-	"zh": {"home": "首页", "posts": "文章", "categories": "分类", "tags": "标签", "about": "关于"},
-	"en": {"home": "Home", "posts": "Posts", "categories": "Categories", "tags": "Tags", "about": "About"},
-	"ja": {"home": "ホーム", "posts": "投稿", "categories": "カテゴリ", "tags": "タグ", "about": "概要"},
-	"ko": {"home": "홈", "posts": "게시물", "categories": "카테고리", "tags": "태그", "about": "소개"},
-	"es": {"home": "Inicio", "posts": "Publicaciones", "categories": "Categorías", "tags": "Etiquetas", "about": "Acerca de"},
-	"fr": {"home": "Accueil", "posts": "Articles", "categories": "Catégories", "tags": "Étiquettes", "about": "À propos"},
-	"de": {"home": "Startseite", "posts": "Beiträge", "categories": "Kategorien", "tags": "Schlagwörter", "about": "Über"},
-	"ru": {"home": "Главная", "posts": "Статьи", "categories": "Категории", "tags": "Теги", "about": "О проекте"},
+	"zh": {"home": "首页", "posts": "文章", "categories": "分类", "tags": "标签", "about": "关于", "more": "更多"},
+	"en": {"home": "Home", "posts": "Posts", "categories": "Categories", "tags": "Tags", "about": "About", "more": "More"},
+	"ja": {"home": "ホーム", "posts": "投稿", "categories": "カテゴリ", "tags": "タグ", "about": "概要", "more": "もっと"},
+	"ko": {"home": "홈", "posts": "게시물", "categories": "카테고리", "tags": "태그", "about": "소개", "more": "더보기"},
+	"es": {"home": "Inicio", "posts": "Publicaciones", "categories": "Categorías", "tags": "Etiquetas", "about": "Acerca de", "more": "Más"},
+	"fr": {"home": "Accueil", "posts": "Articles", "categories": "Catégories", "tags": "Étiquettes", "about": "À propos", "more": "Plus"},
+	"de": {"home": "Startseite", "posts": "Beiträge", "categories": "Kategorien", "tags": "Schlagwörter", "about": "Über", "more": "Mehr"},
+	"ru": {"home": "Главная", "posts": "Статьи", "categories": "Категории", "tags": "Теги", "about": "О проекте", "more": "Ещё"},
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

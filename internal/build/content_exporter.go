@@ -124,9 +124,11 @@ type PlatformData struct {
 
 // CategoryMeta holds the minimal category data needed for the export.
 type CategoryMeta struct {
-	ID   uint
-	Name string
-	Slug string
+	ID           uint
+	Name         string
+	Slug         string
+	ContentCount int  // number of published content items in this category
+	ShowInMenu   bool // false = creator hid from auto-generated nav
 }
 
 // TagMeta holds the minimal tag data needed for the export.
@@ -153,7 +155,7 @@ func ExportToHugo(opts ExportOptions) error {
 	}
 
 	// 1. config.yaml
-	if err := writeHugoConfig(wd, tc); err != nil {
+	if err := writeHugoConfig(wd, tc, opts.Categories); err != nil {
 		return fmt.Errorf("write config.yaml: %w", err)
 	}
 
@@ -222,7 +224,7 @@ func ExportToHugo(opts ExportOptions) error {
 // Hugo config.yaml
 // ---------------------------------------------------------------------------
 
-func writeHugoConfig(wd string, tc *render.TenantBuildConfig) error {
+func writeHugoConfig(wd string, tc *render.TenantBuildConfig, categories []CategoryMeta) error {
 	lang := safeStr(tc, func(t *render.TenantBuildConfig) string { return t.Language })
 	if lang == "" {
 		lang = "zh"
@@ -349,8 +351,20 @@ func writeHugoConfig(wd string, tc *render.TenantBuildConfig) error {
 	// Resolve site languages from tc.Settings.localization. Single-language
 	// sites collapse to a single-key map.
 	siteLangs, defaultLang, langPrefix := resolveSiteLanguages(tc, lang)
-	hasCategories := false /* default off; set by caller via writeHugoConfigWithCategories
-	                          when category data is available */
+	hasCategories := len(categories) > 0
+
+	// Convert CategoryMeta to CategoryMenuEntry for menu builder.
+	// Only include categories with ShowInMenu=true.
+	var menuCats []CategoryMenuEntry
+	for _, c := range categories {
+		if c.ShowInMenu {
+			menuCats = append(menuCats, CategoryMenuEntry{
+				Name:         c.Name,
+				Slug:         c.Slug,
+				ContentCount: c.ContentCount,
+			})
+		}
+	}
 
 	menus, _, err := BuildAllMenus(
 		safeStr(tc, func(t *render.TenantBuildConfig) string { return t.Settings }),
@@ -359,6 +373,7 @@ func writeHugoConfig(wd string, tc *render.TenantBuildConfig) error {
 			DefaultLang:   defaultLang,
 			LangPrefix:    langPrefix,
 			HasCategories: hasCategories,
+			Categories:    menuCats,
 		},
 	)
 	if err != nil {
@@ -411,8 +426,24 @@ func exportContent(wd string, contentBase string, c render.ContentRecord) error 
 	}
 
 	// Determine the output path.
-	// Hugo leaf bundle: content/<slug>/index.md
-	contentDir := filepath.Join(wd, "content", filepath.FromSlash(slug))
+	// Hugo uses directory structure as section — category = section = directory.
+	//
+	// Resolution:
+	//   1. Primary category slug → content/<category-slug>/<slug>/index.md
+	//      This is the Hugo convention: directory = section = category.
+	//   2. No category → content/<slug>/index.md (root level, typically pages)
+	//
+	// Examples:
+	//   category="posts"   → content/posts/<slug>/index.md → /posts/<slug>/
+	//   category="blog"    → content/blog/<slug>/index.md  → /blog/<slug>/
+	//   no category (page) → content/<slug>/index.md       → /<slug>/
+	section := resolveContentSection(c)
+	var contentDir string
+	if section != "" {
+		contentDir = filepath.Join(wd, "content", section, filepath.FromSlash(slug))
+	} else {
+		contentDir = filepath.Join(wd, "content", filepath.FromSlash(slug))
+	}
 	if err := os.MkdirAll(contentDir, 0o755); err != nil {
 		return fmt.Errorf("mkdir: %w", err)
 	}
@@ -421,7 +452,6 @@ func exportContent(wd string, contentBase string, c render.ContentRecord) error 
 	fm := map[string]interface{}{
 		"title": c.Title,
 		"slug":  slug,
-		"type":  c.Type,
 		"draft": c.Status != "published",
 	}
 

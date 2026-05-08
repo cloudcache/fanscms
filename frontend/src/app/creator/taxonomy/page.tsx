@@ -13,6 +13,8 @@ import {
   FolderTree,
   Tags,
   ChevronRight,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 
 // ── helpers ──────────────────────────────────────────────────────────
@@ -84,6 +86,7 @@ function CategoriesPanel() {
   const [parentId, setParentId] = useState<number | undefined>(undefined);
   const [description, setDescription] = useState('');
   const [sortOrder, setSortOrder] = useState(0);
+  const [showInMenu, setShowInMenu] = useState(true);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => { load(); }, []);
@@ -106,6 +109,7 @@ function CategoriesPanel() {
     setParentId(pid);
     setDescription('');
     setSortOrder(0);
+    setShowInMenu(true);
     setShowForm(true);
     setMessage('');
   }
@@ -117,6 +121,7 @@ function CategoriesPanel() {
     setParentId(cat.parent_id ?? undefined);
     setDescription(cat.description ?? '');
     setSortOrder(cat.sort_order);
+    setShowInMenu(cat.show_in_menu ?? true);
     setShowForm(true);
     setMessage('');
   }
@@ -131,6 +136,7 @@ function CategoriesPanel() {
         parent_id: parentId || undefined,
         description: description.trim() || undefined,
         sort_order: sortOrder,
+        show_in_menu: showInMenu,
       };
       if (editing) {
         await api.creatorUpdateCategory(editing.id, data);
@@ -144,6 +150,24 @@ function CategoriesPanel() {
       setMessage(err instanceof Error ? err.message : '保存失败');
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleToggleMenu(cat: Category) {
+    const newValue = !(cat.show_in_menu ?? true);
+    try {
+      await api.creatorUpdateCategory(cat.id, {
+        name: cat.name,
+        slug: cat.slug,
+        parent_id: cat.parent_id ?? undefined,
+        description: cat.description ?? '',
+        sort_order: cat.sort_order,
+        show_in_menu: newValue,
+      });
+      await load();
+      setMessage(newValue ? '已显示在菜单中' : '已从菜单隐藏');
+    } catch (err: unknown) {
+      setMessage(err instanceof Error ? err.message : '操作失败');
     }
   }
 
@@ -202,6 +226,17 @@ function CategoriesPanel() {
                 <span className="text-xs text-text-muted">/{cat.slug}</span>
               </div>
               <div className="flex items-center gap-1">
+                <button
+                  onClick={() => handleToggleMenu(cat)}
+                  className={`p-1.5 rounded transition-colors ${
+                    (cat.show_in_menu ?? true)
+                      ? 'text-primary hover:text-primary/70'
+                      : 'text-text-muted/40 hover:text-text-muted'
+                  }`}
+                  title={(cat.show_in_menu ?? true) ? '点击从菜单隐藏' : '点击显示在菜单中'}
+                >
+                  {(cat.show_in_menu ?? true) ? <Eye size={14} /> : <EyeOff size={14} />}
+                </button>
                 <button
                   onClick={() => openCreate(cat.id)}
                   className="p-1.5 text-text-muted hover:text-primary rounded transition-colors"
@@ -272,6 +307,16 @@ function CategoriesPanel() {
                     className="w-full h-9 px-3 rounded-lg border border-border text-sm focus:outline-none focus:border-primary" />
                 </div>
               </div>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showInMenu}
+                  onChange={(e) => setShowInMenu(e.target.checked)}
+                  className="w-4 h-4 rounded border-border text-primary focus:ring-primary"
+                />
+                <span className="text-xs font-medium text-text">显示在导航菜单</span>
+                <span className="text-xs text-text-muted">（关闭后分类仍然存在，仅不显示在站点菜单中）</span>
+              </label>
             </div>
             <div className="px-5 py-3 border-t border-border flex justify-end gap-2">
               <button onClick={() => setShowForm(false)}

@@ -369,11 +369,15 @@ func (s *Service) Execute(ctx context.Context, tenantID uint64, id uint64, req *
 	}
 	var result importResult
 
+	// Build section name lookup: section slug → display name.
+	// Priority: 1) config menu name matching URL  2) _index.md title  3) slug
+	sectionNames := buildSectionNameLookup(parsed.SectionMetas, parsed.Menus, parsed.Navigation)
+
 	if !req.DryRun {
 		err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			for _, entry := range parsed.Entries {
 				entry.Language = resolveEntryLanguage(entry.Language, languageStrategy, defaultLanguage, languageMap)
-				act, targetID, targetSlug, procErr := s.importOneEntry(ctx, tx, job, tenantID, slugStrategy, entry)
+				act, targetID, targetSlug, procErr := s.importOneEntry(ctx, tx, job, tenantID, slugStrategy, entry, sectionNames)
 				if procErr != nil {
 					return procErr
 				}
@@ -575,7 +579,7 @@ func (s *Service) replaceWarnings(ctx context.Context, jobID uint64, warnings []
 	return nil
 }
 
-func (s *Service) importOneEntry(ctx context.Context, tx *gorm.DB, job *ImportJob, tenantID uint64, slugStrategy string, entry importEntry) (action string, targetID *uint64, targetSlug *string, err error) {
+func (s *Service) importOneEntry(ctx context.Context, tx *gorm.DB, job *ImportJob, tenantID uint64, slugStrategy string, entry importEntry, sectionNames map[string]string) (action string, targetID *uint64, targetSlug *string, err error) {
 	slug := normalizeSlug(entry.Slug)
 	if slug == "" {
 		slug = normalizeSlug(utilsFallbackSlug(entry.Title, entry.SourcePath))
@@ -690,6 +694,43 @@ func (s *Service) importOneEntry(ctx context.Context, tx *gorm.DB, job *ImportJo
 	if err := tx.Create(row).Error; err != nil {
 		return "", nil, nil, err
 	}
+
+	// Associate imported categories (from front matter + directory section).
+	if len(entry.Categories) > 0 {
+		for _, catName := range entry.Categories {
+			catSlug := normalizeSlug(catName)
+			if catSlug == "" {
+				continue
+			}
+			// Resolve the display name: sectionNames lookup has the best
+			// name derived from config menus or _index.md title.
+			displayName := catName
+			if better, ok := sectionNames[catSlug]; ok && better != "" {
+				displayName = better
+			}
+			catID, findErr := s.findOrCreateCategory(ctx, tx, tenantID, displayName, catSlug)
+			if findErr != nil {
+				continue // non-fatal: skip this category
+			}
+			_ = tx.Exec("INSERT IGNORE INTO content_categories (content_id, category_id) VALUES (?, ?)", row.ID, catID)
+		}
+	}
+
+	// Associate imported tags from front matter.
+	if len(entry.FrontMatterTags) > 0 {
+		for _, tagName := range entry.FrontMatterTags {
+			tagSlug := normalizeSlug(tagName)
+			if tagSlug == "" {
+				continue
+			}
+			tagID, findErr := s.findOrCreateTag(ctx, tx, tenantID, tagName, tagSlug)
+			if findErr != nil {
+				continue // non-fatal
+			}
+			_ = tx.Exec("INSERT IGNORE INTO content_tags (content_id, tag_id) VALUES (?, ?)", row.ID, tagID)
+		}
+	}
+
 	tid := row.ID
 	ts := row.Slug
 	return "created", &tid, &ts, nil
@@ -732,6 +773,117 @@ func (s *Service) writeMarkdown(blockPath string, body string) (string, error) {
 	}
 	h := sha256.Sum256([]byte(body))
 	return hex.EncodeToString(h[:]), nil
+}
+
+// findOrCreateCategory looks up a category by tenant+slug, creating it if it
+// does not exist. Returns the category ID.
+func (s *Service) findOrCreateCategory(ctx context.Context, tx *gorm.DB, tenantID uint64, name, slug string) (uint, error) {
+	var id uint
+	err := tx.WithContext(ctx).
+		Raw("SELECT id FROM categories WHERE tenant_id = ? AND slug = ? LIMIT 1", tenantID, slug).
+		Scan(&id).Error
+	if err != nil {
+		return 0, err
+	}
+	if id > 0 {
+		return id, nil
+	}
+	// Create new category.
+	result := tx.WithContext(ctx).Exec(
+		"INSERT INTO categories (tenant_id, name, slug, sort_order, created_at) VALUES (?, ?, ?, 0, NOW())",
+		tenantID, name, slug,
+	)
+	if result.Error != nil {
+		return 0, result.Error
+	}
+	// Re-read the ID (RowsAffected-based approach is fragile across drivers).
+	err = tx.WithContext(ctx).
+		Raw("SELECT id FROM categories WHERE tenant_id = ? AND slug = ? LIMIT 1", tenantID, slug).
+		Scan(&id).Error
+	return id, err
+}
+
+// findOrCreateTag looks up a tag by tenant+slug, creating it if it does not
+// exist. Returns the tag ID.
+func (s *Service) findOrCreateTag(ctx context.Context, tx *gorm.DB, tenantID uint64, name, slug string) (uint, error) {
+	var id uint
+	err := tx.WithContext(ctx).
+		Raw("SELECT id FROM tags WHERE tenant_id = ? AND slug = ? LIMIT 1", tenantID, slug).
+		Scan(&id).Error
+	if err != nil {
+		return 0, err
+	}
+	if id > 0 {
+		return id, nil
+	}
+	result := tx.WithContext(ctx).Exec(
+		"INSERT INTO tags (tenant_id, name, slug, created_at) VALUES (?, ?, ?, NOW())",
+		tenantID, name, slug,
+	)
+	if result.Error != nil {
+		return 0, result.Error
+	}
+	err = tx.WithContext(ctx).
+		Raw("SELECT id FROM tags WHERE tenant_id = ? AND slug = ? LIMIT 1", tenantID, slug).
+		Scan(&id).Error
+	return id, err
+}
+
+// buildSectionNameLookup builds a map from section slug to display name.
+// Resolution priority:
+//  1. Config menu item whose URL matches /<section>/ → use menu name
+//  2. _index.md front matter title → section metadata
+//  3. Fallback: slug itself (not stored here — caller uses slug if map miss)
+func buildSectionNameLookup(
+	sectionMetas map[string]sectionMeta,
+	menus MenuConfigJSON,
+	navigation []tenant.NavigationItem,
+) map[string]string {
+	names := map[string]string{}
+
+	// Layer 2: _index.md titles (lower priority, set first so menus override).
+	for slug, meta := range sectionMetas {
+		if meta.Title != "" {
+			names[slug] = meta.Title
+		}
+	}
+
+	// Layer 1: menu items whose URL matches a section (highest priority).
+	// Check multi-lang menus first.
+	for _, perLang := range menus {
+		for _, items := range perLang {
+			for _, item := range items {
+				url := strings.Trim(toString(item["url"]), "/")
+				name := toString(item["name"])
+				if name == "" {
+					name = toString(item["title"])
+				}
+				if url != "" && name != "" {
+					// URL like "posts" or "/posts/" → slug "posts"
+					slug := normalizeSlug(url)
+					if slug != "" {
+						names[slug] = name
+					}
+				}
+			}
+		}
+	}
+
+	// Also check legacy Navigation items.
+	for _, nav := range navigation {
+		url := strings.Trim(nav.URL, "/")
+		if url != "" && nav.Label != "" {
+			slug := normalizeSlug(url)
+			if slug != "" {
+				// Only set if not already set by multi-lang menus.
+				if _, exists := names[slug]; !exists {
+					names[slug] = nav.Label
+				}
+			}
+		}
+	}
+
+	return names
 }
 
 func (s *Service) upsertMapping(ctx context.Context, tx *gorm.DB, jobID uint64, entry importEntry, targetTable string, targetID *uint64, targetSlug *string, action string, message string) error {

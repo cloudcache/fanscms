@@ -121,7 +121,8 @@ func TestE2E_EmptyTheme(t *testing.T) {
 	mustContain(t, filepath.Join(outputDir, "categories", "tech", "index.html"), []string{
 		"技术",
 	})
-	mustContain(t, filepath.Join(outputDir, "hello", "index.html"), []string{
+	// post/article types without category go to /posts/<slug>/
+	mustContain(t, filepath.Join(outputDir, "posts", "hello", "index.html"), []string{
 		"你好世界",
 	})
 	mustNotBeEmpty(t, filepath.Join(outputDir, "posts", "index.html"))

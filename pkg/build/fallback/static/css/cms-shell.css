@@ -46,6 +46,8 @@ body.cms-shell{margin:0;font-family:var(--cms-font);color:var(--cms-text);backgr
 .cms-fb-list-head{margin-bottom:1.5rem}
 .cms-fb-list-head h1{font-size:1.75rem;font-weight:700;line-height:1.3;margin:0 0 .25rem}
 .cms-fb-list-desc{color:var(--cms-text-muted);line-height:1.6}
+.cms-fb-tag-nav{margin-bottom:1.25rem}
+.cms-fb-tag-nav .cms-fb-tag-cloud{margin:0}
 .cms-fb-list .cms-fb-grid{display:flex;flex-direction:column;gap:0}
 .cms-fb-list .cms-fb-card{padding:1.25rem 0;border:none;border-bottom:1px solid var(--cms-border);border-radius:0;background:transparent}
 .cms-fb-list .cms-fb-card:last-child{border-bottom:0}

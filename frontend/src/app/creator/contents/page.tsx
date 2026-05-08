@@ -3,8 +3,8 @@
 import { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
-import type { Content, ApiResponse } from '@/types';
-import { Plus, Search, ChevronLeft, ChevronRight, Trash2, Pencil, Eye, Heart, MessageCircle } from 'lucide-react';
+import type { Content, Category, ApiResponse } from '@/types';
+import { Plus, Search, ChevronLeft, ChevronRight, Trash2, Pencil, Eye, Heart, MessageCircle, FolderOpen } from 'lucide-react';
 
 const STATUS_OPTIONS = [
   { value: '', label: '全部状态' },
@@ -37,6 +37,33 @@ function StatusBadge({ status }: { status: string }) {
   );
 }
 
+function CategoryBadges({ categories }: { categories?: Category[] }) {
+  if (!categories || categories.length === 0) return null;
+  return (
+    <span className="inline-flex flex-wrap gap-1 ml-2">
+      {categories.map((cat) => (
+        <span
+          key={cat.id}
+          className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-blue-50 text-blue-600 border border-blue-100"
+        >
+          {cat.name}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+function flattenCategories(cats: Category[], depth = 0): Array<Category & { depth: number }> {
+  const result: Array<Category & { depth: number }> = [];
+  for (const cat of cats) {
+    result.push({ ...cat, depth });
+    if (cat.children && cat.children.length > 0) {
+      result.push(...flattenCategories(cat.children, depth + 1));
+    }
+  }
+  return result;
+}
+
 function formatDate(dateStr: string) {
   const d = new Date(dateStr);
   return d.toLocaleDateString('zh-CN', {
@@ -54,13 +81,25 @@ export default function CreatorContentsPage() {
   const [total, setTotal] = useState(0);
   const [perPage] = useState(20);
   const [statusFilter, setStatusFilter] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('');
   const [keyword, setKeyword] = useState('');
   const [searchInput, setSearchInput] = useState('');
+  const [categories, setCategories] = useState<Category[]>([]);
 
   // bulk selection
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchMessage, setBatchMessage] = useState('');
   const [batchWorking, setBatchWorking] = useState(false);
+
+  // Load categories once
+  useEffect(() => {
+    api.getCategories()
+      .then((res) => {
+        const data = res as ApiResponse<Category[]>;
+        setCategories(data.data || []);
+      })
+      .catch(() => {});
+  }, []);
 
   const fetchContents = useCallback(async () => {
     setLoading(true);
@@ -70,6 +109,7 @@ export default function CreatorContentsPage() {
         per_page: String(perPage),
       };
       if (statusFilter) params.status = statusFilter;
+      if (categoryFilter) params.category_id = categoryFilter;
       if (keyword) params.keyword = keyword;
       const res = (await api.creatorGetContents(params)) as ApiResponse<Content[]>;
       setContents(res.data || []);
@@ -79,12 +119,12 @@ export default function CreatorContentsPage() {
     } finally {
       setLoading(false);
     }
-  }, [page, perPage, statusFilter, keyword]);
+  }, [page, perPage, statusFilter, categoryFilter, keyword]);
 
   useEffect(() => { fetchContents(); }, [fetchContents]);
 
   // clear selection on filter/page change
-  useEffect(() => { setSelectedIds(new Set()); }, [page, statusFilter, keyword]);
+  useEffect(() => { setSelectedIds(new Set()); }, [page, statusFilter, categoryFilter, keyword]);
 
   const totalPages = Math.ceil(total / perPage);
 
@@ -148,6 +188,7 @@ export default function CreatorContentsPage() {
 
   const allSelected = contents.length > 0 && selectedIds.size === contents.length;
   const someSelected = selectedIds.size > 0;
+  const flatCats = flattenCategories(categories);
 
   return (
     <div className="max-w-5xl">
@@ -175,6 +216,19 @@ export default function CreatorContentsPage() {
           ))}
         </select>
 
+        <select
+          value={categoryFilter}
+          onChange={(e) => { setCategoryFilter(e.target.value); setPage(1); }}
+          className="h-9 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary sm:w-auto w-full"
+        >
+          <option value="">全部分类</option>
+          {flatCats.map((cat) => (
+            <option key={cat.id} value={String(cat.id)}>
+              {'　'.repeat(cat.depth)}{cat.name}
+            </option>
+          ))}
+        </select>
+
         <div className="relative flex-1 min-w-[200px]">
           <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-text-muted" />
           <input
@@ -194,6 +248,23 @@ export default function CreatorContentsPage() {
           搜索
         </button>
       </div>
+
+      {/* Active filter hint */}
+      {categoryFilter && (
+        <div className="mb-3 flex items-center gap-2 text-sm text-text-secondary">
+          <FolderOpen size={14} />
+          <span>
+            筛选分类：
+            <strong className="text-text">{flatCats.find((c) => String(c.id) === categoryFilter)?.name || categoryFilter}</strong>
+          </span>
+          <button
+            onClick={() => { setCategoryFilter(''); setPage(1); }}
+            className="text-xs text-primary hover:underline"
+          >
+            清除筛选
+          </button>
+        </div>
+      )}
 
       {/* Batch message */}
       {batchMessage && (
@@ -281,12 +352,15 @@ export default function CreatorContentsPage() {
                   />
                   <div className="flex-1 min-w-0">
                     <div className="flex items-start justify-between gap-2">
-                      <Link
-                        href={`/creator/contents/${content.id}/edit`}
-                        className="text-sm font-medium text-text hover:text-primary leading-snug"
-                      >
-                        {content.title}
-                      </Link>
+                      <div className="min-w-0">
+                        <Link
+                          href={`/creator/contents/${content.id}/edit`}
+                          className="text-sm font-medium text-text hover:text-primary leading-snug"
+                        >
+                          {content.title}
+                        </Link>
+                        <CategoryBadges categories={content.categories} />
+                      </div>
                       <StatusBadge status={content.status} />
                     </div>
                     {content.slug && (
@@ -324,7 +398,7 @@ export default function CreatorContentsPage() {
           )}
         </div>
 
-        {/* ── Desktop table (≥ sm) ── */}
+        {/* ── Desktop table (>= sm) ── */}
         <div className="hidden sm:block overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
@@ -338,8 +412,8 @@ export default function CreatorContentsPage() {
                   />
                 </th>
                 <th className="text-left px-4 py-3 font-medium text-text-secondary">标题</th>
-                <th className="text-left px-3 py-3 font-medium text-text-secondary w-24">状态</th>
-                <th className="text-center px-3 py-3 font-medium text-text-secondary w-20">浏览</th>
+                <th className="text-left px-3 py-3 font-medium text-text-secondary w-28">分类</th>
+                <th className="text-left px-3 py-3 font-medium text-text-secondary w-20">状态</th>
                 <th className="text-center px-3 py-3 font-medium text-text-secondary w-16">赞</th>
                 <th className="text-center px-3 py-3 font-medium text-text-secondary w-16">评论</th>
                 <th className="text-left px-3 py-3 font-medium text-text-secondary w-40">更新时间</th>
@@ -353,7 +427,7 @@ export default function CreatorContentsPage() {
                     <td className="px-3 py-4"><div className="h-4 w-4 bg-bg-tertiary rounded" /></td>
                     <td className="px-4 py-4"><div className="h-4 w-48 bg-bg-tertiary rounded" /></td>
                     <td className="px-3 py-4"><div className="h-4 w-14 bg-bg-tertiary rounded" /></td>
-                    <td className="px-3 py-4"><div className="h-4 w-10 bg-bg-tertiary rounded mx-auto" /></td>
+                    <td className="px-3 py-4"><div className="h-4 w-14 bg-bg-tertiary rounded" /></td>
                     <td className="px-3 py-4"><div className="h-4 w-8 bg-bg-tertiary rounded mx-auto" /></td>
                     <td className="px-3 py-4"><div className="h-4 w-8 bg-bg-tertiary rounded mx-auto" /></td>
                     <td className="px-3 py-4"><div className="h-4 w-28 bg-bg-tertiary rounded" /></td>
@@ -396,13 +470,25 @@ export default function CreatorContentsPage() {
                       </div>
                     </td>
                     <td className="px-3 py-3">
-                      <StatusBadge status={content.status} />
+                      {content.categories && content.categories.length > 0 ? (
+                        <div className="flex flex-wrap gap-1">
+                          {content.categories.map((cat) => (
+                            <button
+                              key={cat.id}
+                              onClick={() => { setCategoryFilter(String(cat.id)); setPage(1); }}
+                              className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-blue-50 text-blue-600 border border-blue-100 hover:bg-blue-100 transition-colors cursor-pointer"
+                              title={`筛选分类：${cat.name}`}
+                            >
+                              {cat.name}
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-xs text-text-muted">-</span>
+                      )}
                     </td>
-                    <td className="px-3 py-3 text-center text-text-secondary">
-                      <span className="inline-flex items-center gap-1">
-                        <Eye size={13} className="text-text-muted" />
-                        {content.reaction_counts?.like ?? 0}
-                      </span>
+                    <td className="px-3 py-3">
+                      <StatusBadge status={content.status} />
                     </td>
                     <td className="px-3 py-3 text-center text-text-secondary">
                       <span className="inline-flex items-center gap-1">

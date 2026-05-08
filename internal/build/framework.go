@@ -271,15 +271,24 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 			if req.TenantCfg != nil {
 				settings = req.TenantCfg.Settings
 			}
-			hasCategories := false
-			if cats, _ := f.extractTaxonomy(req.PreFetched); len(cats) > 0 {
-				hasCategories = true
+			cats, _ := f.extractTaxonomy(req.PreFetched)
+			hasCategories := len(cats) > 0
+			var menuCats []CategoryMenuEntry
+			for _, c := range cats {
+				if c.ShowInMenu {
+					menuCats = append(menuCats, CategoryMenuEntry{
+						Name:         c.Name,
+						Slug:         c.Slug,
+						ContentCount: c.ContentCount,
+					})
+				}
 			}
 			menus, prov, _ := BuildAllMenus(settings, MenuBuildOptions{
 				SiteLangs:     siteLangs,
 				DefaultLang:   defaultLang,
 				LangPrefix:    langPrefix,
 				HasCategories: hasCategories,
+				Categories:    menuCats,
 			})
 			workLayouts := scanThemeLayouts(hugoWorkspace) // fallback-injected layouts
 			themeLayouts := scanThemeLayouts(themeDirForInject)
@@ -315,33 +324,6 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 		if err := os.MkdirAll(runtimeDir, 0o755); err == nil {
 			if data, err := json.MarshalIndent(runtimeData, "", "  "); err == nil {
 				_ = os.WriteFile(filepath.Join(runtimeDir, "cms_runtime.json"), data, 0o644)
-			}
-		}
-	}
-
-	// ── 1.10. Theme compatibility patches ─────────────────────────────
-	// Scan theme templates for known Hugo API incompatibilities and apply
-	// safe text replacements (e.g. .Site.IsServer → false). Operates on
-	// the workspace copy so the original theme is never modified.
-	if req.TenantCfg != nil && req.TenantCfg.ThemeName != "" {
-		compatLog := func(format string, args ...any) {
-			if req.Log != nil {
-				req.Log(fmt.Sprintf("[compat] "+format, args...))
-			}
-		}
-		compatReport, compatErr := PatchThemeCompat(PatchThemeCompatOptions{
-			WorkDir:   hugoWorkspace,
-			ThemeName: req.TenantCfg.ThemeName,
-			Log:       compatLog,
-		})
-		if compatErr != nil {
-			if req.Log != nil {
-				req.Log(fmt.Sprintf("[compat] error (non-fatal): %v", compatErr))
-			}
-		} else if len(compatReport.PatchesApplied) > 0 {
-			if req.Log != nil {
-				req.Log(fmt.Sprintf("[compat] applied %d patches across %d files",
-					len(compatReport.PatchesApplied), compatReport.FilesPatched))
 			}
 		}
 	}
@@ -664,7 +646,7 @@ func (f *BuildFramework) extractTaxonomy(pf *render.PreFetchedData) ([]CategoryM
 	}
 	cats := make([]CategoryMeta, 0, len(pf.Categories))
 	for _, c := range pf.Categories {
-		cats = append(cats, CategoryMeta{Name: c.Name, Slug: c.Slug})
+		cats = append(cats, CategoryMeta{Name: c.Name, Slug: c.Slug, ContentCount: c.Count, ShowInMenu: true})
 	}
 	tags := make([]TagMeta, 0, len(pf.Tags))
 	for _, t := range pf.Tags {
