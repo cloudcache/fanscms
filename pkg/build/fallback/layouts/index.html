@@ -1,78 +1,76 @@
-{{- /*
-  CMS fallback homepage — only used when theme provides no index.html.
-  Clean, Medium-inspired layout: hero → recent posts → categories.
-*/ -}}
 {{ define "main" }}
-<section class="cms-fb-home">
-
-  <header class="cms-fb-hero">
-    {{ with .Site.Params.logo }}
-    <img src="{{ . }}" alt="{{ $.Site.Title }}" class="cms-fb-hero-logo" />
-    {{ end }}
-    <h1>{{ .Site.Title }}</h1>
-    {{ with .Site.Params.tagline }}<p class="cms-fb-tagline">{{ . }}</p>{{ end }}
-    {{ with .Site.Params.description }}<p class="cms-fb-desc">{{ . }}</p>{{ end }}
-  </header>
+<main class="container py-5">
 
   {{ $all := where (where site.RegularPages "Type" "in" (slice "post" "article" "posts" "articles")) "Draft" false }}
   {{ if not $all }}{{ $all = where site.RegularPages "Draft" false }}{{ end }}
 
   {{ if $all }}
-  <section class="cms-fb-section">
-    <h2 class="cms-fb-section-title">{{ i18n "recent_posts" | default "最近文章" }}</h2>
+  <section class="mb-5">
+    <!-- 标准标题类 -->
+    <h2 class="mb-4">{{ i18n "recent_posts" | default "最近文章" }}</h2>
 
     {{ $paginator := .Paginate ($all.ByDate.Reverse) 12 }}
 
-    <div class="cms-fb-articles">
+    <!-- 核心响应式网格：Bootstrap 标准类 -->
+    <div class="row g-4">
       {{ range $paginator.Pages }}
-        {{ if (templates.Exists "partials/article-card.html") }}
-          {{ partial "article-card.html" . }}
-        {{ else }}
-          <article class="cms-fb-article">
-            <a href="{{ .RelPermalink }}">
+        <div class="col-12 col-md-6 col-lg-4">
+          <!-- 标准卡片类：card, card-body, card-title -->
+          <article class="card h-100 shadow-sm">
+            <a href="{{ .RelPermalink }}" class="text-decoration-none text-dark">
               {{ with (.Params.image | default .Params.cover.image) }}
-              <img src="{{ . }}" alt="" loading="lazy" class="cms-fb-article-img" />
+              <img src="{{ . }}" alt="{{ $.Title }}" loading="lazy" class="card-img-top" style="aspect-ratio: 16/9; object-fit: cover;" />
               {{ end }}
-              <div class="cms-fb-article-body">
-                <h3>{{ .Title }}</h3>
-                {{ with .Description }}<p>{{ truncate 160 . }}</p>{{ end }}
-                <span class="cms-fb-article-meta">
-                  {{ with .Params.author }}{{ if reflect.IsMap . }}{{ .name }}{{ else }}{{ . }}{{ end }} · {{ end }}
-                  {{ if not .Date.IsZero }}{{ .Date.Format "2006-01-02" }}{{ end }}
-                  {{ with .ReadingTime }} · {{ . }} min read{{ end }}
-                </span>
+              
+              <div class="card-body">
+                <h3 class="card-title h5">{{ .Title }}</h3>
+                {{ with .Description }}
+                <p class="card-text text-muted small">{{ truncate 100 . }}</p>
+                {{ end }}
+              </div>
+
+              <div class="card-footer bg-transparent border-top-0 small text-muted">
+                {{ if not .Date.IsZero }}{{ .Date.Format "2006-01-02" }}{{ end }}
               </div>
             </a>
           </article>
-        {{ end }}
+        </div>
       {{ end }}
     </div>
 
+    <!-- 标准分页类：pagination, page-item, page-link -->
     {{ if gt $paginator.TotalPages 1 }}
-    <nav class="cms-fb-pagination" aria-label="pagination">
-      {{ with $paginator.Prev }}<a href="{{ .URL }}" rel="prev">← {{ i18n "prev_page" | default "上一页" }}</a>{{ end }}
-      <span>{{ $paginator.PageNumber }} / {{ $paginator.TotalPages }}</span>
-      {{ with $paginator.Next }}<a href="{{ .URL }}" rel="next">{{ i18n "next_page" | default "下一页" }} →</a>{{ end }}
+    <nav class="mt-5 d-flex justify-content-center" aria-label="pagination">
+      <ul class="pagination">
+        {{ with $paginator.Prev }}
+        <li class="page-item"><a class="page-link" href="{{ .URL }}">«</a></li>
+        {{ end }}
+
+        <li class="page-item disabled"><span class="page-link">{{ $paginator.PageNumber }} / {{ $paginator.TotalPages }}</span></li>
+
+        {{ with $paginator.Next }}
+        <li class="page-item"><a class="page-link" href="{{ .URL }}">»</a></li>
+        {{ end }}
+      </ul>
     </nav>
     {{ end }}
 
   </section>
-  {{ else }}
-  <section class="cms-fb-section">
-    <p class="cms-fb-empty">{{ i18n "empty_section" | default "暂无内容，敬请期待。" }}</p>
-  </section>
   {{ end }}
 
+  <!-- 分类部分：使用通用标签类 -->
   {{ if .Site.Taxonomies.categories }}
-  <section class="cms-fb-section cms-fb-cats">
-    <h2 class="cms-fb-section-title">{{ i18n "categories" | default "分类" }}</h2>
-    <ul class="cms-fb-tag-cloud">
+  <section class="mt-5">
+    <h2 class="h4 mb-3">{{ i18n "categories" | default "分类" }}</h2>
+    <div class="d-flex flex-wrap gap-2">
       {{ range $term, $pages := .Site.Taxonomies.categories }}
-      <li><a href="/categories/{{ $term }}/">{{ $term | humanize | title }} <span>({{ len $pages }})</span></a></li>
+      <a href="/categories/{{ $term | urlize }}/" class="badge bg-light text-dark border text-decoration-none p-2">
+        {{ $term | humanize | title }} ({{ len $pages }})
+      </a>
       {{ end }}
-    </ul>
+    </div>
   </section>
   {{ end }}
 
-</section>
+</main>
 {{ end }}

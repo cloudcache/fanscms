@@ -1,28 +1,21 @@
-{{- /*
-  CMS fallback list layout — covers section, taxonomy and term pages.
-  Uses the theme's article-card partial when available; falls back to a
-  built-in card otherwise.
-
-  Features:
-  - Paginated content listing
-  - Tag cloud navigation on section pages (e.g. /posts/)
-  - Works for /posts/, /categories/<term>/, /tags/<term>/ etc.
-*/ -}}
 {{ define "main" }}
-<section class="cms-fb-list">
-  <header class="cms-fb-list-head">
-    <h1>{{ if .Title }}{{ .Title }}{{ else if .Data.Term }}{{ .Data.Term }}{{ else }}{{ .Site.Title }}{{ end }}</h1>
-    {{ with .Description }}<p class="cms-fb-list-desc">{{ . }}</p>{{ end }}
+<div class="container py-5">
+  <!-- 头部区域 -->
+  <header class="mb-5">
+    <h1 class="display-5 fw-bold">{{ if .Title }}{{ .Title }}{{ else if .Data.Term }}{{ .Data.Term }}{{ else }}{{ .Site.Title }}{{ end }}</h1>
+    {{ with .Description }}<p class="lead text-muted">{{ . }}</p>{{ end }}
   </header>
 
-  {{/* Show tag cloud on section pages (not on taxonomy term pages) */}}
+  {{/* 标签云：使用通用的 flex 和 badge 结构 */}}
   {{ if and (not .Data.Term) .Site.Taxonomies.tags }}
-  <nav class="cms-fb-tag-nav" aria-label="tags">
-    <ul class="cms-fb-tag-cloud">
+  <nav class="mb-5" aria-label="tags">
+    <div class="d-flex flex-wrap gap-2">
       {{ range $term, $pages := .Site.Taxonomies.tags }}
-      <li><a href="/tags/{{ $term }}/">{{ $term }} <span>({{ len $pages }})</span></a></li>
+      <a href="/tags/{{ $term | urlize }}/" class="badge border text-decoration-none p-2 text-dark bg-light">
+        {{ $term }} <span class="opacity-50">({{ len $pages }})</span>
+      </a>
       {{ end }}
-    </ul>
+    </div>
   </nav>
   {{ end }}
 
@@ -30,40 +23,67 @@
   {{ with .Paginator }}{{ $pages = .Pages }}{{ end }}
 
   {{ if $pages }}
-  <div class="cms-fb-grid">
+  <!-- 响应式网格 -->
+  <div class="row g-4">
     {{ range $pages }}
-      {{ if (templates.Exists "partials/article-card.html") }}
-        {{ partial "article-card.html" . }}
-      {{ else if (templates.Exists "partials/post-card.html") }}
-        {{ partial "post-card.html" . }}
-      {{ else }}
-        <article class="cms-fb-card">
-          <a href="{{ .RelPermalink }}">
-            {{ with (.Params.image | default .Params.cover.image) }}
-              <img src="{{ . }}" alt="" loading="lazy" />
-            {{ end }}
-            <h3>{{ .Title }}</h3>
-            {{ with .Description }}<p>{{ truncate 140 . }}</p>{{ end }}
-            <span class="cms-fb-meta">
-              {{ if not .Date.IsZero }}{{ .Date.Format "2006-01-02" }}{{ end }}
-              {{ with .ReadingTime }} · {{ . }} min{{ end }}
-            </span>
-          </a>
-        </article>
-      {{ end }}
+      <div class="col-12 col-md-6 col-lg-4">
+        {{ if (templates.Exists "partials/article-card.html") }}
+          {{ partial "article-card.html" . }}
+        {{ else if (templates.Exists "partials/post-card.html") }}
+          {{ partial "post-card.html" . }}
+        {{ else }}
+          <!-- 内置标准卡片 -->
+          <article class="card h-100 shadow-sm border">
+            <a href="{{ .RelPermalink }}" class="text-decoration-none text-reset">
+              {{ with (.Params.image | default .Params.cover.image) }}
+              <div class="ratio ratio-16x9 overflow-hidden">
+                <img src="{{ . }}" alt="{{ $.Title }}" loading="lazy" class="card-img-top object-fit-cover" />
+              </div>
+              {{ end }}
+              <div class="card-body">
+                <h3 class="card-title h5 fw-bold">{{ .Title }}</h3>
+                {{ with .Description }}
+                <p class="card-text text-muted small">{{ truncate 100 . }}</p>
+                {{ end }}
+              </div>
+              <div class="card-footer bg-transparent border-top-0 small text-secondary">
+                {{ if not .Date.IsZero }}{{ .Date.Format "2006-01-02" }}{{ end }}
+                {{ with .ReadingTime }} · {{ . }} min{{ end }}
+              </div>
+            </a>
+          </article>
+        {{ end }}
+      </div>
     {{ end }}
   </div>
 
+  <!-- 标准分页 -->
   {{ if and .Paginator (gt .Paginator.TotalPages 1) }}
-  <nav class="cms-fb-pagination" aria-label="pagination">
-    {{ with .Paginator.Prev }}<a href="{{ .URL }}" rel="prev">← {{ i18n "prev_page" | default "上一页" }}</a>{{ end }}
-    <span>{{ .Paginator.PageNumber }} / {{ .Paginator.TotalPages }}</span>
-    {{ with .Paginator.Next }}<a href="{{ .URL }}" rel="next">{{ i18n "next_page" | default "下一页" }} →</a>{{ end }}
+  <nav class="mt-5 d-flex justify-content-center" aria-label="pagination">
+    <ul class="pagination">
+      {{ with .Paginator.Prev }}
+      <li class="page-item">
+        <a class="page-link" href="{{ .URL }}" rel="prev">«</a>
+      </li>
+      {{ end }}
+      
+      <li class="page-item disabled">
+        <span class="page-link text-dark">{{ .Paginator.PageNumber }} / {{ .Paginator.TotalPages }}</span>
+      </li>
+
+      {{ with .Paginator.Next }}
+      <li class="page-item">
+        <a class="page-link" href="{{ .URL }}" rel="next">»</a>
+      </li>
+      {{ end }}
+    </ul>
   </nav>
   {{ end }}
 
   {{ else }}
-  <p class="cms-fb-empty">{{ i18n "empty_section" | default "暂无内容" }}</p>
+  <div class="py-5 text-center">
+    <p class="text-muted">{{ i18n "empty_section" | default "暂无内容" }}</p>
+  </div>
   {{ end }}
-</section>
+</div>
 {{ end }}
