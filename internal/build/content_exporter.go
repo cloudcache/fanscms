@@ -568,8 +568,12 @@ var (
 )
 
 func convertPaidMarkers(body string) string {
-	body = paidOpenRE.ReplaceAllString(body, "{{< paid >}}")
-	body = paidCloseRE.ReplaceAllString(body, "{{< /paid >}}")
+	// Replace HTML comment markers with custom elements that Goldmark passes
+	// through to the final HTML when unsafe:true is set. No shortcode needed.
+	// postProcessPaidContent then detects these elements and splits the page
+	// into blurred (public/) and full (protected/full/) versions.
+	body = paidOpenRE.ReplaceAllString(body, "\n<cms-paid-start></cms-paid-start>\n")
+	body = paidCloseRE.ReplaceAllString(body, "\n<cms-paid-end></cms-paid-end>\n")
 	return body
 }
 

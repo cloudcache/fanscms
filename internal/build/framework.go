@@ -462,19 +462,31 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 	}
 
 	// ── 3. Paid-content post-processing ────────────────────────────────────
-	// Write split output to workDir/_output/ so the Executor's existing
-	// atomicSwap logic picks it up without modification.
+	// Walk Hugo output, detect <cms-paid-start> markers, split each page into
+	// blurred (public/) and full (protected/full/) variants. Returns the set
+	// of relative paths that contained paid blocks — the manifest needs this
+	// to tell the router which pages require access-control.
 	finalOutputDir := filepath.Join(req.WorkDir, "_output")
-	if err := f.postProcessPaidContent(outputDir, finalOutputDir); err != nil {
+	paidPages, err := f.postProcessPaidContent(outputDir, finalOutputDir)
+	if err != nil {
 		return nil, fmt.Errorf("framework: paid-content post-process: %w", err)
+	}
+	if req.Log != nil && len(paidPages) > 0 {
+		for p := range paidPages {
+			req.Log(fmt.Sprintf("[framework] paid-page detected: %s", p))
+		}
 	}
 
 	// ── 4. Write manifest.json ─────────────────────────────────────────────
 	// The router requires manifest.json to resolve page routes and access
-	// control decisions. The Hugo plugin does not write one itself, so we
-	// derive it from the original content records. This is intentionally
-	// lightweight — it mirrors exactly what SSGBuilder.manifestBuilder does
-	// for GoEngine builds.
+	// control decisions. Two sources of "protected" pages:
+	//
+	//   a) DB-level: Visibility is subscribers_only / tier_required / login_required
+	//   b) Inline paid blocks: Visibility is public, but the HTML contains
+	//      <cms-paid-start> markers → postProcessPaidContent detected them
+	//      and wrote blurred + full variants.
+	//
+	// Both must be marked Protected in the manifest so the router gates them.
 	if req.TenantID > 0 {
 		themeName := ""
 		if req.TenantCfg != nil {
@@ -495,22 +507,33 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 			} else {
 				relPath = c.Slug + "/index.html"
 			}
+
+			// Source (a): DB-level protection (whole article gated).
 			if isProtectedContent(c) {
 				maxTierLevel := f.resolveMaxTierLevel(c, req.PreFetched)
 				mb.AddProtected(relPath, c.ID,
 					c.Visibility, c.RequiredTier, maxTierLevel,
-					false, false, // Hugo themes mark paid blocks via HTML comments;
-					// the post-processor handles the split, the manifest
-					// marks the entry as protected so the router can gate it.
+					paidPages[relPath], false,
 				)
-			} else {
-				mb.AddPublic(relPath, c.ID)
+				continue
 			}
+
+			// Source (b): inline paid blocks detected by post-processor.
+			// The article's Visibility is "public", but the HTML had paid markers
+			// → blurred/full variants exist → router must gate this page.
+			if paidPages[relPath] {
+				mb.AddProtected(relPath, c.ID,
+					"public", "", 0,
+					true, false,
+				)
+				continue
+			}
+
+			mb.AddPublic(relPath, c.ID)
 		}
 
 		if err := mb.Write(finalOutputDir); err != nil {
-			// Non-fatal: log and continue — the site is live even without the manifest.
-			// The router will fall back to serveBuildPending on the next request.
+			// Non-fatal: log and continue.
 			_ = err
 		}
 	}
@@ -528,10 +551,12 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 // ---------------------------------------------------------------------------
 
 // paidStartRE / paidEndRE mark the boundaries of gated content blocks.
-// Supports both short form (<!-- paid -->) and long form (<!-- paid-content-start -->).
+// Primary markers: <cms-paid-start></cms-paid-start> / <cms-paid-end></cms-paid-end>
+// (custom elements survive Hugo --minify which strips HTML comments).
+// Also matches legacy HTML comment forms for backward compatibility.
 var (
-	paidStartRE = regexp.MustCompile(`(?i)<!--\s*(?:paid-content-start|paid)\s*-->`)
-	paidEndRE   = regexp.MustCompile(`(?i)<!--\s*(?:paid-content-end|/paid)\s*-->`)
+	paidStartRE = regexp.MustCompile(`(?i)(?:<cms-paid-start>\s*</cms-paid-start>|<!--\s*(?:paid-content-start|paid)\s*-->)`)
+	paidEndRE   = regexp.MustCompile(`(?i)(?:<cms-paid-end>\s*</cms-paid-end>|<!--\s*(?:paid-content-end|/paid)\s*-->)`)
 )
 
 // postProcessPaidContent walks srcDir and writes the split output to dstDir:
@@ -540,7 +565,10 @@ var (
 //	dstDir/protected/<rel> ← pages that had paid blocks (full content)
 //
 // Pages without paid markers are written only to public/.
-func (f *BuildFramework) postProcessPaidContent(srcDir, dstDir string) error {
+// postProcessPaidContent returns paidPages: a set of relative file paths
+// (e.g. "posts/hello/index.html") that contained paid markers and were split
+// into public (blurred) and protected (full) variants.
+func (f *BuildFramework) postProcessPaidContent(srcDir, dstDir string) (paidPages map[string]bool, err error) {
 	publicDir := filepath.Join(dstDir, "public")
 	protectedFullDir := filepath.Join(dstDir, "protected", "full")
 	protectedBlurDir := filepath.Join(dstDir, "protected", "blur")
@@ -550,7 +578,9 @@ func (f *BuildFramework) postProcessPaidContent(srcDir, dstDir string) error {
 		blurCfg = blur.DefaultConfig()
 	}
 
-	return filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
+	paidPages = make(map[string]bool)
+
+	walkErr := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -582,6 +612,9 @@ func (f *BuildFramework) postProcessPaidContent(srcDir, dstDir string) error {
 			return writeFile(filepath.Join(publicDir, rel), data)
 		}
 
+		// Record this page as having paid blocks so the manifest can gate it.
+		paidPages[filepath.ToSlash(rel)] = true
+
 		// Has paid blocks → split into three copies:
 		//   public/       ← blurred (what anonymous visitors see)
 		//   protected/blur/ ← same blurred version (router serves this for non-subscribers)
@@ -602,6 +635,7 @@ func (f *BuildFramework) postProcessPaidContent(srcDir, dstDir string) error {
 		}
 		return writeFile(filepath.Join(protectedFullDir, rel), data)
 	})
+	return paidPages, walkErr
 }
 
 // hasPaidMarkers returns true when the HTML contains at least one paid block.
