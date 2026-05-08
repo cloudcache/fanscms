@@ -257,10 +257,13 @@ func writeHugoConfig(wd string, tc *render.TenantBuildConfig, categories []Categ
 		"logo":         safeStr(tc, func(t *render.TenantBuildConfig) string { return t.LogoURL }),
 		"favicon":      safeStr(tc, func(t *render.TenantBuildConfig) string { return t.FaviconURL }),
 		"accent_color": safeStr(tc, func(t *render.TenantBuildConfig) string { return t.AccentColor }),
+		// author as object — themes that use .Site.Params.author.name (pang, etc.)
 		"author": map[string]interface{}{
 			"name":        siteAuthorName,
 			"description": safeStr(tc, func(t *render.TenantBuildConfig) string { return t.Description }),
 		},
+		// author_name as plain string — themes that do {{ .Site.Params.author_name }}
+		"author_name": siteAuthorName,
 	}
 
 	// Merge per-tenant ThemeParams (JSON object) on top of base params.
@@ -493,15 +496,16 @@ func exportContent(wd string, contentBase string, c render.ContentRecord) error 
 		fm["cover"] = map[string]interface{}{"image": c.CoverImage}
 		fm["image"] = c.CoverImage
 	}
-	// author must be an object, not a string.
-	// Hugo themes access it as $author.name / $author.avatar.
-	// Passing a plain string causes "can't evaluate field name in type string".
+	// author — set as plain string so themes that do {{ .Params.author }}
+	// (PaperMod, etc.) get a readable name instead of "map[name:xxx]".
+	// Also set authors (list of objects) for themes that need .name / .avatar.
 	if c.AuthorName != "" {
+		fm["author"] = c.AuthorName
 		authorObj := map[string]interface{}{"name": c.AuthorName}
 		if c.AuthorAvatar != "" {
 			authorObj["avatar"] = c.AuthorAvatar
 		}
-		fm["author"] = authorObj
+		fm["authors"] = []map[string]interface{}{authorObj}
 	}
 
 	// Categories and tags.

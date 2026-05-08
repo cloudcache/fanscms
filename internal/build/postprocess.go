@@ -173,7 +173,7 @@ func processOneHTML(path string, opts PostProcessOptions, credit, authBar []byte
 	}
 	original := raw
 
-	// Auth links injection — appended inside the first <nav> (or <header> fallback)
+	// Auth bar injection — appended inside the first <nav> (or <header> fallback)
 	// so the links become part of the site's own navigation regardless of theme.
 	if opts.InsertAuthBar && len(authBar) > 0 && !bytes.Contains(raw, []byte("cms-auth-bar")) {
 		if newRaw, ok := injectBeforeNavEnd(raw, authBar); ok {
@@ -182,9 +182,13 @@ func processOneHTML(path string, opts PostProcessOptions, credit, authBar []byte
 		}
 	}
 
-	// Credit injection — only if missing and feature enabled.
+	// Credit injection — insert inside the last </footer> so it blends with
+	// the theme's own footer. Falls back to before </body> if no footer exists.
 	if opts.InsertCredit && len(credit) > 0 && !bytes.Contains(raw, []byte("cms-credit")) {
-		if newRaw, ok := injectBeforeBodyEnd(raw, credit); ok {
+		if newRaw, ok := injectBeforeFooterEnd(raw, credit); ok {
+			raw = newRaw
+			creditInjected = true
+		} else if newRaw, ok := injectBeforeBodyEnd(raw, credit); ok {
 			raw = newRaw
 			creditInjected = true
 		}
@@ -244,6 +248,20 @@ func injectBeforeNavEnd(raw, payload []byte) ([]byte, bool) {
 	}
 	// Last resort: after <body>
 	return injectAfterBodyTag(raw, payload)
+}
+
+// injectBeforeFooterEnd inserts payload immediately before the LAST </footer>
+// so the credit becomes part of the theme's footer block.
+func injectBeforeFooterEnd(raw, payload []byte) ([]byte, bool) {
+	idx := bytes.LastIndex(bytes.ToLower(raw), []byte("</footer>"))
+	if idx < 0 {
+		return raw, false
+	}
+	out := make([]byte, 0, len(raw)+len(payload))
+	out = append(out, raw[:idx]...)
+	out = append(out, payload...)
+	out = append(out, raw[idx:]...)
+	return out, true
 }
 
 // injectBeforeBodyEnd inserts payload immediately before the LAST </body> in
@@ -325,7 +343,6 @@ func DefaultCreditHTML(siteTitle, platformName, platformURL string) string {
 func DefaultNoticeHTML(message string) string {
 	return fmt.Sprintf(
 		`<div class="cms-chrome-notice" role="status">`+
-			`<span class="cms-chrome-notice-icon">ℹ</span>`+
 			`<span>%s</span>`+
 			`<button type="button" onclick="this.parentElement.remove()" aria-label="dismiss">×</button>`+
 			`</div>`,
@@ -344,19 +361,25 @@ func DefaultNoticeHTML(message string) string {
 // platformURL is used to build the 创作者中心 link.
 func DefaultAuthBarHTML(platformURL string) string {
 	safeURL := htmlEscape(platformURL)
+	// Injected before </nav> — uses margin-left:auto to push to the right
+	// and inherits the nav's font/color so it blends with any theme.
 	return `<span class="cms-auth-bar" id="cms-auth-bar">
 <style>
-.cms-auth-bar{margin-left:auto;display:inline-flex;align-items:center;gap:.75rem;position:relative;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}
-.cms-ab-subscribe{background:#1a8917;color:#fff!important;padding:.35rem .9rem;border-radius:99px;font-size:.8rem;font-weight:600;text-decoration:none;transition:background .15s}
-.cms-ab-subscribe:hover{background:#167014}
+.cms-auth-bar{margin-left:auto;display:inline-flex;align-items:center;gap:6px;position:relative;font-size:inherit}
+.cms-ab-subscribe{color:inherit!important;padding:4px 12px;border:1px solid currentColor;border-radius:99px;font-size:.85em;font-weight:500;text-decoration:none;opacity:.7;transition:opacity .15s}
+.cms-ab-subscribe:hover{opacity:1}
+.cms-auth-bar a:not(.cms-ab-subscribe){color:inherit;text-decoration:none;font-size:.85em;opacity:.6;transition:opacity .15s;padding:4px 6px}
+.cms-auth-bar a:not(.cms-ab-subscribe):hover{opacity:1}
 .cms-ab-menu{position:relative;display:inline-block}
-.cms-ab-name{cursor:pointer;font-weight:500;font-size:.8rem;padding:.25rem .5rem;border-radius:4px;user-select:none;color:#6b6b6b;transition:color .15s}
-.cms-ab-name:hover{color:#292929}
-.cms-ab-dd{display:none;position:absolute;right:0;top:calc(100% + 4px);min-width:140px;background:#fff;border:1px solid #e6e6e6;border-radius:4px;box-shadow:0 4px 12px rgba(0,0,0,.08);padding:.25rem 0;z-index:9999;white-space:nowrap}
+.cms-ab-name{cursor:pointer;font-weight:500;font-size:.85em;padding:4px 6px;user-select:none;opacity:.7;transition:opacity .15s}
+.cms-ab-name:hover{opacity:1}
+.cms-ab-dd{display:none;position:absolute;right:0;top:calc(100% + 4px);min-width:140px;background:#fff;border:1px solid #e6e6e6;border-radius:6px;box-shadow:0 4px 12px rgba(0,0,0,.08);padding:4px 0;z-index:9999;white-space:nowrap}
+@media(prefers-color-scheme:dark){.cms-ab-dd{background:#252525;border-color:#333}}
 .cms-ab-menu:hover .cms-ab-dd{display:block}
-.cms-ab-dd a,.cms-ab-dd button{display:block;width:100%;text-align:left;padding:.5rem .9rem;font-size:.8rem;color:#6b6b6b;text-decoration:none;background:none;border:none;cursor:pointer;font-family:inherit;transition:color .15s}
-.cms-ab-dd a:hover,.cms-ab-dd button:hover{color:#292929;background:#f9f9f9}
-.cms-ab-dd hr{border:none;border-top:1px solid #e6e6e6;margin:.25rem 0}
+.cms-ab-dd a,.cms-ab-dd button{display:block;width:100%;text-align:left;padding:6px 12px;font-size:.85em;color:#6b6b6b;text-decoration:none;background:none;border:none;cursor:pointer;font-family:inherit;transition:all .15s}
+.cms-ab-dd a:hover,.cms-ab-dd button:hover{color:#292929;background:#f5f5f5}
+@media(prefers-color-scheme:dark){.cms-ab-dd a,.cms-ab-dd button{color:#999}.cms-ab-dd a:hover,.cms-ab-dd button:hover{color:#e0e0e0;background:#333}}
+.cms-ab-dd hr{border:none;border-top:1px solid #e6e6e6;margin:4px 0}
 </style>
 <a href="/subscribe" class="cms-ab-subscribe cms-ab-guest" data-i18n="subscribe"></a>
 <a href="/login" class="cms-ab-guest" data-i18n="login"></a>

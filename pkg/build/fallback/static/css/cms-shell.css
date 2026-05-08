@@ -146,14 +146,16 @@ body.cms-shell{margin:0;font-family:var(--cms-font);color:var(--cms-text);backgr
 .cms-social a:hover{color:var(--cms-text)}
 .cms-social svg{width:16px;height:16px;fill:currentColor}
 
-/* Credit */
-.cms-credit{max-width:var(--cms-max-w-wide);margin:0 auto;padding:16px 24px;border-top:1px solid var(--cms-border);color:var(--cms-text-light);font-family:var(--cms-font-sans);font-size:.75rem;text-align:center}
-.cms-credit a{color:inherit;text-decoration:underline;text-underline-offset:2px}
+/* Credit — subtle, blends with theme footer */
+.cms-credit{max-width:var(--cms-max-w-wide);margin:0 auto;padding:12px 24px;color:var(--cms-text-light);font-family:var(--cms-font-sans);font-size:.7rem;text-align:center;opacity:.5;transition:opacity .15s}
+.cms-credit:hover{opacity:.8}
+.cms-credit a{color:inherit;text-decoration:none}
+.cms-credit a:hover{text-decoration:underline;text-underline-offset:2px}
 
-/* Chrome notice */
-.cms-chrome-notice{background:#fef3c7;color:#78350f;padding:8px 24px;font-family:var(--cms-font-sans);font-size:.8rem;display:flex;align-items:center;gap:8px}
-.cms-chrome-notice button{margin-left:auto;background:none;border:0;cursor:pointer;font-size:1rem;line-height:1;opacity:.6;color:inherit}
-.cms-chrome-notice button:hover{opacity:1}
+/* Chrome notice — subtle top bar, auto-dismiss */
+.cms-chrome-notice{background:var(--cms-surface);color:var(--cms-text-light);padding:6px 24px;font-family:var(--cms-font-sans);font-size:.75rem;display:flex;align-items:center;justify-content:center;gap:8px;border-bottom:1px solid var(--cms-border)}
+.cms-chrome-notice button{background:none;border:0;cursor:pointer;font-size:.9rem;line-height:1;opacity:.4;color:inherit;padding:0 4px;margin-left:8px}
+.cms-chrome-notice button:hover{opacity:.8}
 
 /* Lang fallback page */
 .cms-lang-fb{max-width:480px;margin:80px auto;padding:0 24px;text-align:center}
