@@ -446,6 +446,7 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 			CreditHTML:       DefaultCreditHTML(siteTitle, platformName, req.PlatformData.PlatformURL),
 			InsertAuthBar:    true,
 			AuthBarHTML:      DefaultAuthBarHTML(req.PlatformData.PlatformURL),
+			InjectCSSFramework: true,
 			ChromeLangs:      chromeLangs,
 			NoticeHTMLByLang: noticeByLang,
 			Log: func(format string, args ...any) {

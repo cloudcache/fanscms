@@ -1,31 +1,33 @@
-{{- /*
-  CMS fallback single layout — minimal article rendering.
-  Theme should normally override this; only used when theme provides nothing.
-*/ -}}
 {{ define "main" }}
-<article class="cms-fb-single">
-  <header class="cms-fb-single-head">
-    <h1>{{ .Title }}</h1>
-    {{ with .Description }}<p class="cms-fb-single-desc">{{ . }}</p>{{ end }}
-    <div class="cms-fb-single-meta">
-      {{ with .Params.author.name }}<span>{{ . }}</span>{{ end }}
-      {{ if not .Date.IsZero }}<time datetime="{{ .Date.Format "2006-01-02T15:04:05Z07:00" }}">{{ .Date.Format "2006-01-02" }}</time>{{ end }}
-      {{ with .ReadingTime }}<span>{{ . }} min read</span>{{ end }}
+<article class="container py-5" style="max-width:760px">
+
+  <header class="mb-4">
+    <h1 class="display-5 fw-bold mb-3">{{ .Title }}</h1>
+    {{ with .Description }}<p class="lead text-muted">{{ . }}</p>{{ end }}
+    <div class="text-muted small d-flex flex-wrap gap-2">
+      {{ with .Params.author }}{{ if reflect.IsMap . }}{{ .name }}{{ else }}{{ . }}{{ end }}{{ end }}
+      {{ if not .Date.IsZero }}· {{ .Date.Format "2006-01-02" }}{{ end }}
+      {{ with .ReadingTime }}· {{ . }} min read{{ end }}
     </div>
   </header>
 
   {{ with (.Params.image | default .Params.cover.image) }}
-  <figure class="cms-fb-single-cover"><img src="{{ . }}" alt="{{ $.Title }}" /></figure>
+  <figure class="mb-4">
+    <img src="{{ . }}" alt="" class="img-fluid rounded" />
+  </figure>
   {{ end }}
 
-  <div class="cms-fb-single-body">
+  <div class="cms-content">
     {{ .Content }}
   </div>
 
   {{ with .GetTerms "tags" }}
-  <div class="cms-fb-single-tags">
-    {{ range . }}<a href="{{ .RelPermalink }}">#{{ .Title }}</a>{{ end }}
+  <div class="mt-5 pt-3 border-top d-flex flex-wrap gap-2">
+    {{ range . }}
+    <a href="{{ .RelPermalink }}" class="badge bg-light text-dark border text-decoration-none p-2">{{ .LinkTitle }}</a>
+    {{ end }}
   </div>
   {{ end }}
+
 </article>
 {{ end }}

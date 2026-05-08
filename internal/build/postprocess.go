@@ -68,16 +68,23 @@ type PostProcessOptions struct {
 	// Log is optional, called once per file modified for diagnostics.
 	Log func(format string, args ...any)
 
+	// InjectCSSFramework toggles CSS framework CDN injection. When true, the
+	// post-processor checks each HTML file for an existing CSS framework
+	// (Bootstrap, Tailwind, Bulma, etc.). If none is detected, Bootstrap 5
+	// CDN is injected into <head> so fallback template classes work.
+	InjectCSSFramework bool
+
 	// Concurrency caps parallel file processing. Default = runtime.NumCPU().
 	Concurrency int
 }
 
 // PostProcessReport summarises what was modified.
 type PostProcessReport struct {
-	FilesScanned     int `json:"files_scanned"`
-	CreditsInjected  int `json:"credits_injected"`
-	NoticesInjected  int `json:"notices_injected"`
-	AuthBarsInjected int `json:"auth_bars_injected"`
+	FilesScanned      int `json:"files_scanned"`
+	CreditsInjected   int `json:"credits_injected"`
+	NoticesInjected   int `json:"notices_injected"`
+	AuthBarsInjected  int `json:"auth_bars_injected"`
+	CSSFrameworkInjected int `json:"css_framework_injected"`
 }
 
 // PostProcess walks PublicDir and applies all enabled post-processors.
@@ -108,25 +115,28 @@ func PostProcess(opts PostProcessOptions) (*PostProcessReport, error) {
 	worker := func() {
 		defer wg.Done()
 		for j := range jobs {
-			cred, notice, authBar, err := processOneHTML(j.path, opts, creditBytes, authBarBytes)
+			result, err := processOneHTML(j.path, opts, creditBytes, authBarBytes)
 			if err != nil {
 				errs <- fmt.Errorf("postprocess %s: %w", j.path, err)
 				continue
 			}
 			mu.Lock()
 			rep.FilesScanned++
-			if cred {
+			if result.credit {
 				rep.CreditsInjected++
 			}
-			if notice {
+			if result.notice {
 				rep.NoticesInjected++
 			}
-			if authBar {
+			if result.authBar {
 				rep.AuthBarsInjected++
 			}
+			if result.cssfw {
+				rep.CSSFrameworkInjected++
+			}
 			mu.Unlock()
-			if cred || notice || authBar {
-				logf("modified %s (credit=%v, notice=%v, authBar=%v)", j.path, cred, notice, authBar)
+			if result.credit || result.notice || result.authBar || result.cssfw {
+				logf("modified %s (credit=%v, notice=%v, authBar=%v, tailwind=%v)", j.path, result.credit, result.notice, result.authBar, result.cssfw)
 			}
 		}
 	}
@@ -163,22 +173,37 @@ func PostProcess(opts PostProcessOptions) (*PostProcessReport, error) {
 	return rep, nil
 }
 
-// processOneHTML applies the credit + auth-bar + chrome-notice injections to a
-// single file. Returns whether each was actually injected (so the report
-// counters reflect real changes).
-func processOneHTML(path string, opts PostProcessOptions, credit, authBar []byte) (creditInjected, noticeInjected, authBarInjected bool, err error) {
+type processResult struct {
+	credit, notice, authBar, cssfw bool
+}
+
+// processOneHTML applies injections to a single file.
+func processOneHTML(path string, opts PostProcessOptions, credit, authBar []byte) (processResult, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return false, false, false, err
+		return processResult{}, err
 	}
 	original := raw
+	var res processResult
+
+	// CSS framework injection — when theme has no CSS framework, inject
+	// Bootstrap 5 CDN so fallback template classes work.
+	if opts.InjectCSSFramework && !hasCSSFramework(raw) {
+		tag := []byte(`<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" crossorigin="anonymous">`)
+		if !bytes.Contains(raw, []byte("bootstrap")) {
+			if newRaw, ok := injectBeforeHeadEnd(raw, tag); ok {
+				raw = newRaw
+				res.cssfw = true
+			}
+		}
+	}
 
 	// Auth bar injection — appended inside the first <nav> (or <header> fallback)
 	// so the links become part of the site's own navigation regardless of theme.
 	if opts.InsertAuthBar && len(authBar) > 0 && !bytes.Contains(raw, []byte("cms-auth-bar")) {
 		if newRaw, ok := injectBeforeNavEnd(raw, authBar); ok {
 			raw = newRaw
-			authBarInjected = true
+			res.authBar = true
 		}
 	}
 
@@ -187,10 +212,10 @@ func processOneHTML(path string, opts PostProcessOptions, credit, authBar []byte
 	if opts.InsertCredit && len(credit) > 0 && !bytes.Contains(raw, []byte("cms-credit")) {
 		if newRaw, ok := injectBeforeFooterEnd(raw, credit); ok {
 			raw = newRaw
-			creditInjected = true
+			res.credit = true
 		} else if newRaw, ok := injectBeforeBodyEnd(raw, credit); ok {
 			raw = newRaw
-			creditInjected = true
+			res.credit = true
 		}
 	}
 
@@ -204,7 +229,7 @@ func processOneHTML(path string, opts PostProcessOptions, credit, authBar []byte
 			if snippet != "" {
 				if newRaw, ok := injectAfterBodyTag(raw, []byte(snippet)); ok {
 					raw = newRaw
-					noticeInjected = true
+					res.notice = true
 				}
 			}
 		}
@@ -212,10 +237,48 @@ func processOneHTML(path string, opts PostProcessOptions, credit, authBar []byte
 
 	if !bytes.Equal(raw, original) {
 		if err := os.WriteFile(path, raw, 0o644); err != nil {
-			return creditInjected, noticeInjected, authBarInjected, err
+			return res, err
 		}
 	}
-	return creditInjected, noticeInjected, authBarInjected, nil
+	return res, nil
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CSS framework detection
+// ─────────────────────────────────────────────────────────────────────────────
+
+// cssFrameworkSignatures are byte patterns that indicate a CSS framework is
+// loaded. Checked against the <head> section of each HTML file.
+var cssFrameworkSignatures = [][]byte{
+	// Tailwind
+	[]byte("tailwindcss"),
+	[]byte("tailwind."),
+	// Bootstrap
+	[]byte("bootstrap"),
+	// Bulma
+	[]byte("bulma"),
+	// Foundation
+	[]byte("foundation"),
+	// Materialize
+	[]byte("materialize"),
+}
+
+// hasCSSFramework returns true if the HTML references a known CSS framework
+// in its <head> (via link/script tags).
+func hasCSSFramework(raw []byte) bool {
+	lower := bytes.ToLower(raw)
+	// Only scan <head> section to avoid false positives from body content.
+	headEnd := bytes.Index(lower, []byte("</head>"))
+	if headEnd < 0 {
+		headEnd = len(lower)
+	}
+	head := lower[:headEnd]
+	for _, sig := range cssFrameworkSignatures {
+		if bytes.Contains(head, sig) {
+			return true
+		}
+	}
+	return false
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -224,6 +287,20 @@ func processOneHTML(path string, opts PostProcessOptions, credit, authBar []byte
 // We mutate one or two single tags per file; running a full DOM parser would
 // cost 10-50× the runtime for zero correctness benefit.
 // ─────────────────────────────────────────────────────────────────────────────
+
+// injectBeforeHeadEnd inserts payload immediately before </head>.
+func injectBeforeHeadEnd(raw, payload []byte) ([]byte, bool) {
+	idx := bytes.Index(bytes.ToLower(raw), []byte("</head>"))
+	if idx < 0 {
+		return raw, false
+	}
+	out := make([]byte, 0, len(raw)+len(payload)+1)
+	out = append(out, raw[:idx]...)
+	out = append(out, '\n')
+	out = append(out, payload...)
+	out = append(out, raw[idx:]...)
+	return out, true
+}
 
 // injectBeforeNavEnd inserts payload before the first </nav>.
 // Falls back to before the first </header>, then before </body>.

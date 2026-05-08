@@ -1,17 +1,9 @@
 {{- /*
   CMS fallback baseof — universal shell.
-
-  Provides head/header/footer via 4-tier degradation:
-    1. partials/head.html         (theme native)
-    2. partials/site-head.html    (alternative naming)
-    3. partials/cms-head.html     (CMS fallback, always present)
-
-  Same chain for header/footer with several common alternative names accepted.
-
-  The body block is named "main" — concrete layouts (list, single, home, etc.)
-  fill it via {{ define "main" }}…{{ end }}.
-
-  See docs/theme-fallback-architecture.md §5.3.
+  Uses 4-tier degradation for head/header/footer partials:
+    1. theme's own partial (head.html / header.html / footer.html)
+    2. alternative naming (site-head.html / site-header.html / etc.)
+    3. CMS fallback partial (cms-head.html / cms-header.html / cms-footer.html)
 */ -}}
 <!DOCTYPE html>
 <html lang="{{ with .Site.Language }}{{ .Lang }}{{ else }}zh{{ end }}">
@@ -24,7 +16,7 @@
   {{- partial "cms-head.html" . -}}
 {{- end -}}
 </head>
-<body class="cms-shell">
+<body>
 
 {{- if templates.Exists "partials/header.html" -}}
   {{- partial "header.html" . -}}
@@ -38,9 +30,7 @@
 
 {{- partial "cms-chrome-notice.html" . -}}
 
-<main class="cms-main">
-  {{ block "main" . }}{{ end }}
-</main>
+{{ block "main" . }}{{ end }}
 
 {{- if templates.Exists "partials/footer.html" -}}
   {{- partial "footer.html" . -}}
