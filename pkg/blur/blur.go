@@ -36,7 +36,11 @@ func DefaultConfig() Config {
 //
 // The first cfg.PreviewChars visible characters are kept as-is.
 func HTML(html string, cfg Config) string {
-	if cfg.PreviewChars <= 0 {
+	// PreviewChars == 0 means "blur everything" (used for paid blocks where the
+	// free preview is the content before the marker, not the first N chars).
+	// Only apply the default when the caller hasn't set it at all (< 0 guard
+	// removed — Config is a value type, zero-value means "no preview").
+	if cfg.PreviewChars < 0 {
 		cfg.PreviewChars = 200
 	}
 	if cfg.PlaceholderImage == "" {

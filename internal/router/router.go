@@ -178,9 +178,17 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		RequiredTierLevel: entry.RequiredTierLevel,
 		HasPaidOnceBlocks: entry.HasPaidOnceBlocks,
 	}) {
-		r.serveFile(w, req, tenant.Slug, filepath.Join("protected", "full", p))
+		// Subscriber / authorised → full content; fall back to public if missing.
+		if !r.tryServeRootFile(w, req, tenant.Slug, filepath.Join("protected", "full", p)) {
+			r.serveFile(w, req, tenant.Slug, filepath.Join("public", p))
+		}
 	} else {
-		r.serveFile(w, req, tenant.Slug, filepath.Join("protected", "blur", p))
+		// Not authorised → blur version; fall back to login redirect if missing.
+		if !r.tryServeRootFile(w, req, tenant.Slug, filepath.Join("protected", "blur", p)) {
+			if !r.tryServeRootFile(w, req, tenant.Slug, filepath.Join("public", p)) {
+				http.Redirect(w, req, "/login?next="+req.URL.Path, http.StatusFound)
+			}
+		}
 	}
 }
 

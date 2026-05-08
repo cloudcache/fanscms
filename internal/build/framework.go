@@ -462,12 +462,26 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 	}
 
 	// ── 3. Paid-content post-processing ────────────────────────────────────
-	// Walk Hugo output, detect <cms-paid-start> markers, split each page into
-	// blurred (public/) and full (protected/full/) variants. Returns the set
-	// of relative paths that contained paid blocks — the manifest needs this
-	// to tell the router which pages require access-control.
+	// Two sources of protected pages need blur/full split:
+	//   a) DB-level: Visibility is subscribers_only / tier_required / login_required
+	//   b) Inline: HTML contains <cms-paid-start> markers
+	// Pre-compute the DB-level set so postProcessPaidContent can handle both.
+	dbProtectedPages := make(map[string]bool)
+	for _, c := range contents {
+		if isProtectedContent(c) {
+			section := resolveContentSection(c)
+			var relPath string
+			if section != "" {
+				relPath = section + "/" + c.Slug + "/index.html"
+			} else {
+				relPath = c.Slug + "/index.html"
+			}
+			dbProtectedPages[relPath] = true
+		}
+	}
+
 	finalOutputDir := filepath.Join(req.WorkDir, "_output")
-	paidPages, err := f.postProcessPaidContent(outputDir, finalOutputDir)
+	paidPages, err := f.postProcessPaidContent(outputDir, finalOutputDir, dbProtectedPages)
 	if err != nil {
 		return nil, fmt.Errorf("framework: paid-content post-process: %w", err)
 	}
@@ -568,7 +582,7 @@ var (
 // postProcessPaidContent returns paidPages: a set of relative file paths
 // (e.g. "posts/hello/index.html") that contained paid markers and were split
 // into public (blurred) and protected (full) variants.
-func (f *BuildFramework) postProcessPaidContent(srcDir, dstDir string) (paidPages map[string]bool, err error) {
+func (f *BuildFramework) postProcessPaidContent(srcDir, dstDir string, dbProtectedPages map[string]bool) (paidPages map[string]bool, err error) {
 	publicDir := filepath.Join(dstDir, "public")
 	protectedFullDir := filepath.Join(dstDir, "protected", "full")
 	protectedBlurDir := filepath.Join(dstDir, "protected", "blur")
@@ -606,20 +620,28 @@ func (f *BuildFramework) postProcessPaidContent(srcDir, dstDir string) (paidPage
 		}
 
 		html := string(data)
+		relSlash := filepath.ToSlash(rel)
+		hasInlineMarkers := hasPaidMarkers(html)
+		isDBProtected := dbProtectedPages[relSlash]
 
-		if !hasPaidMarkers(html) {
-			// No gated content — publish as-is.
+		if !hasInlineMarkers && !isDBProtected {
+			// Fully public — publish as-is.
 			return writeFile(filepath.Join(publicDir, rel), data)
 		}
 
-		// Record this page as having paid blocks so the manifest can gate it.
-		paidPages[filepath.ToSlash(rel)] = true
+		// This page needs blur/full split.
+		paidPages[relSlash] = true
 
-		// Has paid blocks → split into three copies:
-		//   public/       ← blurred (what anonymous visitors see)
-		//   protected/blur/ ← same blurred version (router serves this for non-subscribers)
-		//   protected/full/ ← original full content (router serves this for subscribers)
-		blurred := splitAndBlur(html, blurCfg)
+		// Build the blurred version.
+		var blurred string
+		if hasInlineMarkers {
+			// Inline paid blocks → blur only the marked sections.
+			blurred = splitAndBlur(html, blurCfg)
+		} else {
+			// DB-level protection (login_required / subscribers_only / tier_required)
+			// → blur the entire article body with a preview.
+			blurred = blur.HTML(html, blurCfg)
+		}
 
 		if err := writeFile(filepath.Join(publicDir, rel), []byte(blurred)); err != nil {
 			return err
@@ -666,8 +688,12 @@ func splitAndBlur(html string, blurCfg blur.Config) string {
 			break
 		}
 		// Blur the paid block content.
+		// Use PreviewChars=0: the free preview is the content *before* the
+		// paid marker; everything inside the marker must be fully obfuscated.
 		paidBlock := rest[:endLoc[0]]
-		buf.WriteString(blur.HTML(paidBlock, blurCfg))
+		blockCfg := blurCfg
+		blockCfg.PreviewChars = 0
+		buf.WriteString(blur.HTML(paidBlock, blockCfg))
 		// Inject CTA overlay after the blurred content, before the end marker.
 		buf.WriteString(paidBlockCTA)
 		// Write closing marker and advance.
