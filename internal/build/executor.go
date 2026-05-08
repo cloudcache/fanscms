@@ -325,9 +325,9 @@ func (e *Executor) runBuildFramework(ctx context.Context, workDir string, msg mq
 
 	platformData := PlatformData{
 		PlatformURL:  e.platformURL,
-		LoginURL:     strings.TrimRight(e.platformURL, "/") + "/login",
-		RegisterURL:  strings.TrimRight(e.platformURL, "/") + "/register",
-		SubscribeURL: strings.TrimRight(e.platformURL, "/") + "/subscribe",
+		LoginURL:     "/login",    // relative — router serves auth pages on every tenant domain
+		RegisterURL:  "/register", // relative — same; keeps cookie on the correct domain
+		SubscribeURL: "/subscribe",
 		CookieDomain: e.cookieDomain,
 		TenantSlug:   tenantCfg.Slug,
 	}

@@ -124,6 +124,16 @@ func sanitizeReturnTo(raw string) string {
 	return raw
 }
 
+// serveSubscribePage renders an inline subscription page for tenant domains.
+// It fetches the tenant's public visitor plans via JS and displays them.
+func (r *Router) serveSubscribePage(w http.ResponseWriter, req *http.Request, tenant *TenantInfo) {
+	siteName := html.EscapeString(tenant.Slug)
+	cookieDomain := r.cookieDomainFor(req.Host)
+
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	fmt.Fprintf(w, subscribePageHTML, siteName, siteName, cookieDomain)
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Inline HTML templates
 // ─────────────────────────────────────────────────────────────────────────────
@@ -343,6 +353,139 @@ function showErr(msg) {
 }
 
 document.addEventListener('keydown', function(e){ if(e.key==='Enter') doRegister(); });
+</script>
+</body>
+</html>`
+
+// subscribePageHTML is a self-contained subscription page.
+// %[1]s = site name (escaped)
+// %[2]s = site name (escaped, second usage)
+// %[3]q = cookie domain as a Go-quoted JS string
+const subscribePageHTML = `<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>订阅 · %[1]s</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{min-height:100vh;display:flex;flex-direction:column;align-items:center;background:#f8f9fa;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#212529;padding:2rem 1rem}
+.page{width:100%%;max-width:720px}
+h1{font-size:1.6rem;font-weight:700;text-align:center;margin-bottom:.5rem}
+p.sub{color:#6c757d;font-size:.95rem;text-align:center;margin-bottom:2rem}
+.plans{display:grid;gap:1.25rem}
+@media(min-width:640px){.plans{grid-template-columns:repeat(auto-fill,minmax(280px,1fr))}}
+.plan-card{background:#fff;border:2px solid #e9ecef;border-radius:12px;padding:1.75rem;transition:border-color .2s,box-shadow .2s}
+.plan-card:hover{border-color:#0d6efd;box-shadow:0 4px 20px rgba(13,110,253,.1)}
+.plan-name{font-size:1.15rem;font-weight:700;margin-bottom:.5rem}
+.plan-price{font-size:1.5rem;font-weight:800;color:#0d6efd;margin-bottom:.75rem}
+.plan-price .cycle{font-size:.85rem;font-weight:400;color:#6c757d}
+.plan-desc{color:#6c757d;font-size:.9rem;line-height:1.6;margin-bottom:1.25rem}
+.plan-btn{display:block;width:100%%;padding:.7rem;background:#0d6efd;color:#fff;border:none;border-radius:8px;font-size:.95rem;font-weight:600;cursor:pointer;text-align:center;text-decoration:none;transition:background .15s}
+.plan-btn:hover{background:#0b5ed7}
+.plan-btn:disabled{background:#6c757d;cursor:not-allowed}
+.plan-free .plan-price{color:#16a34a}
+.empty{text-align:center;padding:3rem;color:#6c757d}
+.loading{text-align:center;padding:3rem;color:#6c757d}
+.err-msg{background:#fff5f5;border:1px solid #fca5a5;border-radius:8px;padding:.7rem 1rem;color:#dc2626;font-size:.88rem;margin-bottom:1rem;display:none;text-align:center}
+.login-hint{text-align:center;margin-top:1.5rem;font-size:.88rem;color:#6c757d}
+.login-hint a{color:#0d6efd;text-decoration:none}
+.login-hint a:hover{text-decoration:underline}
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>订阅 %[1]s</h1>
+  <p class="sub">选择适合你的方案，解锁全部内容</p>
+
+  <div class="err-msg" id="err"></div>
+  <div class="loading" id="loading">加载方案中…</div>
+  <div class="plans" id="plans"></div>
+  <div class="empty" id="empty" style="display:none">暂无可用的订阅方案</div>
+
+  <div class="login-hint">
+    还没有账号？<a href="/register?return_to=/subscribe">注册</a> · 已有账号？<a href="/login?return_to=/subscribe">登录</a>
+  </div>
+</div>
+
+<script>
+var SITE_SLUG = %[2]q;
+var COOKIE_DOMAIN = %[3]q;
+var CYCLE_LABELS = {monthly:'月',quarterly:'季',yearly:'年',lifetime:'终身',free:'免费'};
+
+function getToken() {
+  var m = document.cookie.match(/(?:^|;\s*)access_token=([^;]*)/);
+  return m ? decodeURIComponent(m[1]) : localStorage.getItem('access_token');
+}
+
+function showErr(msg) {
+  var el = document.getElementById('err');
+  el.textContent = msg; el.style.display = 'block';
+}
+
+function loadPlans() {
+  fetch('/api/v1/site/' + encodeURIComponent(SITE_SLUG) + '/plans')
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      document.getElementById('loading').style.display = 'none';
+      var plans = d.data;
+      if (!plans || !plans.length) {
+        document.getElementById('empty').style.display = 'block';
+        return;
+      }
+      var container = document.getElementById('plans');
+      plans.forEach(function(plan){
+        var isFree = !plan.price || plan.billing_cycle === 'free';
+        var card = document.createElement('div');
+        card.className = 'plan-card' + (isFree ? ' plan-free' : '');
+        var priceText = isFree ? '免费' : ('¥' + plan.price);
+        var cycleText = isFree ? '' : (' <span class="cycle">/ ' + (CYCLE_LABELS[plan.billing_cycle]||plan.billing_cycle) + '</span>');
+        card.innerHTML =
+          '<div class="plan-name">' + escHtml(plan.name) + '</div>' +
+          '<div class="plan-price">' + priceText + cycleText + '</div>' +
+          (plan.description ? '<div class="plan-desc">' + escHtml(plan.description) + '</div>' : '') +
+          '<button class="plan-btn" onclick="doSubscribe(' + plan.id + ',this)">' + (isFree ? '免费加入' : '立即订阅') + '</button>';
+        container.appendChild(card);
+      });
+    })
+    .catch(function(){ document.getElementById('loading').textContent = '加载失败，请刷新重试'; });
+}
+
+function doSubscribe(planId, btn) {
+  var token = getToken();
+  if (!token) {
+    window.location.href = '/login?return_to=/subscribe';
+    return;
+  }
+  btn.disabled = true; btn.textContent = '处理中…';
+  document.getElementById('err').style.display = 'none';
+
+  fetch('/api/v1/site/' + encodeURIComponent(SITE_SLUG) + '/subscribe', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token},
+    body: JSON.stringify({plan_id: planId})
+  })
+  .then(function(r){ return r.json(); })
+  .then(function(d){
+    if (d.code !== 0) {
+      showErr(d.message || '订阅失败');
+      btn.disabled = false; btn.textContent = '重试';
+      return;
+    }
+    btn.textContent = '已订阅 ✓';
+    btn.style.background = '#16a34a';
+    setTimeout(function(){ window.location.href = '/'; }, 1500);
+  })
+  .catch(function(){ showErr('网络错误，请重试'); btn.disabled=false; btn.textContent='重试'; });
+}
+
+function escHtml(s) {
+  var d = document.createElement('div');
+  d.textContent = s;
+  return d.innerHTML;
+}
+
+loadPlans();
 </script>
 </body>
 </html>`

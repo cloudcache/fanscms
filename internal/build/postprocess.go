@@ -47,6 +47,15 @@ type PostProcessOptions struct {
 	// rule covers both cases.
 	CreditHTML string
 
+	// InsertAuthBar toggles the floating auth navigation bar injection.
+	// When true, a theme-agnostic floating bar with login/register/subscribe
+	// links is injected into every HTML page. This ensures imported/custom
+	// themes always expose auth entry points.
+	InsertAuthBar bool
+
+	// AuthBarHTML is the snippet inserted after <body>. Self-contained CSS.
+	AuthBarHTML string
+
 	// ChromeLangs are the languages for which the theme has no native i18n
 	// dictionary (set membership lookup). Empty = no chrome-notice injection.
 	ChromeLangs map[string]bool
@@ -65,9 +74,10 @@ type PostProcessOptions struct {
 
 // PostProcessReport summarises what was modified.
 type PostProcessReport struct {
-	FilesScanned    int `json:"files_scanned"`
-	CreditsInjected int `json:"credits_injected"`
-	NoticesInjected int `json:"notices_injected"`
+	FilesScanned     int `json:"files_scanned"`
+	CreditsInjected  int `json:"credits_injected"`
+	NoticesInjected  int `json:"notices_injected"`
+	AuthBarsInjected int `json:"auth_bars_injected"`
 }
 
 // PostProcess walks PublicDir and applies all enabled post-processors.
@@ -88,6 +98,7 @@ func PostProcess(opts PostProcessOptions) (*PostProcessReport, error) {
 	}
 
 	creditBytes := []byte(opts.CreditHTML)
+	authBarBytes := []byte(opts.AuthBarHTML)
 
 	type job struct{ path string }
 	jobs := make(chan job, opts.Concurrency*4)
@@ -97,7 +108,7 @@ func PostProcess(opts PostProcessOptions) (*PostProcessReport, error) {
 	worker := func() {
 		defer wg.Done()
 		for j := range jobs {
-			cred, notice, err := processOneHTML(j.path, opts, creditBytes)
+			cred, notice, authBar, err := processOneHTML(j.path, opts, creditBytes, authBarBytes)
 			if err != nil {
 				errs <- fmt.Errorf("postprocess %s: %w", j.path, err)
 				continue
@@ -110,9 +121,12 @@ func PostProcess(opts PostProcessOptions) (*PostProcessReport, error) {
 			if notice {
 				rep.NoticesInjected++
 			}
+			if authBar {
+				rep.AuthBarsInjected++
+			}
 			mu.Unlock()
-			if cred || notice {
-				logf("modified %s (credit=%v, notice=%v)", j.path, cred, notice)
+			if cred || notice || authBar {
+				logf("modified %s (credit=%v, notice=%v, authBar=%v)", j.path, cred, notice, authBar)
 			}
 		}
 	}
@@ -149,15 +163,23 @@ func PostProcess(opts PostProcessOptions) (*PostProcessReport, error) {
 	return rep, nil
 }
 
-// processOneHTML applies the credit + chrome-notice injections to a single
-// file. Returns whether each was actually injected (so the report counters
-// reflect real changes).
-func processOneHTML(path string, opts PostProcessOptions, credit []byte) (creditInjected, noticeInjected bool, err error) {
+// processOneHTML applies the credit + auth-bar + chrome-notice injections to a
+// single file. Returns whether each was actually injected (so the report
+// counters reflect real changes).
+func processOneHTML(path string, opts PostProcessOptions, credit, authBar []byte) (creditInjected, noticeInjected, authBarInjected bool, err error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return false, false, err
+		return false, false, false, err
 	}
 	original := raw
+
+	// Auth bar injection — floating login/register/subscribe bar after <body>.
+	if opts.InsertAuthBar && len(authBar) > 0 && !bytes.Contains(raw, []byte("cms-auth-bar")) {
+		if newRaw, ok := injectAfterBodyTag(raw, authBar); ok {
+			raw = newRaw
+			authBarInjected = true
+		}
+	}
 
 	// Credit injection — only if missing and feature enabled.
 	if opts.InsertCredit && len(credit) > 0 && !bytes.Contains(raw, []byte("cms-credit")) {
@@ -185,10 +207,10 @@ func processOneHTML(path string, opts PostProcessOptions, credit []byte) (credit
 
 	if !bytes.Equal(raw, original) {
 		if err := os.WriteFile(path, raw, 0o644); err != nil {
-			return creditInjected, noticeInjected, err
+			return creditInjected, noticeInjected, authBarInjected, err
 		}
 	}
-	return creditInjected, noticeInjected, nil
+	return creditInjected, noticeInjected, authBarInjected, nil
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -283,6 +305,38 @@ func DefaultNoticeHTML(message string) string {
 			`</div>`,
 		htmlEscape(message),
 	)
+}
+
+// DefaultAuthBarHTML returns a self-contained floating auth bar snippet.
+// Injected after <body> by the post-processor into every page, regardless
+// of theme. It detects the access_token cookie at runtime and hides itself
+// when the user is already logged in.
+func DefaultAuthBarHTML(siteName string) string {
+	return `<div class="cms-auth-bar" id="cms-auth-bar">
+<style>
+.cms-auth-bar{position:fixed;top:0;left:0;right:0;z-index:99999;background:rgba(255,255,255,.97);backdrop-filter:blur(8px);border-bottom:1px solid #e5e7eb;padding:.5rem 1rem;display:flex;align-items:center;justify-content:space-between;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:.85rem;box-shadow:0 1px 3px rgba(0,0,0,.05);transition:transform .3s ease}
+.cms-auth-bar.hidden{transform:translateY(-100%)}
+.cms-auth-bar-left{color:#374151;font-weight:500}
+.cms-auth-bar-right{display:flex;gap:.5rem;align-items:center}
+.cms-auth-bar a{text-decoration:none;padding:.35rem .9rem;border-radius:6px;font-size:.82rem;font-weight:500;transition:all .15s}
+.cms-auth-bar .cms-ab-login{color:#0d6efd;border:1px solid #0d6efd}
+.cms-auth-bar .cms-ab-login:hover{background:#0d6efd;color:#fff}
+.cms-auth-bar .cms-ab-register{color:#6b7280;border:1px solid #d1d5db}
+.cms-auth-bar .cms-ab-register:hover{background:#f3f4f6}
+.cms-auth-bar .cms-ab-subscribe{background:#0d6efd;color:#fff;border:1px solid #0d6efd}
+.cms-auth-bar .cms-ab-subscribe:hover{background:#0b5ed7}
+.cms-auth-bar .cms-ab-dismiss{background:none;border:none;color:#9ca3af;cursor:pointer;padding:.25rem;font-size:1.1rem;line-height:1}
+.cms-auth-bar .cms-ab-dismiss:hover{color:#374151}
+</style>
+<div class="cms-auth-bar-left">` + htmlEscape(siteName) + `</div>
+<div class="cms-auth-bar-right">
+<a href="/subscribe" class="cms-ab-subscribe">订阅</a>
+<a href="/login" class="cms-ab-login">登录</a>
+<a href="/register" class="cms-ab-register">注册</a>
+<button class="cms-ab-dismiss" onclick="document.getElementById('cms-auth-bar').classList.add('hidden')" aria-label="关闭">×</button>
+</div>
+<script>(function(){var c=document.cookie;var loggedIn=c&&c.indexOf('access_token=')!==-1;var el=document.getElementById('cms-auth-bar');if(loggedIn){if(el)el.classList.add('hidden');}else{if(document.body)document.body.style.paddingTop='2.75rem';}})()</script>
+</div>`
 }
 
 func htmlEscape(s string) string {

@@ -122,6 +122,9 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	case "/register":
 		r.serveRegisterPage(w, req, tenant)
 		return
+	case "/subscribe":
+		r.serveSubscribePage(w, req, tenant)
+		return
 	}
 
 	// 4. Load manifest

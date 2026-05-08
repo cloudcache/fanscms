@@ -73,11 +73,10 @@ func (h *Handler) ListBuilds(c *gin.Context) {
 		Limit(perPage).
 		Find(&jobs)
 
-	response.Success(c, gin.H{
-		"items":    jobs,
-		"total":    total,
-		"page":     page,
-		"per_page": perPage,
+	response.SuccessWithMeta(c, jobs, &response.Meta{
+		Page:    page,
+		PerPage: perPage,
+		Total:   total,
 	})
 }
 
@@ -164,11 +163,10 @@ func (h *Handler) ListNotifications(c *gin.Context) {
 		Limit(perPage).
 		Find(&notifications)
 
-	response.Success(c, gin.H{
-		"items":    notifications,
-		"total":    total,
-		"page":     page,
-		"per_page": perPage,
+	response.SuccessWithMeta(c, notifications, &response.Meta{
+		Page:    page,
+		PerPage: perPage,
+		Total:   total,
 	})
 }
 

@@ -441,6 +441,8 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 			PublicDir:        outputDir,
 			InsertCredit:     true,
 			CreditHTML:       DefaultCreditHTML(siteTitle, "Powered by", req.PlatformData.PlatformURL),
+			InsertAuthBar:    true,
+			AuthBarHTML:      DefaultAuthBarHTML(siteTitle),
 			ChromeLangs:      chromeLangs,
 			NoticeHTMLByLang: noticeByLang,
 			Log: func(format string, args ...any) {
@@ -536,7 +538,8 @@ var (
 // Pages without paid markers are written only to public/.
 func (f *BuildFramework) postProcessPaidContent(srcDir, dstDir string) error {
 	publicDir := filepath.Join(dstDir, "public")
-	protectedDir := filepath.Join(dstDir, "protected")
+	protectedFullDir := filepath.Join(dstDir, "protected", "full")
+	protectedBlurDir := filepath.Join(dstDir, "protected", "blur")
 
 	blurCfg := f.cfg.BlurConfig
 	if blurCfg.PreviewChars == 0 {
@@ -575,16 +578,25 @@ func (f *BuildFramework) postProcessPaidContent(srcDir, dstDir string) error {
 			return writeFile(filepath.Join(publicDir, rel), data)
 		}
 
-		// Has paid blocks → split into blurred (public) + full (protected).
+		// Has paid blocks → split into three copies:
+		//   public/       ← blurred (what anonymous visitors see)
+		//   protected/blur/ ← same blurred version (router serves this for non-subscribers)
+		//   protected/full/ ← original full content (router serves this for subscribers)
 		blurred := splitAndBlur(html, blurCfg)
 
 		if err := writeFile(filepath.Join(publicDir, rel), []byte(blurred)); err != nil {
 			return err
 		}
-		if err := os.MkdirAll(filepath.Join(protectedDir, filepath.Dir(rel)), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(protectedBlurDir, filepath.Dir(rel)), 0o755); err != nil {
 			return err
 		}
-		return writeFile(filepath.Join(protectedDir, rel), data)
+		if err := writeFile(filepath.Join(protectedBlurDir, rel), []byte(blurred)); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Join(protectedFullDir, filepath.Dir(rel)), 0o755); err != nil {
+			return err
+		}
+		return writeFile(filepath.Join(protectedFullDir, rel), data)
 	})
 }
 
@@ -593,7 +605,8 @@ func hasPaidMarkers(html string) bool {
 	return paidStartRE.MatchString(html) && paidEndRE.MatchString(html)
 }
 
-// splitAndBlur replaces every paid block with its blurred equivalent.
+// splitAndBlur replaces every paid block with its blurred equivalent
+// and appends a CTA overlay prompting login/subscribe.
 // Content outside paid markers is preserved verbatim.
 func splitAndBlur(html string, blurCfg blur.Config) string {
 	var buf bytes.Buffer
@@ -617,12 +630,28 @@ func splitAndBlur(html string, blurCfg blur.Config) string {
 		// Blur the paid block content.
 		paidBlock := rest[:endLoc[0]]
 		buf.WriteString(blur.HTML(paidBlock, blurCfg))
+		// Inject CTA overlay after the blurred content, before the end marker.
+		buf.WriteString(paidBlockCTA)
 		// Write closing marker and advance.
 		buf.WriteString(rest[endLoc[0]:endLoc[1]])
 		rest = rest[endLoc[1]:]
 	}
 	return buf.String()
 }
+
+// paidBlockCTA is the HTML snippet injected after blurred paid content.
+// Uses relative URLs so the router's auth pages handle it on any domain.
+// Self-contained CSS — no dependency on the theme's stylesheet.
+const paidBlockCTA = `<div class="cms-paid-cta" style="position:relative;text-align:center;padding:2rem 1rem;margin:1rem 0;background:linear-gradient(180deg,rgba(255,255,255,0) 0%,rgba(255,255,255,.95) 30%,#fff 100%);border-radius:0 0 8px 8px">
+  <div style="display:inline-flex;align-items:center;gap:.5rem;margin-bottom:.75rem;color:#6b7280">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+    <span style="font-size:.9rem">以下内容需要订阅后查看</span>
+  </div>
+  <div style="display:flex;gap:.75rem;justify-content:center;flex-wrap:wrap">
+    <a href="/subscribe" style="display:inline-block;padding:.6rem 1.5rem;background:#0d6efd;color:#fff;border-radius:8px;text-decoration:none;font-size:.9rem;font-weight:600">订阅解锁</a>
+    <a href="/login" style="display:inline-block;padding:.6rem 1.5rem;background:#fff;color:#0d6efd;border:1px solid #0d6efd;border-radius:8px;text-decoration:none;font-size:.9rem;font-weight:600">已有账号？登录</a>
+  </div>
+</div>`
 
 // ---------------------------------------------------------------------------
 // Helpers
