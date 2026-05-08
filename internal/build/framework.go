@@ -15,9 +15,9 @@ package build
 // ──────────────────
 // Hugo themes wrap gated blocks with HTML comment markers:
 //
-//   <!-- paid-content-start -->
+//   <!-- paid --> (or <!-- paid-content-start -->)
 //   ...full paid block HTML…
-//   <!-- paid-content-end -->
+//   <!-- /paid --> (or <!-- paid-content-end -->)
 //
 // For each HTML file that contains at least one such pair:
 //   - A blurred copy (pkg/blur) is written to public/<rel>
@@ -38,6 +38,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	neturl "net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -412,9 +413,11 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 		if req.TenantCfg != nil {
 			siteTitle = req.TenantCfg.Name
 		}
-		platformName := req.PlatformData.TenantSlug
+		// Derive platform brand name from URL for the credit footer.
+		// e.g. "https://app.263x.com" → "263x.com", fallback to "LookingGlass".
+		platformName := extractDomainBrand(req.PlatformData.PlatformURL)
 		if platformName == "" {
-			platformName = "CMS"
+			platformName = "LookingGlass"
 		}
 		// Build the per-language chrome notice set.
 		// We re-derive partial-chrome langs from the runtime data file so
@@ -440,9 +443,9 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 		if _, err := PostProcess(PostProcessOptions{
 			PublicDir:        outputDir,
 			InsertCredit:     true,
-			CreditHTML:       DefaultCreditHTML(siteTitle, "Powered by", req.PlatformData.PlatformURL),
+			CreditHTML:       DefaultCreditHTML(siteTitle, platformName, req.PlatformData.PlatformURL),
 			InsertAuthBar:    true,
-			AuthBarHTML:      DefaultAuthBarHTML(siteTitle),
+			AuthBarHTML:      DefaultAuthBarHTML(req.PlatformData.PlatformURL),
 			ChromeLangs:      chromeLangs,
 			NoticeHTMLByLang: noticeByLang,
 			Log: func(format string, args ...any) {
@@ -525,9 +528,10 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 // ---------------------------------------------------------------------------
 
 // paidStartRE / paidEndRE mark the boundaries of gated content blocks.
+// Supports both short form (<!-- paid -->) and long form (<!-- paid-content-start -->).
 var (
-	paidStartRE = regexp.MustCompile(`(?i)<!--\s*paid-content-start\s*-->`)
-	paidEndRE   = regexp.MustCompile(`(?i)<!--\s*paid-content-end\s*-->`)
+	paidStartRE = regexp.MustCompile(`(?i)<!--\s*(?:paid-content-start|paid)\s*-->`)
+	paidEndRE   = regexp.MustCompile(`(?i)<!--\s*(?:paid-content-end|/paid)\s*-->`)
 )
 
 // postProcessPaidContent walks srcDir and writes the split output to dstDir:
@@ -802,4 +806,23 @@ func logDirTree(log LogSink, root, dir string, depth, maxDepth int) {
 			log(fmt.Sprintf("[framework] tree  %s%s (%d B)", indent, rel, size))
 		}
 	}
+}
+
+// extractDomainBrand extracts the registrable domain from a URL for
+// display as a brand name.  "https://app.263x.com/foo" → "263x.com".
+func extractDomainBrand(rawURL string) string {
+	if rawURL == "" {
+		return ""
+	}
+	u, err := neturl.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	host := u.Hostname() // strip port
+	parts := strings.Split(host, ".")
+	if len(parts) <= 2 {
+		return host // e.g. "263x.com"
+	}
+	// strip subdomain: "app.263x.com" → "263x.com"
+	return strings.Join(parts[len(parts)-2:], ".")
 }

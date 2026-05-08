@@ -173,9 +173,10 @@ func processOneHTML(path string, opts PostProcessOptions, credit, authBar []byte
 	}
 	original := raw
 
-	// Auth bar injection — floating login/register/subscribe bar after <body>.
+	// Auth links injection — appended inside the first <nav> (or <header> fallback)
+	// so the links become part of the site's own navigation regardless of theme.
 	if opts.InsertAuthBar && len(authBar) > 0 && !bytes.Contains(raw, []byte("cms-auth-bar")) {
-		if newRaw, ok := injectAfterBodyTag(raw, authBar); ok {
+		if newRaw, ok := injectBeforeNavEnd(raw, authBar); ok {
 			raw = newRaw
 			authBarInjected = true
 		}
@@ -219,6 +220,31 @@ func processOneHTML(path string, opts PostProcessOptions, credit, authBar []byte
 // We mutate one or two single tags per file; running a full DOM parser would
 // cost 10-50× the runtime for zero correctness benefit.
 // ─────────────────────────────────────────────────────────────────────────────
+
+// injectBeforeNavEnd inserts payload before the first </nav>.
+// Falls back to before the first </header>, then before </body>.
+// This makes the auth links part of the existing navigation.
+func injectBeforeNavEnd(raw, payload []byte) ([]byte, bool) {
+	lower := bytes.ToLower(raw)
+	// Prefer </nav>
+	if idx := bytes.Index(lower, []byte("</nav>")); idx >= 0 {
+		out := make([]byte, 0, len(raw)+len(payload))
+		out = append(out, raw[:idx]...)
+		out = append(out, payload...)
+		out = append(out, raw[idx:]...)
+		return out, true
+	}
+	// Fallback: </header>
+	if idx := bytes.Index(lower, []byte("</header>")); idx >= 0 {
+		out := make([]byte, 0, len(raw)+len(payload))
+		out = append(out, raw[:idx]...)
+		out = append(out, payload...)
+		out = append(out, raw[idx:]...)
+		return out, true
+	}
+	// Last resort: after <body>
+	return injectAfterBodyTag(raw, payload)
+}
 
 // injectBeforeBodyEnd inserts payload immediately before the LAST </body> in
 // raw. Returns ok=false when no </body> tag is present.
@@ -307,36 +333,48 @@ func DefaultNoticeHTML(message string) string {
 	)
 }
 
-// DefaultAuthBarHTML returns a self-contained floating auth bar snippet.
-// Injected after <body> by the post-processor into every page, regardless
-// of theme. It detects the access_token cookie at runtime and hides itself
-// when the user is already logged in.
-func DefaultAuthBarHTML(siteName string) string {
-	return `<div class="cms-auth-bar" id="cms-auth-bar">
-<style>
-.cms-auth-bar{position:fixed;top:0;left:0;right:0;z-index:99999;background:rgba(255,255,255,.97);backdrop-filter:blur(8px);border-bottom:1px solid #e5e7eb;padding:.5rem 1rem;display:flex;align-items:center;justify-content:space-between;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:.85rem;box-shadow:0 1px 3px rgba(0,0,0,.05);transition:transform .3s ease}
-.cms-auth-bar.hidden{transform:translateY(-100%)}
-.cms-auth-bar-left{color:#374151;font-weight:500}
-.cms-auth-bar-right{display:flex;gap:.5rem;align-items:center}
-.cms-auth-bar a{text-decoration:none;padding:.35rem .9rem;border-radius:6px;font-size:.82rem;font-weight:500;transition:all .15s}
-.cms-auth-bar .cms-ab-login{color:#0d6efd;border:1px solid #0d6efd}
-.cms-auth-bar .cms-ab-login:hover{background:#0d6efd;color:#fff}
-.cms-auth-bar .cms-ab-register{color:#6b7280;border:1px solid #d1d5db}
-.cms-auth-bar .cms-ab-register:hover{background:#f3f4f6}
-.cms-auth-bar .cms-ab-subscribe{background:#0d6efd;color:#fff;border:1px solid #0d6efd}
-.cms-auth-bar .cms-ab-subscribe:hover{background:#0b5ed7}
-.cms-auth-bar .cms-ab-dismiss{background:none;border:none;color:#9ca3af;cursor:pointer;padding:.25rem;font-size:1.1rem;line-height:1}
-.cms-auth-bar .cms-ab-dismiss:hover{color:#374151}
-</style>
-<div class="cms-auth-bar-left">` + htmlEscape(siteName) + `</div>
-<div class="cms-auth-bar-right">
-<a href="/subscribe" class="cms-ab-subscribe">订阅</a>
-<a href="/login" class="cms-ab-login">登录</a>
-<a href="/register" class="cms-ab-register">注册</a>
-<button class="cms-ab-dismiss" onclick="document.getElementById('cms-auth-bar').classList.add('hidden')" aria-label="关闭">×</button>
-</div>
-<script>(function(){var c=document.cookie;var loggedIn=c&&c.indexOf('access_token=')!==-1;var el=document.getElementById('cms-auth-bar');if(loggedIn){if(el)el.classList.add('hidden');}else{if(document.body)document.body.style.paddingTop='2.75rem';}})()</script>
-</div>`
+// DefaultAuthBarHTML returns auth link elements that get injected into the
+// existing <nav> of whatever theme the site uses. The links inherit the nav's
+// own font/color/layout so they look native.
+//
+// Behaviour:
+//   - Not logged in → shows 订阅 / 登录 / 注册
+//   - Logged in → fetches /api/v1/users/me, shows username + 个人中心 link
+//
+// platformURL is used to build the 个人中心 link (e.g. "https://app.263x.com").
+func DefaultAuthBarHTML(platformURL string) string {
+	safeURL := htmlEscape(platformURL)
+	return `<span class="cms-auth-bar" id="cms-auth-bar"><style>` +
+		`.cms-auth-bar{margin-left:auto;display:inline-flex;align-items:center;gap:.5rem}` +
+		`.cms-ab-subscribe{background:#6366f1;color:#fff!important;padding:.3rem .75rem;border-radius:4px;font-size:.8rem;font-weight:600;text-decoration:none}` +
+		`.cms-ab-subscribe:hover{background:#4f46e5}` +
+		`.cms-ab-user{font-size:.85rem;font-weight:500}` +
+		`</style>` +
+		`<a href="/subscribe" class="cms-ab-subscribe cms-ab-guest">订阅</a>` +
+		` <a href="/login" class="cms-ab-guest">登录</a>` +
+		` <a href="/register" class="cms-ab-guest">注册</a>` +
+		`<span class="cms-ab-user cms-ab-authed" style="display:none"></span>` +
+		` <a href="` + safeURL + `" class="cms-ab-authed" style="display:none">个人中心</a>` +
+		`</span>` +
+		`<script>(function(){` +
+		`var tk=(document.cookie.match(/(?:^|;\s*)access_token=([^;]*)/)||[])[1];` +
+		`if(!tk)return;` +
+		// hide guest links
+		`var gs=document.querySelectorAll('.cms-ab-guest');for(var i=0;i<gs.length;i++)gs[i].style.display='none';` +
+		// fetch user info and show authed elements
+		`fetch('/api/v1/users/me',{headers:{'Authorization':'Bearer '+decodeURIComponent(tk)}})` +
+		`.then(function(r){return r.json()})` +
+		`.then(function(d){` +
+		`if(d.code!==0)return;` +
+		`var u=d.data;` +
+		`var nameEl=document.querySelector('.cms-ab-user');` +
+		`if(nameEl){nameEl.textContent=u.username||u.email||'';nameEl.style.display='';}` +
+		`var as=document.querySelectorAll('.cms-ab-authed');for(var i=0;i<as.length;i++)as[i].style.display='';` +
+		`}).catch(function(){` +
+		// fetch failed — show guest links back
+		`var gs=document.querySelectorAll('.cms-ab-guest');for(var i=0;i<gs.length;i++)gs[i].style.display='';` +
+		`});` +
+		`})()</script>`
 }
 
 func htmlEscape(s string) string {
