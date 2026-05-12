@@ -700,8 +700,17 @@ func (f *BuildFramework) synthesizeVariantPlan(srcDir, dstDir string, plan map[s
 		// Build the blurred version.
 		var blurred string
 		if routePlan.Mode == variantModeMixedBlocks {
-			// Inline paid blocks → blur only the marked sections.
-			blurred = splitAndBlur(html, blurCfg)
+			if routePlan.HasInlineMarkers {
+				// Inline paid blocks → blur only the marked sections.
+				blurred = splitAndBlur(html, blurCfg)
+			} else {
+				// Contract says this page has gated blocks, but the rendered HTML
+				// lost the inline markers. Fail closed: blur the whole page rather
+				// than leaking paid content into the public variant.
+				blockCfg := blurCfg
+				blockCfg.PreviewChars = 0
+				blurred = blur.HTML(html, blockCfg)
+			}
 		} else {
 			// DB-level protection (login_required / subscribers_only / tier_required)
 			// → blur the entire article body with a preview.

@@ -3,6 +3,7 @@ package build
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -88,5 +89,51 @@ func TestBuildVariantPlanDetectsModesFromContractsAndHTML(t *testing.T) {
 	}
 	if _, ok := plan["static/app.css"]; ok {
 		t.Fatalf("non-html assets should not appear in variant plan")
+	}
+}
+
+func TestSynthesizeVariantPlanBlursWholePageWhenMixedBlocksLoseMarkers(t *testing.T) {
+	t.Parallel()
+
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+	rel := filepath.Join("posts", "mixed", "index.html")
+	original := "<html><body><h1>Guide</h1><p>paid secret content</p></body></html>"
+	path := filepath.Join(srcDir, rel)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", path, err)
+	}
+	if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+
+	framework := NewBuildFramework(FrameworkConfig{})
+	paidPages, err := framework.synthesizeVariantPlan(srcDir, dstDir, map[string]variantRoutePlan{
+		filepath.ToSlash(rel): {
+			RelPath:             filepath.ToSlash(rel),
+			Mode:                variantModeMixedBlocks,
+			ExpectedMode:        variantModeMixedBlocks,
+			AccessMode:          "mixed_blocks",
+			HasInlineMarkers:    false,
+			ExpectedBlockGating: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("synthesizeVariantPlan: %v", err)
+	}
+	if !paidPages[filepath.ToSlash(rel)] {
+		t.Fatalf("expected mixed page to be tracked as paid")
+	}
+
+	publicBody, err := os.ReadFile(filepath.Join(dstDir, "public", rel))
+	if err != nil {
+		t.Fatalf("read public output: %v", err)
+	}
+	publicText := string(publicBody)
+	if strings.Contains(publicText, "paid secret content") {
+		t.Fatalf("public variant leaked original paid content:\n%s", publicText)
+	}
+	if !strings.Contains(publicText, "██") && !strings.Contains(publicText, "••") {
+		t.Fatalf("public variant should be blurred when markers are missing:\n%s", publicText)
 	}
 }
