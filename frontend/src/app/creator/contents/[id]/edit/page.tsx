@@ -13,8 +13,6 @@ import {
   Save,
   Eye,
   Pencil,
-  PanelLeftClose,
-  PanelLeftOpen,
   Clock,
   ChevronDown,
   ChevronUp,
@@ -121,8 +119,6 @@ export default function CreatorEditContentPage() {
   const [markdown, setMarkdown] = useState('');
   const [loading, setLoading] = useState(true);
   const [previewMode, setPreviewMode] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [sidebarPreferenceReady, setSidebarPreferenceReady] = useState(false);
 
   // Metadata form state
   const [title, setTitle] = useState('');
@@ -169,29 +165,6 @@ export default function CreatorEditContentPage() {
   const pricingRef = useRef<HTMLDivElement | null>(null);
   const markdownRef = useRef<HTMLDivElement | null>(null);
   const [focusedSurface, setFocusedSurface] = useState<string>('');
-
-  useEffect(() => {
-    const storageKey = 'creator-content-editor-sidebar-collapsed';
-    try {
-      const saved = window.localStorage.getItem(storageKey);
-      if (saved === '1' || saved === '0') {
-        setSidebarCollapsed(saved === '1');
-      } else {
-        setSidebarCollapsed(window.innerWidth < 1600);
-      }
-    } catch {
-      setSidebarCollapsed(false);
-    } finally {
-      setSidebarPreferenceReady(true);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!sidebarPreferenceReady) return;
-    try {
-      window.localStorage.setItem('creator-content-editor-sidebar-collapsed', sidebarCollapsed ? '1' : '0');
-    } catch {}
-  }, [sidebarCollapsed, sidebarPreferenceReady]);
 
   // Load content
   useEffect(() => {
@@ -547,49 +520,7 @@ export default function CreatorEditContentPage() {
       {/* Two-panel layout */}
       <div className="flex gap-4" style={{ height: 'calc(100vh - 180px)' }}>
         {/* Left panel: Metadata */}
-        <div
-          className={`shrink-0 overflow-y-auto transition-all duration-200 ${
-            sidebarCollapsed ? 'w-14' : 'w-80'
-          }`}
-        >
-          <div className="sticky top-0 z-10 mb-3">
-            <button
-              type="button"
-              onClick={() => setSidebarCollapsed((v) => !v)}
-              className="flex w-full items-center justify-between rounded-xl border border-border bg-white px-3 py-2 text-xs font-medium text-text-secondary shadow-sm transition-colors hover:bg-bg-secondary hover:text-text"
-              title={sidebarCollapsed ? '展开工作区侧栏' : '收起工作区侧栏'}
-            >
-              {sidebarCollapsed ? (
-                <span className="mx-auto inline-flex items-center gap-1">
-                  <PanelLeftOpen size={14} />
-                </span>
-              ) : (
-                <>
-                  <span className="inline-flex items-center gap-2">
-                    <PanelLeftClose size={14} />
-                    收起工作区侧栏
-                  </span>
-                  <span className="text-[11px] text-text-muted">扩大编辑区</span>
-                </>
-              )}
-            </button>
-          </div>
-          {sidebarCollapsed ? (
-            <div className="flex h-[calc(100%-3.25rem)] flex-col items-center gap-3 rounded-xl border border-border bg-white px-2 py-4 text-center">
-              <button
-                type="button"
-                onClick={() => setSidebarCollapsed(false)}
-                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-border text-text-secondary transition-colors hover:bg-bg-secondary hover:text-text"
-                title="展开内容属性与 Workspace"
-              >
-                <PanelLeftOpen size={16} />
-              </button>
-              <div className="[writing-mode:vertical-rl] text-[11px] tracking-[0.2em] text-text-muted">
-                内容属性 / Workspace
-              </div>
-            </div>
-          ) : (
-            <>
+        <div className="w-80 shrink-0 overflow-y-auto">
           <div
             ref={tocRef}
             className={`bg-white rounded-xl border border-border p-4 space-y-4 ${focusedSurface === 'toc' ? 'ring-2 ring-primary/40' : ''}`}
@@ -607,22 +538,11 @@ export default function CreatorEditContentPage() {
             </div>
 
             <div ref={gateRef} className={`grid grid-cols-2 gap-3 ${focusedSurface === 'gate' ? 'rounded-lg ring-2 ring-primary/40 p-2 -m-2' : ''}`}>
-              <div>
-                <label className="block text-xs font-medium text-text-secondary mb-1">可见性</label>
-                <select
-                  value={visibility}
-                  onChange={(e) => setVisibility(e.target.value)}
-                  className="w-full h-9 px-2 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary"
-                >
-                  <option value="public">公开</option>
-                  <option value="login_required">登录即可</option>
-                  <option value="subscription_required">按订阅计划</option>
-                  <option value="purchased">单篇付费</option>
-                  <option value="tier_required">按会员等级</option>
-                  <option value="hidden">隐藏</option>
-                </select>
-                <p className="mt-1 text-[11px] text-text-muted">
-                  具体绑定哪些创作者订阅计划，请在右侧“结构编辑层”的 Gate 面板里选择。
+              <div className="col-span-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2">
+                <div className="text-xs font-medium text-amber-900">访问权限</div>
+                <div className="mt-1 text-sm text-amber-800">{VISIBILITY_LABELS[visibility] || '公开'}</div>
+                <p className="mt-1 text-[11px] text-amber-800/80">
+                  访问权限现在统一在右侧“结构编辑层”的 Gate 面板里设置，这里不再保留第二套可编辑入口。
                 </p>
               </div>
               <div>
@@ -849,8 +769,6 @@ export default function CreatorEditContentPage() {
               </div>
             )}
           </div>
-            </>
-          )}
         </div>
 
         {/* Right panel: Editor */}
@@ -858,17 +776,6 @@ export default function CreatorEditContentPage() {
           {/* Editor toolbar */}
           <div className="flex items-center justify-between mb-2">
             <div className="flex items-center gap-3">
-              {sidebarCollapsed && (
-                <button
-                  type="button"
-                  onClick={() => setSidebarCollapsed(false)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-border text-text-secondary hover:bg-bg-secondary hover:text-text transition-colors"
-                  title="展开左侧工作区栏"
-                >
-                  <PanelLeftOpen size={13} />
-                  展开侧栏
-                </button>
-              )}
               <button
                 onClick={() => setPreviewMode(false)}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors ${

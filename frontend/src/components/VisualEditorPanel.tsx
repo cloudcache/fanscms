@@ -777,7 +777,7 @@ export default function VisualEditorPanel({
             <div className="rounded-lg border border-border p-3 space-y-3">
               <div className="flex items-center justify-between gap-3">
                 <div>
-                  <div className="text-sm font-medium text-text">访问 Gate</div>
+                  <div className="text-sm font-medium text-text">访问权限</div>
                   <div className="text-xs text-text-muted">把可见性和创作者订阅计划绑定到同一条访问规则里</div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -921,7 +921,7 @@ export default function VisualEditorPanel({
               )}
               {gateVisibility === 'purchased' && (
                 <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                  单篇付费由下方“价格 / 货币”面板控制；这里的 Gate 只负责把访问模式切到“单篇购买后可见”。
+                  单篇付费由下方“价格 / 货币”面板控制；这里的访问权限面板只负责把模式切到“单篇购买后可见”。
                 </div>
               )}
               {gateVisibility === 'login_required' && (

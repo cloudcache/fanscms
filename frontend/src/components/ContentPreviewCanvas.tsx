@@ -1026,11 +1026,11 @@ export default function ContentPreviewCanvas({
               onClick={() => onFocusSurface?.('gate')}
               className="inline-flex rounded-full border border-amber-200 bg-white px-3 py-1 text-[11px] font-medium text-amber-700 ring-1 ring-amber-200 transition hover:border-amber-300 hover:bg-amber-50"
             >
-              Gate
+              访问权限
             </button>
           </div>
           <div className="mt-3">
-            <label className="mb-1 block text-xs font-medium text-amber-800">可见性</label>
+            <label className="mb-1 block text-xs font-medium text-amber-800">访问权限</label>
             <select
               value={visibility}
               onChange={(e) => onVisibilityChange?.(e.target.value)}
@@ -1050,7 +1050,7 @@ export default function ContentPreviewCanvas({
               disabled={metaSaving}
               className="rounded-xl bg-amber-500 px-4 py-2 text-sm font-medium text-white transition hover:bg-amber-600 disabled:opacity-50"
             >
-              {metaSaving ? '保存中...' : '保存 Gate'}
+              {metaSaving ? '保存中...' : '保存访问权限'}
             </button>
           </div>
         </div>
