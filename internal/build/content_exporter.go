@@ -544,10 +544,10 @@ func buildSynthesizedHugoConfig(wd string, tc *render.TenantBuildConfig, categor
 			Root: cfg,
 			Hugo: buildHugoDefaultDoc(baseURL, title, theme, defaultLang, params, perPageOrDefault(tc)),
 			Languages:  languageDocs,
-			Menus:      map[string]interface{}{"menus": map[string]interface{}{}},
+			Menus:      map[string]interface{}{},
 			Params:     buildParamsDoc(params),
-			Permalinks: map[string]interface{}{"permalinks": map[string]interface{}{}},
-			Taxonomies: map[string]interface{}{"taxonomies": cfg["taxonomies"]},
+			Permalinks: map[string]interface{}{},
+			Taxonomies: cfg["taxonomies"].(map[string]interface{}),
 			Outputs:    buildOutputsDoc(),
 			Module:     buildModuleDoc(wd, theme),
 		}, nil
@@ -578,10 +578,10 @@ func buildSynthesizedHugoConfig(wd string, tc *render.TenantBuildConfig, categor
 		Root: cfg,
 		Hugo: buildHugoDefaultDoc(baseURL, title, theme, defaultLang, params, perPageOrDefault(tc)),
 		Languages:  map[string]interface{}{singleLang: languageEntry},
-		Menus:      map[string]interface{}{"menus": cfg["menus"]},
+		Menus:      cfg["menus"].(map[string]interface{}),
 		Params:     buildParamsDoc(params),
-		Permalinks: map[string]interface{}{"permalinks": map[string]interface{}{}},
-		Taxonomies: map[string]interface{}{"taxonomies": cfg["taxonomies"]},
+		Permalinks: map[string]interface{}{},
+		Taxonomies: cfg["taxonomies"].(map[string]interface{}),
 		Outputs:    buildOutputsDoc(),
 		Module:     buildModuleDoc(wd, theme),
 	}, nil
@@ -634,18 +634,16 @@ func buildParamsDoc(params map[string]interface{}) map[string]interface{} {
 		"commerce_entry_mode": "reserved_routes",
 		"gate_style":          "runtime_default",
 	}
-	return map[string]interface{}{"params": cloned}
+	return cloned
 }
 
 func buildOutputsDoc() map[string]interface{} {
 	return map[string]interface{}{
-		"outputs": map[string]interface{}{
-			"home":     []string{"HTML"},
-			"page":     []string{"HTML"},
-			"section":  []string{"HTML"},
-			"taxonomy": []string{"HTML"},
-			"term":     []string{"HTML"},
-		},
+		"home":     []string{"HTML"},
+		"page":     []string{"HTML"},
+		"section":  []string{"HTML"},
+		"taxonomy": []string{"HTML"},
+		"term":     []string{"HTML"},
 	}
 }
 
@@ -659,10 +657,8 @@ func buildModuleDoc(wd, theme string) map[string]interface{} {
 		imports = append(imports, map[string]interface{}{"path": "cms-runtime"})
 	}
 	return map[string]interface{}{
-		"module": map[string]interface{}{
-			"imports": imports,
-			"mounts":  []map[string]interface{}{},
-		},
+		"imports": imports,
+		"mounts":  []map[string]interface{}{},
 	}
 }
 

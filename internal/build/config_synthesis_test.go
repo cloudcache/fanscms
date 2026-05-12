@@ -73,6 +73,19 @@ func TestExportToHugoWritesConfigDefaultFiles(t *testing.T) {
 			}
 		}
 	}
+	assertNotContains := func(path string, parts ...string) {
+		t.Helper()
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		text := string(body)
+		for _, part := range parts {
+			if strings.Contains(text, part) {
+				t.Fatalf("%s should not contain %q\n%s", path, part, text)
+			}
+		}
+	}
 
 	assertContains(filepath.Join(configDir, "hugo.yaml"),
 		"baseURL: https://config.example.com",
@@ -82,14 +95,34 @@ func TestExportToHugoWritesConfigDefaultFiles(t *testing.T) {
 	assertContains(filepath.Join(configDir, "languages.yaml"),
 		"zh:",
 		"en:",
+		"main:",
+	)
+	assertNotContains(filepath.Join(configDir, "languages.yaml"),
+		"languages:",
+	)
+	assertNotContains(filepath.Join(configDir, "menus.yaml"),
+		"menus:",
+	)
+	assertContains(filepath.Join(configDir, "outputs.yaml"),
+		"home:",
+		"page:",
+	)
+	assertNotContains(filepath.Join(configDir, "outputs.yaml"),
+		"outputs:",
 	)
 	assertContains(filepath.Join(configDir, "params.yaml"),
 		"runtime_enabled: true",
 		"gate_style: runtime_default",
 		"customCSS: /css/custom.css",
 	)
+	assertNotContains(filepath.Join(configDir, "params.yaml"),
+		"params:",
+	)
 	assertContains(filepath.Join(configDir, "module.yaml"),
 		"path: active",
+	)
+	assertNotContains(filepath.Join(configDir, "module.yaml"),
+		"module:",
 	)
 }
 
