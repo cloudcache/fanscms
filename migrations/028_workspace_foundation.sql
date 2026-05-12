@@ -5,6 +5,19 @@
 --   2. tenant_workspace_revisions
 --   3. tenant_workspace_layers
 --   4. workspace-aware fields on contents / import_jobs / import_artifacts / build_jobs
+--
+-- IMPORTANT:
+--   This migration is intended for the legacy incremental migration chain
+--   where workspace tables/columns do not yet exist.
+--
+--   Do NOT run this file on databases bootstrapped from migrations/init.sql
+--   or migrations/full_dump.sql, because those baseline files already contain
+--   the workspace foundation schema.
+--
+-- MySQL compatibility note:
+--   users.id in the historical schema is BIGINT (signed), not BIGINT UNSIGNED.
+--   Therefore tenant_workspace_revisions.created_by must stay BIGINT NULL so
+--   fk_revision_creator can be created successfully on legacy databases.
 
 CREATE TABLE IF NOT EXISTS `tenant_site_workspaces` (
     `id`                BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -47,7 +60,7 @@ CREATE TABLE IF NOT EXISTS `tenant_workspace_revisions` (
     `summary_json`       JSON            NULL,
     `manifest_json`      JSON            NULL,
     `status`             VARCHAR(32)     NOT NULL DEFAULT 'draft',
-    `created_by`         BIGINT UNSIGNED NULL,
+    `created_by`         BIGINT          NULL,
     `created_at`         DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_workspace_revision_no` (`workspace_id`, `revision_no`),
