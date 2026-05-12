@@ -50,6 +50,49 @@ func TestExportContentPrefersLogicalPathAndBundleKind(t *testing.T) {
 	}
 }
 
+func TestExportContentWritesRequiredPlanIDsFrontMatter(t *testing.T) {
+	t.Parallel()
+
+	wd := t.TempDir()
+	contentBase := t.TempDir()
+	blockPath := filepath.Join(contentBase, "blocks", "members.md")
+	if err := os.MkdirAll(filepath.Dir(blockPath), 0o755); err != nil {
+		t.Fatalf("mkdir block dir: %v", err)
+	}
+	if err := os.WriteFile(blockPath, []byte("members only"), 0o644); err != nil {
+		t.Fatalf("write block: %v", err)
+	}
+
+	record := render.ContentRecord{
+		ID:                99,
+		Title:             "Members",
+		Slug:              "members",
+		Type:              "post",
+		Status:            "published",
+		Visibility:        "subscription_required",
+		RequiredPlanSlugs: []string{"starter", "pro-monthly"},
+		Language:          "zh",
+		BlockFilePath:     filepath.Join("blocks", "members.md"),
+		LogicalPath:       "posts/members/index.md",
+		BundleKind:        "leaf",
+		SectionPath:       "posts",
+	}
+
+	if err := exportContent(wd, contentBase, record); err != nil {
+		t.Fatalf("exportContent: %v", err)
+	}
+
+	target := filepath.Join(wd, "content", "posts", "members", "index.md")
+	body, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("read exported file: %v", err)
+	}
+	text := string(body)
+	if !strings.Contains(text, "plan_ids:") || !strings.Contains(text, "- starter") || !strings.Contains(text, "- pro-monthly") {
+		t.Fatalf("expected plan_ids front matter, got:\n%s", text)
+	}
+}
+
 func TestExportToHugoSkipsDuplicatingBaseContentDuringImportExecute(t *testing.T) {
 	t.Parallel()
 

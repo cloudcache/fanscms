@@ -82,19 +82,20 @@ type TenantPayload struct {
 // ContentPayload carries content metadata for a single published piece.
 // Block file content is still read from disk; this carries only DB-sourced fields.
 type ContentPayload struct {
-	ID           uint64 `json:"id"`
-	Title        string `json:"title"`
-	Slug         string `json:"slug"`
-	Type         string `json:"type"`
-	Excerpt      string `json:"excerpt,omitempty"`
-	CoverImage   string `json:"cover_image,omitempty"`
-	AuthorID     uint64 `json:"author_id"`
-	AuthorName   string `json:"author_name"`
-	AuthorAvatar string `json:"author_avatar,omitempty"`
-	Status       string `json:"status"`
-	Visibility   string `json:"visibility"`
-	RequiredTier string `json:"required_tier,omitempty"`
-	Language     string `json:"language,omitempty"`
+	ID                uint64   `json:"id"`
+	Title             string   `json:"title"`
+	Slug              string   `json:"slug"`
+	Type              string   `json:"type"`
+	Excerpt           string   `json:"excerpt,omitempty"`
+	CoverImage        string   `json:"cover_image,omitempty"`
+	AuthorID          uint64   `json:"author_id"`
+	AuthorName        string   `json:"author_name"`
+	AuthorAvatar      string   `json:"author_avatar,omitempty"`
+	Status            string   `json:"status"`
+	Visibility        string   `json:"visibility"`
+	RequiredTier      string   `json:"required_tier,omitempty"`
+	RequiredPlanSlugs []string `json:"required_plan_slugs,omitempty"`
+	Language          string   `json:"language,omitempty"`
 	// Layout — Hugo front matter "layout" passthrough (theme contract driven).
 	// See docs/theme-fallback-architecture.md §4.5.
 	Layout string `json:"layout,omitempty"`

@@ -33,6 +33,7 @@ type prefetchedContentRow struct {
 	Status              string     `gorm:"column:status"`
 	Visibility          string     `gorm:"column:visibility"`
 	RequiredTier        string     `gorm:"column:required_tier"`
+	PricingRule         string     `gorm:"column:pricing_rule"`
 	Language            string     `gorm:"column:language"`
 	Layout              string     `gorm:"column:layout"`
 	MetaJSON            string     `gorm:"column:meta_json"`
@@ -124,6 +125,7 @@ func prefetchBuildPayload(db *gorm.DB, tenantID uint64, workspaceRevisionID *uin
 		    c.status, c.visibility,
 		    COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(c.access_policy,'$.required_tier')),'null'),
 		             NULLIF(JSON_UNQUOTE(JSON_EXTRACT(c.pricing_rule,'$.required_tier')),'null'),'') AS required_tier,
+		    COALESCE(c.pricing_rule,'') AS pricing_rule,
 		    COALESCE(c.language,'') AS language,
 		    COALESCE(c.layout,'') AS layout,
 		    COALESCE(c.meta_json,'') AS meta_json,
@@ -246,7 +248,7 @@ func prefetchBuildPayload(db *gorm.DB, tenantID uint64, workspaceRevisionID *uin
 			ID: r.ID, Title: r.Title, Slug: r.Slug, Type: r.Type, Excerpt: r.Excerpt,
 			CoverImage: r.CoverImage, AuthorID: r.AuthorID, AuthorName: r.AuthorName,
 			AuthorAvatar: r.AuthorAvatar, Status: r.Status, Visibility: r.Visibility,
-			RequiredTier: r.RequiredTier, Language: r.Language, Version: r.Version,
+			RequiredTier: r.RequiredTier, RequiredPlanSlugs: parseRequiredPlanSlugsFromPricingRule(r.PricingRule), Language: r.Language, Version: r.Version,
 			Layout: r.Layout, MetaJSON: r.MetaJSON,
 			SourcePath: r.SourcePath, LogicalPath: r.LogicalPath, BundleKind: r.BundleKind,
 			SectionPath: r.SectionPath, SourceFormat: r.SourceFormat, WorkspaceRevisionID: r.WorkspaceRevisionID,

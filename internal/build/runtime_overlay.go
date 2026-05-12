@@ -209,7 +209,7 @@ func (f *BuildFramework) buildContractDocuments(req FrameworkBuildRequest, plan 
 				Mode:              contract.Mode,
 				RequiresLogin:     requiresLogin,
 				RequiredTierLevel: contract.RequiredTierLevel,
-				RequiredPlanIDs:   resolveRequiredPlanIDs(req.PreFetched, contract.Mode, contract.RequiredTierLevel),
+				RequiredPlanIDs:   requiredPlanIDsForContract(req.PreFetched, contract),
 				SupportsPaidOnce:  contract.SupportsPaidOnce,
 				CTAPolicy:         ctaPolicyForAccess(contract.Mode, contract.SupportsPaidOnce),
 			},
@@ -292,11 +292,19 @@ func (f *BuildFramework) buildContentContractList(req FrameworkBuildRequest, pla
 			Protected:         protected,
 			Mode:              mode,
 			RequiredTierLevel: requiredTierLevel,
+			RequiredPlanIDs:   resolveRequiredPlanIDsBySlugs(req.PreFetched, c.RequiredPlanSlugs),
 			SupportsPaidOnce:  accessAnalysis.HasPaidOnceBlocks || mode == "paid_once",
 			BlockRules:        accessAnalysis.BlockRules,
 		})
 	}
 	return out, nil
+}
+
+func requiredPlanIDsForContract(pf *render.PreFetchedData, contract scannedContentContract) []uint64 {
+	if len(contract.RequiredPlanIDs) > 0 {
+		return contract.RequiredPlanIDs
+	}
+	return resolveRequiredPlanIDs(pf, contract.Mode, contract.RequiredTierLevel)
 }
 
 func safeSiteURL(cfg *render.TenantBuildConfig) string {

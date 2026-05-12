@@ -99,7 +99,9 @@ func (r *ContentRepository) SoftDelete(id uint64) error {
 // SlugExists checks whether a slug is already taken within a tenant, optionally excluding a specific content ID.
 func (r *ContentRepository) SlugExists(tenantID uint64, slug string, excludeID uint64) (bool, error) {
 	var count int64
-	q := r.db.Model(&Content{}).Where("tenant_id = ? AND slug = ?", tenantID, slug)
+	// The DB unique key covers all rows regardless of deleted_at, so slug
+	// reservation must match that behavior instead of GORM's default scope.
+	q := r.db.Unscoped().Model(&Content{}).Where("tenant_id = ? AND slug = ?", tenantID, slug)
 	if excludeID > 0 {
 		q = q.Where("id != ?", excludeID)
 	}

@@ -35,6 +35,8 @@ import {
   X,
   Zap,
   Hammer,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react';
 
 const CREATOR_ROLES = ['creator', 'editor', 'admin', 'super_admin'];
@@ -112,6 +114,8 @@ export default function CreatorLayout({ children }: { children: React.ReactNode 
   const pathname = usePathname();
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useState(false);
+  const [sidebarPrefReady, setSidebarPrefReady] = useState(false);
   const [menuPermissions, setMenuPermissions] = useState<Set<string> | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
@@ -133,6 +137,24 @@ export default function CreatorLayout({ children }: { children: React.ReactNode 
     closeSidebar();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pathname]);
+
+  useEffect(() => {
+    const storageKey = 'creator-shell-sidebar-collapsed';
+    try {
+      const saved = window.localStorage.getItem(storageKey);
+      if (saved === '1' || saved === '0') {
+        setDesktopSidebarCollapsed(saved === '1');
+      }
+    } catch {}
+    setSidebarPrefReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (!sidebarPrefReady) return;
+    try {
+      window.localStorage.setItem('creator-shell-sidebar-collapsed', desktopSidebarCollapsed ? '1' : '0');
+    } catch {}
+  }, [desktopSidebarCollapsed, sidebarPrefReady]);
 
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
@@ -226,15 +248,25 @@ export default function CreatorLayout({ children }: { children: React.ReactNode 
 
       {/* Sidebar */}
       <aside
-        className={`fixed top-0 left-0 bottom-0 w-56 bg-white border-r border-border flex flex-col z-30 transition-transform duration-200 ease-in-out ${
+        className={`fixed top-0 left-0 bottom-0 w-56 bg-white border-r border-border flex flex-col z-30 transition-all duration-200 ease-in-out ${
+          desktopSidebarCollapsed ? 'lg:w-16' : 'lg:w-56'
+        } ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
         }`}
       >
         {/* Brand */}
-        <div className="h-14 flex items-center justify-between px-5 border-b border-border shrink-0">
+        <div className={`h-14 flex items-center justify-between border-b border-border shrink-0 ${desktopSidebarCollapsed ? 'px-3 lg:px-2' : 'px-5'}`}>
           <Link href="/creator" className="text-lg font-bold text-text tracking-tight" onClick={closeSidebar}>
-            创作者中心
+            <span className={desktopSidebarCollapsed ? 'hidden lg:inline' : ''}>创</span>
+            <span className={desktopSidebarCollapsed ? 'lg:hidden' : ''}>创作者中心</span>
           </Link>
+          <button
+            className="hidden lg:inline-flex p-1 rounded-lg hover:bg-bg-secondary transition-colors text-text-muted"
+            onClick={() => setDesktopSidebarCollapsed((v) => !v)}
+            aria-label={desktopSidebarCollapsed ? '展开菜单栏' : '收起菜单栏'}
+          >
+            {desktopSidebarCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+          </button>
           <button
             className="lg:hidden p-1 rounded-lg hover:bg-bg-secondary transition-colors text-text-muted"
             onClick={closeSidebar}
@@ -244,14 +276,15 @@ export default function CreatorLayout({ children }: { children: React.ReactNode 
           </button>
         </div>
 
-        <nav className="flex-1 overflow-y-auto py-3 px-3">
+        <nav className={`flex-1 overflow-y-auto py-3 ${desktopSidebarCollapsed ? 'px-2' : 'px-3'}`}>
           {navForRender.map((item) => {
             if (item.type === 'divider') {
               return (
                 <div key={`divider-${item.label}`} className="mt-4 mb-1.5">
-                  <span className="block px-3 text-xs font-semibold text-text-muted uppercase tracking-wider">
+                  <span className={`block text-xs font-semibold text-text-muted uppercase tracking-wider ${desktopSidebarCollapsed ? 'px-1 text-center lg:hidden' : 'px-3'}`}>
                     {item.label}
                   </span>
+                  {desktopSidebarCollapsed && <div className="hidden lg:block h-px bg-border mx-1" />}
                 </div>
               );
             }
@@ -266,14 +299,17 @@ export default function CreatorLayout({ children }: { children: React.ReactNode 
                   key={item.href}
                   href={item.href}
                   onClick={closeSidebar}
-                  className={`flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-semibold mb-2 transition-colors ${
+                  className={`flex items-center rounded-lg text-sm font-semibold mb-2 transition-colors ${
+                    desktopSidebarCollapsed ? 'justify-center px-2 py-2.5' : 'gap-2 px-3 py-2'
+                  } ${
                     active
                       ? 'bg-primary text-white shadow-sm'
                       : 'bg-primary/10 text-primary hover:bg-primary hover:text-white'
                   }`}
+                  title={desktopSidebarCollapsed ? item.label : undefined}
                 >
                   <Icon size={16} strokeWidth={2.5} />
-                  <span>{item.label}</span>
+                  <span className={desktopSidebarCollapsed ? 'lg:hidden' : ''}>{item.label}</span>
                 </Link>
               );
             }
@@ -283,14 +319,17 @@ export default function CreatorLayout({ children }: { children: React.ReactNode 
                 key={item.href}
                 href={item.href}
                 onClick={closeSidebar}
-                className={`flex items-center gap-3 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors mb-0.5 ${
+                className={`flex items-center rounded-lg text-sm font-medium transition-colors mb-0.5 ${
+                  desktopSidebarCollapsed ? 'justify-center px-2 py-2' : 'gap-3 px-3 py-1.5'
+                } ${
                   active
                     ? 'bg-bg-secondary text-primary border-l-2 border-primary -ml-0.5'
                     : 'text-text-secondary hover:bg-bg-secondary hover:text-text'
                 }`}
+                title={desktopSidebarCollapsed ? item.label : undefined}
               >
                 <Icon size={16} strokeWidth={active ? 2 : 1.5} />
-                <span>{item.label}</span>
+                <span className={desktopSidebarCollapsed ? 'lg:hidden' : ''}>{item.label}</span>
               </Link>
             );
           })}
@@ -305,10 +344,13 @@ export default function CreatorLayout({ children }: { children: React.ReactNode 
               <Link
                 href="/admin"
                 onClick={closeSidebar}
-                className="flex items-center gap-3 px-3 py-1.5 rounded-lg text-sm font-medium text-text-secondary hover:bg-bg-secondary hover:text-text transition-colors"
+                className={`flex items-center rounded-lg text-sm font-medium text-text-secondary hover:bg-bg-secondary hover:text-text transition-colors ${
+                  desktopSidebarCollapsed ? 'justify-center px-2 py-2' : 'gap-3 px-3 py-1.5'
+                }`}
+                title={desktopSidebarCollapsed ? '管理后台' : undefined}
               >
                 <Shield size={16} strokeWidth={1.5} />
-                <span>管理后台</span>
+                <span className={desktopSidebarCollapsed ? 'lg:hidden' : ''}>管理后台</span>
               </Link>
             </>
           )}
@@ -316,7 +358,9 @@ export default function CreatorLayout({ children }: { children: React.ReactNode 
       </aside>
 
       {/* Top bar */}
-      <header className="fixed top-0 left-0 right-0 lg:left-56 h-14 bg-white border-b border-border flex items-center justify-between px-4 lg:px-6 z-20">
+      <header className={`fixed top-0 left-0 right-0 h-14 bg-white border-b border-border flex items-center justify-between px-4 lg:px-6 z-20 ${
+        desktopSidebarCollapsed ? 'lg:left-16' : 'lg:left-56'
+      }`}>
         {/* Hamburger — mobile only */}
         <button
           className="lg:hidden p-2 rounded-lg hover:bg-bg-secondary transition-colors text-text-secondary"
@@ -324,6 +368,15 @@ export default function CreatorLayout({ children }: { children: React.ReactNode 
           aria-label="打开菜单"
         >
           <Menu size={20} />
+        </button>
+
+        <button
+          className="hidden lg:inline-flex p-2 rounded-lg hover:bg-bg-secondary transition-colors text-text-secondary"
+          onClick={() => setDesktopSidebarCollapsed((v) => !v)}
+          aria-label={desktopSidebarCollapsed ? '展开菜单栏' : '收起菜单栏'}
+          title={desktopSidebarCollapsed ? '展开菜单栏' : '收起菜单栏'}
+        >
+          {desktopSidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
         </button>
 
         <div className="flex items-center gap-2 sm:gap-4 ml-auto">
@@ -384,7 +437,7 @@ export default function CreatorLayout({ children }: { children: React.ReactNode 
       </header>
 
       {/* Main content */}
-      <main className="lg:pl-56 pt-14 min-h-screen">
+      <main className={`pt-14 min-h-screen ${desktopSidebarCollapsed ? 'lg:pl-16' : 'lg:pl-56'}`}>
         <div className="p-4 lg:p-6">{children}</div>
       </main>
     </div>

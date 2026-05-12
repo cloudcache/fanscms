@@ -153,6 +153,30 @@ function parseJSONString<T>(raw?: string, fallback?: T): T | undefined {
   }
 }
 
+const GATE_VISIBILITY_OPTIONS: Array<{ value: string; label: string; description: string }> = [
+  { value: 'public', label: '公开', description: '所有访问者都可以直接浏览。' },
+  { value: 'login_required', label: '登录即可', description: '访客登录后即可继续阅读。' },
+  { value: 'subscription_required', label: '按订阅计划', description: '只允许命中所选创作者订阅计划的访问者阅读。' },
+  { value: 'purchased', label: '单篇付费', description: '访客需要单篇购买后才能阅读。' },
+  { value: 'tier_required', label: '按会员等级', description: '兼容旧内容：继续按 required_tier 等级放行。' },
+  { value: 'hidden', label: '隐藏', description: '该内容当前不会对外展示。' },
+];
+
+const BILLING_CYCLE_LABELS: Record<VisitorPlan['billing_cycle'], string> = {
+  free: '登录即可',
+  monthly: '月费',
+  quarterly: '季费',
+  yearly: '年费',
+  lifetime: '一次性付费',
+};
+
+function formatPlanPrice(plan: VisitorPlan) {
+  if (plan.billing_cycle === 'free' || Number(plan.price) === 0) {
+    return '登录即可';
+  }
+  return `${plan.currency || 'CNY'} ${plan.price} / ${BILLING_CYCLE_LABELS[plan.billing_cycle] || plan.billing_cycle}`;
+}
+
 export default function VisualEditorPanel({
   mode,
   contentId,
@@ -271,10 +295,18 @@ export default function VisualEditorPanel({
       .split(',')
       .map((item) => item.trim())
       .filter(Boolean);
+    const nextAccessPolicy =
+      gateVisibility === 'tier_required' && requiredTier ? { required_tier: requiredTier } : null;
+    const nextPricingRule =
+      gateVisibility === 'subscription_required'
+        ? planIDs.length > 0
+          ? { plan_ids: planIDs }
+          : null
+        : null;
     await patchComponent('access_gate', {
       visibility: gateVisibility,
-      access_policy: requiredTier ? { required_tier: requiredTier } : null,
-      pricing_rule: planIDs.length > 0 ? { plan_ids: planIDs } : null,
+      access_policy: nextAccessPolicy,
+      pricing_rule: nextPricingRule,
     });
     onVisibilityChange?.(gateVisibility);
   };
@@ -392,12 +424,24 @@ export default function VisualEditorPanel({
     [planIDsText]
   );
 
+  const selectedVisitorPlans = useMemo(
+    () => activeVisitorPlans.filter((plan) => selectedPlanIDs.includes(plan.slug)),
+    [activeVisitorPlans, selectedPlanIDs]
+  );
+
+  const gateModeCopy = useMemo(
+    () => GATE_VISIBILITY_OPTIONS.find((option) => option.value === gateVisibility) || GATE_VISIBILITY_OPTIONS[0],
+    [gateVisibility]
+  );
+
   const togglePlanID = (planID: string) => {
     const next = selectedPlanIDs.includes(planID)
       ? selectedPlanIDs.filter((item) => item !== planID)
       : [...selectedPlanIDs, planID];
     setPlanIDsText(next.join(', '));
   };
+
+  const clearGatePlans = () => setPlanIDsText('');
 
   const insertMarkdownSnippet = (snippet: string) => {
     const normalized = markdown.trimEnd();
@@ -734,7 +778,7 @@ export default function VisualEditorPanel({
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <div className="text-sm font-medium text-text">访问 Gate</div>
-                  <div className="text-xs text-text-muted">绑定 visibility / access_policy / pricing_rule</div>
+                  <div className="text-xs text-text-muted">把可见性和创作者订阅计划绑定到同一条访问规则里</div>
                 </div>
                 <div className="flex items-center gap-2">
                   <button
@@ -753,65 +797,136 @@ export default function VisualEditorPanel({
                   )}
                 </div>
               </div>
+              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                <div className="font-medium">{gateModeCopy.label}</div>
+                <div className="mt-1">{gateModeCopy.description}</div>
+              </div>
               <div className="grid grid-cols-2 gap-2">
                 <div className="col-span-2">
-                  <label className="block text-xs text-text-muted mb-1">visibility</label>
+                  <label className="block text-xs text-text-muted mb-1">访问模式</label>
                   <select
                     value={gateVisibility}
-                    onChange={(e) => setGateVisibility(e.target.value)}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setGateVisibility(next);
+                      if (next !== 'tier_required') {
+                        setRequiredTier('');
+                      }
+                      if (next !== 'subscription_required') {
+                        clearGatePlans();
+                      }
+                    }}
                     className="w-full h-9 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary"
                   >
-                    <option value="public">public</option>
-                    <option value="login_required">login_required</option>
-                    <option value="subscription_required">subscription_required</option>
-                    <option value="tier_required">tier_required</option>
-                    <option value="purchased">purchased</option>
-                    <option value="hidden">hidden</option>
+                    {GATE_VISIBILITY_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
                   </select>
                 </div>
-                <div>
-                  <label className="block text-xs text-text-muted mb-1">required_tier</label>
-                  <input
-                    type="text"
-                    value={requiredTier}
-                    onChange={(e) => setRequiredTier(e.target.value)}
-                    placeholder="例如 pro"
-                    className="w-full h-9 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs text-text-muted mb-1">plan_ids</label>
-                  <input
-                    type="text"
-                    value={planIDsText}
-                    onChange={(e) => setPlanIDsText(e.target.value)}
-                    placeholder="pro-monthly, pro-yearly"
-                    className="w-full h-9 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary"
-                  />
-                </div>
-              </div>
-              {activeVisitorPlans.length > 0 && (
-                <div className="space-y-1.5">
-                  <div className="text-xs text-text-muted">快速选择订阅方案</div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {activeVisitorPlans.map((plan) => {
-                      const active = selectedPlanIDs.includes(plan.slug);
-                      return (
-                        <button
-                          key={plan.id}
-                          type="button"
-                          onClick={() => togglePlanID(plan.slug)}
-                          className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
-                            active
-                              ? 'border-primary bg-primary text-white'
-                              : 'border-border bg-white text-text-secondary hover:bg-bg-secondary'
-                          }`}
-                        >
-                          {plan.slug}
-                        </button>
-                      );
-                    })}
+                {gateVisibility === 'tier_required' && (
+                  <div className="col-span-2">
+                    <label className="block text-xs text-text-muted mb-1">会员等级 slug</label>
+                    <input
+                      type="text"
+                      value={requiredTier}
+                      onChange={(e) => setRequiredTier(e.target.value)}
+                      placeholder="例如 pro"
+                      className="w-full h-9 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary"
+                    />
+                    <p className="mt-1 text-[11px] text-text-muted">
+                      这是兼容旧内容的高级模式。常规订阅保护请直接选择创作者订阅计划。
+                    </p>
                   </div>
+                )}
+              </div>
+              {gateVisibility === 'subscription_required' && (
+                <div className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50/60 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-medium text-emerald-900">允许访问的创作者订阅计划</div>
+                      <div className="text-xs text-emerald-800/80">
+                        支持登录即可、月费、季费、年费和一次性付费计划。
+                      </div>
+                    </div>
+                    {selectedPlanIDs.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={clearGatePlans}
+                        className="rounded-full border border-emerald-200 bg-white px-2.5 py-1 text-[11px] font-medium text-emerald-700 transition hover:bg-emerald-50"
+                      >
+                        清空选择
+                      </button>
+                    )}
+                  </div>
+                  {activeVisitorPlans.length === 0 ? (
+                    <div className="rounded-lg border border-dashed border-emerald-200 bg-white px-3 py-3 text-xs text-text-muted">
+                      还没有可用的创作者订阅计划。先去“订阅方案”里创建登录即可、月费或一次性付费计划，再回到这里绑定。
+                    </div>
+                  ) : (
+                    <div className="grid gap-2">
+                      {activeVisitorPlans.map((plan) => {
+                        const active = selectedPlanIDs.includes(plan.slug);
+                        return (
+                          <button
+                            key={plan.id}
+                            type="button"
+                            onClick={() => togglePlanID(plan.slug)}
+                            className={`rounded-xl border p-3 text-left transition ${
+                              active
+                                ? 'border-primary bg-primary/5 ring-2 ring-primary/15'
+                                : 'border-border bg-white hover:border-primary/30 hover:bg-bg-secondary/40'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              <div>
+                                <div className="text-sm font-medium text-text">{plan.name}</div>
+                                <div className="mt-1 text-[11px] text-text-muted">
+                                  slug: <code className="rounded bg-bg-secondary px-1 py-0.5">{plan.slug}</code>
+                                </div>
+                              </div>
+                              <div className="text-right">
+                                <div className="text-xs font-medium text-primary">{formatPlanPrice(plan)}</div>
+                                <div className="mt-1 text-[11px] text-text-muted">Tier Lv.{plan.tier_level}</div>
+                              </div>
+                            </div>
+                            {plan.description && (
+                              <div className="mt-2 text-xs text-text-secondary">{plan.description}</div>
+                            )}
+                            <div className="mt-2 flex flex-wrap gap-1.5">
+                              <span className="rounded-full bg-bg-secondary px-2 py-0.5 text-[11px] text-text-secondary">
+                                {BILLING_CYCLE_LABELS[plan.billing_cycle] || plan.billing_cycle}
+                              </span>
+                              {plan.highlight && (
+                                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] text-amber-700">
+                                  推荐计划
+                                </span>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {selectedVisitorPlans.length > 0 && (
+                    <div className="rounded-lg border border-border-light bg-white px-3 py-2 text-xs text-text-secondary">
+                      已选择 {selectedVisitorPlans.length} 个计划：
+                      <span className="ml-1 font-medium text-text">
+                        {selectedVisitorPlans.map((plan) => plan.name).join('、')}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+              {gateVisibility === 'purchased' && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                  单篇付费由下方“价格 / 货币”面板控制；这里的 Gate 只负责把访问模式切到“单篇购买后可见”。
+                </div>
+              )}
+              {gateVisibility === 'login_required' && (
+                <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-800">
+                  这是最轻的保护模式：访客只要登录即可访问，不需要订阅计划，也不需要单篇购买。
                 </div>
               )}
               <button
@@ -819,7 +934,7 @@ export default function VisualEditorPanel({
                 disabled={savingKey === 'access_gate'}
                 className="w-full py-2 text-xs font-medium rounded-lg border border-border hover:bg-bg-secondary disabled:opacity-50"
               >
-                {savingKey === 'access_gate' ? '保存中...' : '保存 Gate'}
+                {savingKey === 'access_gate' ? '保存中...' : '保存访问规则'}
               </button>
             </div>
 

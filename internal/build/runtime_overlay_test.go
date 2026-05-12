@@ -41,8 +41,8 @@ func TestWriteRuntimeOverlayDataWritesCMSDataFiles(t *testing.T) {
 		"slug":          "protected",
 		"content_id":    7,
 		"language":      "zh",
-		"access_policy": "tier_required",
-		"required_tier": "pro",
+		"access_policy": "subscription_required",
+		"plan_ids":      []string{"pro"},
 	}, "members"); err != nil {
 		t.Fatalf("write protected content: %v", err)
 	}
@@ -65,15 +65,15 @@ func TestWriteRuntimeOverlayDataWritesCMSDataFiles(t *testing.T) {
 	now := time.Now()
 	contents := []render.ContentRecord{
 		{
-			ID:           7,
-			Title:        "Protected",
-			Slug:         "protected",
-			Type:         "post",
-			Visibility:   "tier_required",
-			RequiredTier: "pro",
-			Status:       "published",
-			Language:     "zh",
-			PublishedAt:  &now,
+			ID:                7,
+			Title:             "Protected",
+			Slug:              "protected",
+			Type:              "post",
+			Visibility:        "subscription_required",
+			RequiredPlanSlugs: []string{"pro"},
+			Status:            "published",
+			Language:          "zh",
+			PublishedAt:       &now,
 		},
 		{
 			ID:            8,
@@ -289,7 +289,7 @@ func TestWriteRuntimeOverlayDataWritesCMSDataFiles(t *testing.T) {
 		t.Fatalf("rules = %d, want %d", len(accessDocJSON.Rules), 2+1+len(defaultReservedRoutes))
 	}
 	foundHomeRule := false
-	foundTierRule := false
+	foundSubscriptionRule := false
 	foundMixedRule := false
 	for _, rule := range accessDocJSON.Rules {
 		switch rule.RoutePath {
@@ -298,8 +298,8 @@ func TestWriteRuntimeOverlayDataWritesCMSDataFiles(t *testing.T) {
 				foundHomeRule = true
 			}
 		case "/posts/protected/":
-			if rule.PageAccess.Mode == "tier_required" && rule.PageAccess.RequiredTierLevel == 2 && len(rule.PageAccess.RequiredPlanIDs) == 1 && rule.PageAccess.RequiredPlanIDs[0] == 12 {
-				foundTierRule = true
+			if rule.PageAccess.Mode == "subscription_required" && rule.PageAccess.RequiredTierLevel == 0 && len(rule.PageAccess.RequiredPlanIDs) == 1 && rule.PageAccess.RequiredPlanIDs[0] == 12 {
+				foundSubscriptionRule = true
 			}
 		case "/posts/mixed/":
 			if rule.PageAccess.Mode == "mixed_blocks" &&
@@ -317,8 +317,8 @@ func TestWriteRuntimeOverlayDataWritesCMSDataFiles(t *testing.T) {
 	if !foundHomeRule {
 		t.Fatalf("expected home public rule in access-rules.json")
 	}
-	if !foundTierRule {
-		t.Fatalf("expected tier_required content rule in access-rules.json")
+	if !foundSubscriptionRule {
+		t.Fatalf("expected subscription_required content rule in access-rules.json")
 	}
 	if !foundMixedRule {
 		t.Fatalf("expected mixed_blocks content rule in access-rules.json")

@@ -2,6 +2,7 @@ package build
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -41,7 +42,9 @@ Template Metrics:
 }
 
 func TestPrepareModuleBuildEnvironmentCreatesWritableDirs(t *testing.T) {
-	t.Parallel()
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go toolchain not available in test environment")
+	}
 
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module demo\n"), 0o644); err != nil {
@@ -69,6 +72,38 @@ func TestPrepareModuleBuildEnvironmentCreatesWritableDirs(t *testing.T) {
 	}
 }
 
+func TestPrepareModuleBuildEnvironmentAllowsLocalThemeImportsWithoutGo(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "config", "_default"), 0o755); err != nil {
+		t.Fatalf("mkdir config: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "config", "_default", "module.yaml"), []byte("module:\n  imports:\n    - path: active\n    - path: cms-runtime\n"), 0o644); err != nil {
+		t.Fatalf("write module.yaml: %v", err)
+	}
+
+	originalPath := os.Getenv("PATH")
+	if err := os.Setenv("PATH", ""); err != nil {
+		t.Fatalf("clear PATH: %v", err)
+	}
+	defer func() {
+		_ = os.Setenv("PATH", originalPath)
+	}()
+
+	env, info, err := prepareModuleBuildEnvironment(root)
+	if err != nil {
+		t.Fatalf("prepareModuleBuildEnvironment: %v", err)
+	}
+	if len(env) == 0 {
+		t.Fatalf("expected env entries")
+	}
+	if !info.RequiresHugoModules {
+		t.Fatalf("expected requires_hugo_modules")
+	}
+	if info.Prepared {
+		t.Fatalf("local-only module imports should not prepare go runtime: %+v", info)
+	}
+}
+
 func TestDetectWorkspaceModuleFeaturesFromConfig(t *testing.T) {
 	t.Parallel()
 
@@ -90,6 +125,32 @@ func TestDetectWorkspaceModuleFeaturesFromConfig(t *testing.T) {
 	}
 	if !features.RequiresCustomOutput {
 		t.Fatalf("expected requires_custom_outputs")
+	}
+}
+
+func TestWorkspaceModuleRequiresGoToolchain(t *testing.T) {
+	t.Parallel()
+
+	localRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(localRoot, "config", "_default"), 0o755); err != nil {
+		t.Fatalf("mkdir local config: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(localRoot, "config", "_default", "module.yaml"), []byte("module:\n  imports:\n    - path: active\n    - path: cms-runtime\n"), 0o644); err != nil {
+		t.Fatalf("write local module.yaml: %v", err)
+	}
+	if workspaceModuleRequiresGoToolchain(localRoot) {
+		t.Fatalf("expected local theme imports to avoid go toolchain")
+	}
+
+	externalRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(externalRoot, "config", "_default"), 0o755); err != nil {
+		t.Fatalf("mkdir external config: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(externalRoot, "config", "_default", "module.yaml"), []byte("module:\n  imports:\n    - path: github.com/example/theme\n"), 0o644); err != nil {
+		t.Fatalf("write external module.yaml: %v", err)
+	}
+	if !workspaceModuleRequiresGoToolchain(externalRoot) {
+		t.Fatalf("expected external module imports to require go toolchain")
 	}
 }
 

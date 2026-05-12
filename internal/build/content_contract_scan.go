@@ -25,6 +25,7 @@ type scannedContentContract struct {
 	Protected         bool
 	Mode              string
 	RequiredTierLevel uint
+	RequiredPlanIDs   []uint64
 	SupportsPaidOnce  bool
 	BlockRules        []blockAccessRule
 }
@@ -129,6 +130,7 @@ func (f *BuildFramework) buildScannedContentContract(req FrameworkBuildRequest, 
 
 	accessPolicy := strings.TrimSpace(toStringValue(meta["access_policy"]))
 	requiredTier := strings.TrimSpace(toStringValue(meta["required_tier"]))
+	requiredPlanSlugs := parsePlanIDValues(meta["plan_ids"])
 	layout := strings.TrimSpace(toStringValue(meta["layout"]))
 	language := strings.TrimSpace(toStringValue(meta["language"]))
 	if language == "" {
@@ -138,6 +140,7 @@ func (f *BuildFramework) buildScannedContentContract(req FrameworkBuildRequest, 
 
 	analysis := analyzeMarkdownAccess(body, req.PreFetched, contentID)
 	requiredTierLevel := resolveTierLevelFromSlug(req.PreFetched, requiredTier)
+	requiredPlanIDs := resolveRequiredPlanIDsBySlugs(req.PreFetched, requiredPlanSlugs)
 	if analysis.MaxBlockTierLevel > requiredTierLevel {
 		requiredTierLevel = analysis.MaxBlockTierLevel
 	}
@@ -166,6 +169,7 @@ func (f *BuildFramework) buildScannedContentContract(req FrameworkBuildRequest, 
 		Protected:         protected,
 		Mode:              mode,
 		RequiredTierLevel: requiredTierLevel,
+		RequiredPlanIDs:   requiredPlanIDs,
 		SupportsPaidOnce:  analysis.HasPaidOnceBlocks || mode == "paid_once",
 		BlockRules:        analysis.BlockRules,
 	}
@@ -272,6 +276,37 @@ func parseContentContractFrontMatter(raw string) (map[string]interface{}, string
 	body := strings.TrimLeft(rest[end+4:], "\r\n")
 	_ = yaml.Unmarshal([]byte(front), &meta)
 	return meta, body
+}
+
+func parsePlanIDValues(raw interface{}) []string {
+	switch v := raw.(type) {
+	case []string:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			item = strings.TrimSpace(item)
+			if item != "" {
+				out = append(out, item)
+			}
+		}
+		return out
+	case []interface{}:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			s := strings.TrimSpace(toStringValue(item))
+			if s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	case string:
+		s := strings.TrimSpace(v)
+		if s == "" {
+			return nil
+		}
+		return []string{s}
+	default:
+		return nil
+	}
 }
 
 func toStringValue(v interface{}) string {

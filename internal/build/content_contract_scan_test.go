@@ -25,8 +25,8 @@ func TestBuildContractDocumentsPrefersWorkspaceContentScan(t *testing.T) {
 		"content_id":    42,
 		"language":      "zh",
 		"layout":        "landing",
-		"access_policy": "public",
-		"required_tier": "pro",
+		"access_policy": "subscription_required",
+		"plan_ids":      []string{"pro"},
 	}
 	if err := writeFrontMatter(contentPath, fm, body); err != nil {
 		t.Fatalf("writeFrontMatter: %v", err)
@@ -36,6 +36,9 @@ func TestBuildContractDocumentsPrefersWorkspaceContentScan(t *testing.T) {
 	req := FrameworkBuildRequest{
 		PreFetched: &render.PreFetchedData{
 			TierLevels: map[string]uint{"pro": 2},
+			VisitorPlans: []render.VisitorPlanRecord{
+				{ID: 22, Slug: "pro", TierLevel: 2},
+			},
 		},
 	}
 
@@ -73,11 +76,14 @@ func TestBuildContractDocumentsPrefersWorkspaceContentScan(t *testing.T) {
 	for _, rule := range accessDoc.Rules {
 		if rule.RoutePath == "/posts/scanned/" {
 			foundRule = true
-			if rule.PageAccess.Mode != "mixed_blocks" {
-				t.Fatalf("mode = %q, want mixed_blocks", rule.PageAccess.Mode)
+			if rule.PageAccess.Mode != "subscription_required" {
+				t.Fatalf("mode = %q, want subscription_required", rule.PageAccess.Mode)
 			}
 			if rule.PageAccess.RequiredTierLevel != 2 {
 				t.Fatalf("required_tier_level = %d, want 2", rule.PageAccess.RequiredTierLevel)
+			}
+			if len(rule.PageAccess.RequiredPlanIDs) != 1 || rule.PageAccess.RequiredPlanIDs[0] != 22 {
+				t.Fatalf("required_plan_ids = %#v, want [22]", rule.PageAccess.RequiredPlanIDs)
 			}
 			if len(rule.Blocks) != 1 {
 				t.Fatalf("blocks = %d, want 1", len(rule.Blocks))

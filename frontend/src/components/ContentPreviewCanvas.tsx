@@ -97,12 +97,21 @@ type Props = {
 
 const VISIBILITY_COPY: Record<string, { title: string; body: string }> = {
   public: { title: '公开内容', body: '所有访问者都可以直接浏览。' },
-  login_required: { title: '登录保护', body: '访问者需要先登录后才能继续阅读。' },
-  subscription_required: { title: '订阅保护', body: '访问者需要订阅后才能继续阅读。' },
+  login_required: { title: '登录即可', body: '访问者登录后即可继续阅读。' },
+  subscription_required: { title: '按订阅计划访问', body: '访问者需要命中内容绑定的创作者订阅计划后才能继续阅读。' },
   tier_required: { title: '会员等级保护', body: '访问者需要满足指定等级后才能继续阅读。' },
   purchased: { title: '单篇购买保护', body: '访问者需要单篇购买后才能继续阅读。' },
   hidden: { title: '隐藏内容', body: '该内容当前不会对外展示。' },
 };
+
+const VISIBILITY_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'public', label: '公开' },
+  { value: 'login_required', label: '登录即可' },
+  { value: 'subscription_required', label: '按订阅计划' },
+  { value: 'tier_required', label: '按会员等级' },
+  { value: 'purchased', label: '单篇付费' },
+  { value: 'hidden', label: '隐藏' },
+];
 
 const NEW_PARAGRAPH_SNIPPET = '这里是一段新的正文内容，可以直接在画布和侧栏中继续编辑。';
 const CALLOUT_SNIPPET = '{{< callout type="info" title="提示" >}}\n这里是提示内容。\n{{< /callout >}}';
@@ -1027,12 +1036,11 @@ export default function ContentPreviewCanvas({
               onChange={(e) => onVisibilityChange?.(e.target.value)}
               className="h-10 w-full rounded-xl border border-amber-200 bg-white px-3 text-sm text-text focus:border-amber-400 focus:outline-none"
             >
-              <option value="public">public</option>
-              <option value="login_required">login_required</option>
-              <option value="subscription_required">subscription_required</option>
-              <option value="tier_required">tier_required</option>
-              <option value="purchased">purchased</option>
-              <option value="hidden">hidden</option>
+              {VISIBILITY_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
             </select>
           </div>
           <div className="mt-4 flex items-center justify-end gap-2">

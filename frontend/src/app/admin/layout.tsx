@@ -34,6 +34,8 @@ import {
   KeyRound,
   Menu,
   X,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react';
 
 const ALLOWED_ROLES = ['admin', 'editor', 'super_admin'];
@@ -78,6 +80,8 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   const pathname = usePathname();
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useState(false);
+  const [sidebarPrefReady, setSidebarPrefReady] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   const closeSidebar = () => setSidebarOpen(false);
@@ -99,6 +103,24 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     closeSidebar();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pathname]);
+
+  useEffect(() => {
+    const storageKey = 'admin-shell-sidebar-collapsed';
+    try {
+      const saved = window.localStorage.getItem(storageKey);
+      if (saved === '1' || saved === '0') {
+        setDesktopSidebarCollapsed(saved === '1');
+      }
+    } catch {}
+    setSidebarPrefReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (!sidebarPrefReady) return;
+    try {
+      window.localStorage.setItem('admin-shell-sidebar-collapsed', desktopSidebarCollapsed ? '1' : '0');
+    } catch {}
+  }, [desktopSidebarCollapsed, sidebarPrefReady]);
 
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
@@ -144,14 +166,24 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
       {/* Sidebar */}
       <aside
-        className={`fixed top-0 left-0 bottom-0 w-64 bg-white border-r border-border flex flex-col z-30 transition-transform duration-200 ease-in-out ${
+        className={`fixed top-0 left-0 bottom-0 w-64 bg-white border-r border-border flex flex-col z-30 transition-all duration-200 ease-in-out ${
+          desktopSidebarCollapsed ? 'lg:w-16' : 'lg:w-64'
+        } ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
         }`}
       >
-        <div className="h-14 flex items-center justify-between px-5 border-b border-border shrink-0">
+        <div className={`h-14 flex items-center justify-between border-b border-border shrink-0 ${desktopSidebarCollapsed ? 'px-3 lg:px-2' : 'px-5'}`}>
           <Link href="/admin" className="text-lg font-bold text-text tracking-tight" onClick={closeSidebar}>
-            LookingGlass
+            <span className={desktopSidebarCollapsed ? 'hidden lg:inline' : ''}>LG</span>
+            <span className={desktopSidebarCollapsed ? 'lg:hidden' : ''}>LookingGlass</span>
           </Link>
+          <button
+            className="hidden lg:inline-flex p-1 rounded-lg hover:bg-bg-secondary transition-colors text-text-muted"
+            onClick={() => setDesktopSidebarCollapsed((v) => !v)}
+            aria-label={desktopSidebarCollapsed ? '展开菜单栏' : '收起菜单栏'}
+          >
+            {desktopSidebarCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+          </button>
           <button
             className="lg:hidden p-1 rounded-lg hover:bg-bg-secondary transition-colors text-text-muted"
             onClick={closeSidebar}
@@ -161,13 +193,13 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
           </button>
         </div>
 
-        <nav className="flex-1 overflow-y-auto py-3 px-3">
+        <nav className={`flex-1 overflow-y-auto py-3 ${desktopSidebarCollapsed ? 'px-2' : 'px-3'}`}>
           {NAV_ITEMS.map((item, idx) => {
             if (item.type === 'divider') {
               return (
                 <div key={`divider-${item.label}`} className="mt-3 mb-2">
-                  <div className="border-t border-border" />
-                  <span className="block px-3 pt-2 text-xs font-semibold text-text-muted uppercase tracking-wider">
+                  <div className={`border-t border-border ${desktopSidebarCollapsed ? 'mx-1' : ''}`} />
+                  <span className={`block pt-2 text-xs font-semibold text-text-muted uppercase tracking-wider ${desktopSidebarCollapsed ? 'lg:hidden' : 'px-3'}`}>
                     {item.label}
                   </span>
                 </div>
@@ -180,14 +212,17 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
                 key={item.href}
                 href={item.href}
                 onClick={closeSidebar}
-                className={`flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors mb-0.5 ${
+                className={`flex items-center rounded-lg text-sm font-medium transition-colors mb-0.5 ${
+                  desktopSidebarCollapsed ? 'justify-center px-2 py-2.5' : 'gap-3 px-3 py-2'
+                } ${
                   active
                     ? 'bg-bg-secondary text-primary border-l-2 border-primary -ml-0.5'
                     : 'text-text-secondary hover:bg-bg-secondary hover:text-text'
                 }`}
+                title={desktopSidebarCollapsed ? item.label : undefined}
               >
                 <Icon size={18} strokeWidth={active ? 2 : 1.5} />
-                <span>{item.label}</span>
+                <span className={desktopSidebarCollapsed ? 'lg:hidden' : ''}>{item.label}</span>
               </Link>
             );
           })}
@@ -195,7 +230,9 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       </aside>
 
       {/* Top bar */}
-      <header className="fixed top-0 left-0 right-0 lg:left-64 h-14 bg-white border-b border-border flex items-center justify-between px-4 lg:px-6 z-20">
+      <header className={`fixed top-0 left-0 right-0 h-14 bg-white border-b border-border flex items-center justify-between px-4 lg:px-6 z-20 ${
+        desktopSidebarCollapsed ? 'lg:left-16' : 'lg:left-64'
+      }`}>
         <div className="flex items-center gap-3">
           {/* Hamburger — mobile only */}
           <button
@@ -204,6 +241,15 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
             aria-label="打开菜单"
           >
             <Menu size={20} />
+          </button>
+
+          <button
+            className="hidden lg:inline-flex p-2 rounded-lg hover:bg-bg-secondary transition-colors text-text-secondary"
+            onClick={() => setDesktopSidebarCollapsed((v) => !v)}
+            aria-label={desktopSidebarCollapsed ? '展开菜单栏' : '收起菜单栏'}
+            title={desktopSidebarCollapsed ? '展开菜单栏' : '收起菜单栏'}
+          >
+            {desktopSidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
           </button>
 
           <div className="relative w-40 sm:w-72">
@@ -266,7 +312,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       </header>
 
       {/* Main content */}
-      <main className="lg:pl-64 pt-14 min-h-screen">
+      <main className={`pt-14 min-h-screen ${desktopSidebarCollapsed ? 'lg:pl-16' : 'lg:pl-64'}`}>
         <div className="p-4 lg:p-6">{children}</div>
       </main>
     </div>

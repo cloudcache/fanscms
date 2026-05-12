@@ -794,6 +794,9 @@ func exportContentWithBody(wd string, c render.ContentRecord, body string) error
 	if c.RequiredTier != "" {
 		fm["required_tier"] = c.RequiredTier
 	}
+	if len(c.RequiredPlanSlugs) > 0 {
+		fm["plan_ids"] = c.RequiredPlanSlugs
+	}
 
 	// Theme-specific front matter (MetaJSON) — merge AFTER all system keys
 	// are placed so the reserved-key filter cannot accidentally promote a
@@ -948,7 +951,7 @@ func isReservedFrontMatterKey(k string) bool {
 		"layout",
 		"categories", "tags",
 		"aliases", "url",
-		"paid", "access_policy", "required_tier",
+		"paid", "access_policy", "required_tier", "plan_ids",
 		"author":
 		return true
 	}

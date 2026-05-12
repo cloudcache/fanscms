@@ -5,6 +5,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 type workspaceModuleFeatures struct {
@@ -77,6 +79,9 @@ func prepareModuleBuildEnvironment(contentDir string) ([]string, moduleBuildEnvi
 	if !envInfo.RequiresHugoModules {
 		return env, envInfo, nil
 	}
+	if !workspaceModuleRequiresGoToolchain(contentDir) {
+		return env, envInfo, nil
+	}
 	if _, err := exec.LookPath("go"); err != nil {
 		return nil, moduleBuildEnvironment{}, err
 	}
@@ -121,6 +126,73 @@ func moduleConfigCandidates(root string) []string {
 		filepath.Join(root, "config", "_default", "hugo.yaml"),
 		filepath.Join(root, "config", "_default", "hugo.yml"),
 	}
+}
+
+func workspaceModuleRequiresGoToolchain(root string) bool {
+	root = strings.TrimSpace(root)
+	if root == "" {
+		return false
+	}
+	if fileExists(filepath.Join(root, "go.mod")) {
+		return true
+	}
+	for _, path := range moduleConfigCandidates(root) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		if configModuleImportsRequireGo(data) {
+			return true
+		}
+	}
+	return false
+}
+
+func configModuleImportsRequireGo(data []byte) bool {
+	type moduleImport struct {
+		Path string `yaml:"path"`
+	}
+	type moduleConfig struct {
+		Module struct {
+			Imports []moduleImport `yaml:"imports"`
+		} `yaml:"module"`
+	}
+	var doc moduleConfig
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		text := strings.ToLower(string(data))
+		if strings.Contains(text, "github.com/") ||
+			strings.Contains(text, "gitlab.com/") ||
+			strings.Contains(text, "bitbucket.org/") ||
+			strings.Contains(text, "go.mod") {
+			return true
+		}
+		return false
+	}
+	for _, item := range doc.Module.Imports {
+		if moduleImportRequiresGo(item.Path) {
+			return true
+		}
+	}
+	return false
+}
+
+func moduleImportRequiresGo(path string) bool {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return false
+	}
+	if filepath.IsAbs(path) || strings.HasPrefix(path, "./") || strings.HasPrefix(path, "../") {
+		return false
+	}
+	if strings.HasPrefix(path, "themes/") || strings.HasPrefix(path, "themes\\") {
+		return false
+	}
+	// Hugo allows using the module directory name from the themes folder directly.
+	// Treat simple names like "active" or "cms-runtime" as local theme components.
+	if !strings.Contains(path, "/") && !strings.Contains(path, ".") {
+		return false
+	}
+	return true
 }
 
 func fileExists(path string) bool {

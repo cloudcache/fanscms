@@ -123,7 +123,9 @@ type ContentRecord struct {
 	Status       string
 	Visibility   string
 	RequiredTier string
-	Language     string
+	// RequiredPlanSlugs limits page-level subscription access to specific visitor plans.
+	RequiredPlanSlugs []string
+	Language          string
 	// Layout — Hugo front matter "layout" value. See docs §4.5.
 	Layout string
 	// MetaJSON — theme-specific front matter passthrough (JSON object string).
@@ -1314,6 +1316,7 @@ func (b *SSGBuilder) queryContents(where string, args []interface{}) ([]ContentR
 		Status        string     `gorm:"column:status"`
 		Visibility    string     `gorm:"column:visibility"`
 		RequiredTier  string     `gorm:"column:required_tier"`
+		PricingRule   string     `gorm:"column:pricing_rule"`
 		Language      string     `gorm:"column:language"`
 		Layout        string     `gorm:"column:layout"`
 		MetaJSON      string     `gorm:"column:meta_json"`
@@ -1338,6 +1341,7 @@ func (b *SSGBuilder) queryContents(where string, args []interface{}) ([]ContentR
 		         NULLIF(JSON_UNQUOTE(JSON_EXTRACT(c.pricing_rule, '$.required_tier')), 'null'),
 		         ''
 		       ) AS required_tier,
+		       COALESCE(c.pricing_rule, '') AS pricing_rule,
 		       c.language, c.layout, c.meta_json, c.source_path, c.logical_path, c.bundle_kind,
 		       c.section_path, c.source_format, c.version, c.published_at, c.updated_at, c.block_file_path
 		FROM contents c
@@ -1354,31 +1358,32 @@ func (b *SSGBuilder) queryContents(where string, args []interface{}) ([]ContentR
 	records := make([]ContentRecord, 0, len(rows))
 	for _, r := range rows {
 		cr := ContentRecord{
-			ID:            r.ID,
-			UUID:          r.UUID,
-			Title:         r.Title,
-			Slug:          r.Slug,
-			Type:          r.Type,
-			Excerpt:       r.Excerpt,
-			CoverImage:    r.CoverImage,
-			AuthorID:      r.AuthorID,
-			AuthorName:    r.AuthorName,
-			AuthorAvatar:  r.AuthorAvatar,
-			Status:        r.Status,
-			Visibility:    r.Visibility,
-			RequiredTier:  r.RequiredTier,
-			Language:      r.Language,
-			Layout:        r.Layout,
-			MetaJSON:      r.MetaJSON,
-			SourcePath:    r.SourcePath,
-			LogicalPath:   r.LogicalPath,
-			BundleKind:    r.BundleKind,
-			SectionPath:   r.SectionPath,
-			SourceFormat:  r.SourceFormat,
-			Version:       r.Version,
-			PublishedAt:   r.PublishedAt,
-			UpdatedAt:     r.UpdatedAt,
-			BlockFilePath: r.BlockFilePath,
+			ID:                r.ID,
+			UUID:              r.UUID,
+			Title:             r.Title,
+			Slug:              r.Slug,
+			Type:              r.Type,
+			Excerpt:           r.Excerpt,
+			CoverImage:        r.CoverImage,
+			AuthorID:          r.AuthorID,
+			AuthorName:        r.AuthorName,
+			AuthorAvatar:      r.AuthorAvatar,
+			Status:            r.Status,
+			Visibility:        r.Visibility,
+			RequiredTier:      r.RequiredTier,
+			RequiredPlanSlugs: parseRequiredPlanSlugsFromPricingRule(r.PricingRule),
+			Language:          r.Language,
+			Layout:            r.Layout,
+			MetaJSON:          r.MetaJSON,
+			SourcePath:        r.SourcePath,
+			LogicalPath:       r.LogicalPath,
+			BundleKind:        r.BundleKind,
+			SectionPath:       r.SectionPath,
+			SourceFormat:      r.SourceFormat,
+			Version:           r.Version,
+			PublishedAt:       r.PublishedAt,
+			UpdatedAt:         r.UpdatedAt,
+			BlockFilePath:     r.BlockFilePath,
 		}
 
 		// Categories
@@ -1408,6 +1413,36 @@ func (b *SSGBuilder) queryContents(where string, args []interface{}) ([]ContentR
 		records = append(records, cr)
 	}
 	return records, nil
+}
+
+func parseRequiredPlanSlugsFromPricingRule(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "null" {
+		return nil
+	}
+	var payload struct {
+		PlanIDs []string `json:"plan_ids"`
+	}
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		return nil
+	}
+	if len(payload.PlanIDs) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(payload.PlanIDs))
+	seen := make(map[string]struct{}, len(payload.PlanIDs))
+	for _, slug := range payload.PlanIDs {
+		slug = strings.TrimSpace(slug)
+		if slug == "" {
+			continue
+		}
+		if _, ok := seen[slug]; ok {
+			continue
+		}
+		seen[slug] = struct{}{}
+		out = append(out, slug)
+	}
+	return out
 }
 
 // ---------------------------------------------------------------------------
