@@ -132,11 +132,11 @@ func TestFrameworkRunKeepsLegacyPostProcessForDBExportLegacy(t *testing.T) {
 		t.Fatalf("read legacy output: %v", err)
 	}
 	html := string(body)
-	if !strings.Contains(html, "cms-auth-bar") {
-		t.Fatalf("legacy build should keep auth bar injection: %s", html)
+	if strings.Contains(html, "cms-auth-bar") {
+		t.Fatalf("legacy build should not inject auth bar anymore: %s", html)
 	}
-	if !strings.Contains(html, "cms-credit") {
-		t.Fatalf("legacy build should keep credit injection: %s", html)
+	if strings.Contains(html, "cms-credit") {
+		t.Fatalf("legacy build should not inject fallback credit anymore: %s", html)
 	}
 	if !strings.Contains(html, "bootstrap.min.css") {
 		t.Fatalf("legacy build should keep css framework injection: %s", html)

@@ -488,10 +488,8 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 		if platformName == "" {
 			platformName = "LookingGlass"
 		}
-		// Build the per-language chrome notice set.
-		// We re-derive partial-chrome langs from the runtime metadata file so
-		// the post-processor and the in-template notice agree exactly.
-		chromeLangs := map[string]bool{}
+		// Keep the pre-rendered notice map available for future opt-in use,
+		// but do not inject it into theme HTML anymore.
 		noticeByLang := map[string]string{}
 		if rtBytes, err := os.ReadFile(filepath.Join(hugoWorkspace, "data", "cms", "runtime.json")); err == nil {
 			var rt struct {
@@ -499,7 +497,6 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 			}
 			if json.Unmarshal(rtBytes, &rt) == nil {
 				for _, l := range rt.PartialChromeLangs {
-					chromeLangs[l] = true
 					msg := I18nLookup(hugoWorkspace, l, "chrome_partial_translation_notice")
 					if msg == "" {
 						msg = "The current theme does not fully support this language."
@@ -510,13 +507,16 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 		}
 
 		if _, err := PostProcess(PostProcessOptions{
-			PublicDir:          outputDir,
-			InsertCredit:       true,
+			PublicDir: outputDir,
+			// Menus, auth entrypoints, and language switches are now handed to
+			// Hugo directly, so we no longer mutate theme HTML to inject an
+			// auth bar, translation notice, or powered-by footer.
+			InsertCredit:       false,
 			CreditHTML:         DefaultCreditHTML(siteTitle, platformName, req.PlatformData.PlatformURL),
-			InsertAuthBar:      true,
+			InsertAuthBar:      false,
 			AuthBarHTML:        DefaultAuthBarHTML(req.PlatformData.PlatformURL),
 			InjectCSSFramework: true,
-			ChromeLangs:        chromeLangs,
+			ChromeLangs:        map[string]bool{},
 			NoticeHTMLByLang:   noticeByLang,
 			Log: func(format string, args ...any) {
 				if req.Log != nil {

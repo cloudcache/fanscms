@@ -28,8 +28,6 @@
   {{- partial "cms-header.html" . -}}
 {{- end -}}
 
-{{- partial "cms-chrome-notice.html" . -}}
-
 {{ block "main" . }}{{ end }}
 
 {{- if templates.Exists "partials/footer.html" -}}
@@ -39,8 +37,6 @@
 {{- else -}}
   {{- partial "cms-footer.html" . -}}
 {{- end -}}
-
-{{- partial "cms-footer-credit.html" . -}}
 
 </body>
 </html>
