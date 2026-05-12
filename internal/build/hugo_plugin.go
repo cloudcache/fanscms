@@ -111,6 +111,12 @@ func (h *HugoPlugin) Available() bool {
 func (h *HugoPlugin) Build(ctx PluginBuildContext) (*PluginBuildResult, error) {
 	start := time.Now()
 
+	normalizedCtx, err := normalizeHugoPluginBuildContextPaths(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("hugo: normalize build paths: %w", err)
+	}
+	ctx = normalizedCtx
+
 	// 0. Log installed Hugo version (cached after first call).
 	installedVer := h.installedVersion()
 	if ctx.Log != nil {
@@ -300,6 +306,29 @@ func (h *HugoPlugin) Build(ctx PluginBuildContext) (*PluginBuildResult, error) {
 		TemplateMetrics: templateMetrics,
 		Duration:        time.Since(start),
 	}, nil
+}
+
+func normalizeHugoPluginBuildContextPaths(ctx PluginBuildContext) (PluginBuildContext, error) {
+	var err error
+	if strings.TrimSpace(ctx.ContentDir) != "" {
+		ctx.ContentDir, err = filepath.Abs(ctx.ContentDir)
+		if err != nil {
+			return ctx, err
+		}
+	}
+	if strings.TrimSpace(ctx.OutputDir) != "" {
+		ctx.OutputDir, err = filepath.Abs(ctx.OutputDir)
+		if err != nil {
+			return ctx, err
+		}
+	}
+	if strings.TrimSpace(ctx.ThemeDir) != "" {
+		ctx.ThemeDir, err = filepath.Abs(ctx.ThemeDir)
+		if err != nil {
+			return ctx, err
+		}
+	}
+	return ctx, nil
 }
 
 func (h *HugoPlugin) applyConfiguredDependencyMirrors(env []string) []string {

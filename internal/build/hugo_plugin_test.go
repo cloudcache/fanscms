@@ -131,6 +131,43 @@ func TestPrepareModuleBuildEnvironmentNormalizesRelativeWorkspacePathToAbsoluteC
 	}
 }
 
+func TestNormalizeHugoPluginBuildContextPathsMakesSourceAndOutputAbsolute(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	contentDir := filepath.Join(root, "workspace")
+	outputDir := filepath.Join(root, "output")
+	themeDir := filepath.Join(root, "theme")
+	for _, dir := range []string{contentDir, outputDir, themeDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	if err := os.Chdir(root); err != nil {
+		t.Fatalf("chdir root: %v", err)
+	}
+	defer func() {
+		_ = os.Chdir(cwd)
+	}()
+
+	ctx, err := normalizeHugoPluginBuildContextPaths(PluginBuildContext{
+		ContentDir: "workspace",
+		OutputDir:  "output",
+		ThemeDir:   "theme",
+	})
+	if err != nil {
+		t.Fatalf("normalizeHugoPluginBuildContextPaths: %v", err)
+	}
+	if !filepath.IsAbs(ctx.ContentDir) || !filepath.IsAbs(ctx.OutputDir) || !filepath.IsAbs(ctx.ThemeDir) {
+		t.Fatalf("expected absolute paths, got content=%q output=%q theme=%q", ctx.ContentDir, ctx.OutputDir, ctx.ThemeDir)
+	}
+}
+
 func TestDetectWorkspaceModuleFeaturesFromConfig(t *testing.T) {
 	t.Parallel()
 
