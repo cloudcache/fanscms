@@ -543,9 +543,7 @@ func buildSynthesizedHugoConfig(wd string, tc *render.TenantBuildConfig, categor
 		return &synthesizedHugoConfig{
 			Root: cfg,
 			Hugo: buildHugoDefaultDoc(baseURL, title, theme, defaultLang, params, perPageOrDefault(tc)),
-			Languages: map[string]interface{}{
-				"languages": languageDocs,
-			},
+			Languages:  languageDocs,
 			Menus:      map[string]interface{}{"menus": map[string]interface{}{}},
 			Params:     buildParamsDoc(params),
 			Permalinks: map[string]interface{}{"permalinks": map[string]interface{}{}},
@@ -573,14 +571,13 @@ func buildSynthesizedHugoConfig(wd string, tc *render.TenantBuildConfig, categor
 	if perLang, ok := menus[singleLang]; ok && len(perLang) > 0 {
 		languageEntry["menus"] = menusToHugo(perLang)
 	}
+	cfg["languages"] = map[string]interface{}{
+		singleLang: languageEntry,
+	}
 	return &synthesizedHugoConfig{
 		Root: cfg,
 		Hugo: buildHugoDefaultDoc(baseURL, title, theme, defaultLang, params, perPageOrDefault(tc)),
-		Languages: map[string]interface{}{
-			"languages": map[string]interface{}{
-				singleLang: languageEntry,
-			},
-		},
+		Languages:  map[string]interface{}{singleLang: languageEntry},
 		Menus:      map[string]interface{}{"menus": cfg["menus"]},
 		Params:     buildParamsDoc(params),
 		Permalinks: map[string]interface{}{"permalinks": map[string]interface{}{}},

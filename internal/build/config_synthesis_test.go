@@ -80,7 +80,6 @@ func TestExportToHugoWritesConfigDefaultFiles(t *testing.T) {
 		"pagerSize: 12",
 	)
 	assertContains(filepath.Join(configDir, "languages.yaml"),
-		"languages:",
 		"zh:",
 		"en:",
 	)
@@ -132,6 +131,8 @@ func TestExportToHugoUsesLocalizedDefaultLanguageInRootConfig(t *testing.T) {
 		"defaultContentLanguage: zh-cn",
 		"languageCode: zh-cn",
 		"locale: zh-cn",
+		"languages:",
+		"zh-cn:",
 	)
 	assertContains(filepath.Join(workDir, "config", "_default", "languages.yaml"),
 		"zh-cn:",
