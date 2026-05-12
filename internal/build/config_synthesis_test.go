@@ -93,3 +93,47 @@ func TestExportToHugoWritesConfigDefaultFiles(t *testing.T) {
 		"path: active",
 	)
 }
+
+func TestExportToHugoUsesLocalizedDefaultLanguageInRootConfig(t *testing.T) {
+	t.Parallel()
+
+	workDir := t.TempDir()
+	opts := ExportOptions{
+		WorkDir: workDir,
+		TenantCfg: &render.TenantBuildConfig{
+			Slug:      "localized-root",
+			Name:      "Localized Root",
+			Language:  "zh",
+			ThemeName: "PaperMod",
+			Settings:  `{"localization":{"enabled":true,"supported_languages":["zh-cn"],"default_language":"zh-cn"}}`,
+		},
+		PlatformData: PlatformData{TenantSlug: "localized-root"},
+	}
+
+	if err := ExportToHugo(opts); err != nil {
+		t.Fatalf("ExportToHugo: %v", err)
+	}
+
+	assertContains := func(path string, parts ...string) {
+		t.Helper()
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		text := string(body)
+		for _, part := range parts {
+			if !strings.Contains(text, part) {
+				t.Fatalf("%s missing %q\n%s", path, part, text)
+			}
+		}
+	}
+
+	assertContains(filepath.Join(workDir, "config.yaml"),
+		"defaultContentLanguage: zh-cn",
+		"languageCode: zh-cn",
+		"locale: zh-cn",
+	)
+	assertContains(filepath.Join(workDir, "config", "_default", "languages.yaml"),
+		"zh-cn:",
+	)
+}

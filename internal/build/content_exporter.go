@@ -339,6 +339,11 @@ func buildSynthesizedHugoConfig(wd string, tc *render.TenantBuildConfig, categor
 	if lang == "" {
 		lang = "zh"
 	}
+	siteLangs, defaultLang, langPrefix := resolveSiteLanguages(tc, lang)
+	rootLang := defaultLang
+	if rootLang == "" {
+		rootLang = lang
+	}
 	title := "My Site"
 	theme := ""
 	if tc != nil {
@@ -439,12 +444,12 @@ func buildSynthesizedHugoConfig(wd string, tc *render.TenantBuildConfig, categor
 		"baseURL": baseURL,
 		"title":   title,
 		// defaultContentLanguage drives .Site.Language.Lang → <html lang="…">.
-		"defaultContentLanguage": lang,
+		"defaultContentLanguage": rootLang,
 		// languageCode was deprecated in Hugo v0.158 and removed in v0.160+.
 		// locale is the replacement. We write both so the config works on
 		// Hugo ≥ 0.92 (languageCode) and ≥ 0.158 (locale).
-		"languageCode": lang,
-		"locale":       lang,
+		"languageCode": rootLang,
+		"locale":       rootLang,
 		"params":       params,
 		// Taxonomy URL configuration:
 		// Using plural form for both key and value so Hugo generates
@@ -473,13 +478,12 @@ func buildSynthesizedHugoConfig(wd string, tc *render.TenantBuildConfig, categor
 	// Also expose it in params so themes can use {{ .Site.Params.lang }}
 	// alongside the native {{ .Site.Language.Lang }}.
 	if lang != "" {
-		params["lang"] = lang
+		params["lang"] = rootLang
 	}
 
 	// ── Multi-language menus ──────────────────────────────────────────────
 	// Resolve site languages from tc.Settings.localization. Single-language
 	// sites collapse to a single-key map.
-	siteLangs, defaultLang, langPrefix := resolveSiteLanguages(tc, lang)
 	hasCategories := len(categories) > 0
 
 	// Convert CategoryMeta to CategoryMenuEntry for menu builder.
