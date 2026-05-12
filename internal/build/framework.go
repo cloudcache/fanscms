@@ -389,6 +389,22 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 		} else {
 			req.Log("[framework] cfg> (not found: " + err.Error() + ")")
 		}
+		req.Log("[framework] --- config/_default/hugo.yaml ---")
+		if cfgBytes, err := os.ReadFile(filepath.Join(hugoWorkspace, "config", "_default", "hugo.yaml")); err == nil {
+			for _, line := range strings.Split(string(cfgBytes), "\n") {
+				req.Log("[framework] hugo_cfg> " + line)
+			}
+		} else {
+			req.Log("[framework] hugo_cfg> (not found: " + err.Error() + ")")
+		}
+		req.Log("[framework] --- config/_default/languages.yaml ---")
+		if cfgBytes, err := os.ReadFile(filepath.Join(hugoWorkspace, "config", "_default", "languages.yaml")); err == nil {
+			for _, line := range strings.Split(string(cfgBytes), "\n") {
+				req.Log("[framework] lang_cfg> " + line)
+			}
+		} else {
+			req.Log("[framework] lang_cfg> (not found: " + err.Error() + ")")
+		}
 		req.Log("[framework] --- workspace tree (depth 3) ---")
 		logDirTree(req.Log, hugoWorkspace, hugoWorkspace, 0, 3)
 	}
