@@ -86,6 +86,16 @@ type MenuBuildOptions struct {
 	// items. Maps lang → key → text. When the lookup misses we fall back
 	// to a built-in default label table (§4.3.4).
 	I18n map[string]map[string]string
+	// InjectSystemMenuItems appends platform-managed entries such as login,
+	// register, account, and language switches to the main menu. Themes
+	// render these like any other menu item, so no extra system CSS is
+	// required.
+	InjectSystemMenuItems bool
+	// LoginURL / RegisterURL / AccountURL are the platform entrypoints
+	// exposed through the injected system menu items.
+	LoginURL    string
+	RegisterURL string
+	AccountURL  string
 }
 
 // CategoryMenuEntry is the minimal category info needed for auto-menu
@@ -157,7 +167,7 @@ func BuildAllMenus(rawSettings string, opts MenuBuildOptions) (
 		for _, lang := range opts.SiteLangs {
 			items, source := resolveMenuForLang(menuName, lang, perLang, hasMenu, opts)
 			if items != nil {
-				out[lang][menuName] = items
+				out[lang][menuName] = withInjectedSystemMenuItems(menuName, lang, items, opts)
 				prov[lang][menuName] = source
 			}
 		}
@@ -278,6 +288,97 @@ func autoConstructMainMenu(lang string, opts MenuBuildOptions) []MenuItem {
 	return items
 }
 
+func withInjectedSystemMenuItems(menuName, lang string, items []MenuItem, opts MenuBuildOptions) []MenuItem {
+	if menuName != "main" || !opts.InjectSystemMenuItems {
+		return items
+	}
+	return appendSystemMenuItems(lang, items, opts)
+}
+
+func appendSystemMenuItems(lang string, items []MenuItem, opts MenuBuildOptions) []MenuItem {
+	out := append([]MenuItem(nil), items...)
+
+	addIfMissing := func(item MenuItem) {
+		if strings.TrimSpace(item.URL) == "" {
+			return
+		}
+		for _, existing := range out {
+			if sameMenuURL(existing.URL, item.URL) {
+				return
+			}
+		}
+		out = append(out, item)
+	}
+
+	addIfMissing(MenuItem{
+		Name:   menuLabel(lang, "login", opts.I18n),
+		URL:    opts.LoginURL,
+		Weight: 900,
+		Params: map[string]interface{}{"system_menu": true, "system_menu_key": "login"},
+	})
+	addIfMissing(MenuItem{
+		Name:   menuLabel(lang, "register", opts.I18n),
+		URL:    opts.RegisterURL,
+		Weight: 910,
+		Params: map[string]interface{}{"system_menu": true, "system_menu_key": "register"},
+	})
+	addIfMissing(MenuItem{
+		Name:   menuLabel(lang, "account", opts.I18n),
+		URL:    opts.AccountURL,
+		Weight: 920,
+		Params: map[string]interface{}{"system_menu": true, "system_menu_key": "account"},
+	})
+
+	if len(opts.SiteLangs) > 1 {
+		weight := 980
+		for _, targetLang := range opts.SiteLangs {
+			if strings.EqualFold(strings.TrimSpace(targetLang), strings.TrimSpace(lang)) {
+				continue
+			}
+			addIfMissing(MenuItem{
+				Name:   languageDisplayName(targetLang),
+				URL:    joinMenuURLPrefix(opts.LangPrefix(targetLang)),
+				Weight: weight,
+				Params: map[string]interface{}{"system_menu": true, "system_menu_key": "language", "language": targetLang},
+			})
+			weight++
+		}
+	}
+
+	return out
+}
+
+func joinMenuURLPrefix(prefix string) string {
+	prefix = strings.TrimSpace(prefix)
+	switch prefix {
+	case "", "/":
+		return "/"
+	default:
+		if !strings.HasPrefix(prefix, "/") {
+			prefix = "/" + prefix
+		}
+		return strings.TrimRight(prefix, "/") + "/"
+	}
+}
+
+func sameMenuURL(a, b string) bool {
+	return normalizeMenuURL(a) == normalizeMenuURL(b)
+}
+
+func normalizeMenuURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if raw == "/" {
+		return "/"
+	}
+	if strings.HasSuffix(raw, "/") {
+		raw = strings.TrimRight(raw, "/")
+	}
+	return raw
+}
+
 // menuLabel resolves the localised label for a key, falling back through:
 //
 //  1. opts.I18n[lang][key]
@@ -308,14 +409,14 @@ func menuLabel(lang, key string, dict map[string]map[string]string) string {
 // the merged i18n dictionary nor the theme has a translation. Kept tight
 // (only auto-menu keys) — full i18n bundle lives in pkg/build/fallback/i18n.
 var builtinMenuLabels = map[string]map[string]string{
-	"zh": {"home": "首页", "posts": "文章", "categories": "分类", "tags": "标签", "about": "关于", "more": "更多"},
-	"en": {"home": "Home", "posts": "Posts", "categories": "Categories", "tags": "Tags", "about": "About", "more": "More"},
-	"ja": {"home": "ホーム", "posts": "投稿", "categories": "カテゴリ", "tags": "タグ", "about": "概要", "more": "もっと"},
-	"ko": {"home": "홈", "posts": "게시물", "categories": "카테고리", "tags": "태그", "about": "소개", "more": "더보기"},
-	"es": {"home": "Inicio", "posts": "Publicaciones", "categories": "Categorías", "tags": "Etiquetas", "about": "Acerca de", "more": "Más"},
-	"fr": {"home": "Accueil", "posts": "Articles", "categories": "Catégories", "tags": "Étiquettes", "about": "À propos", "more": "Plus"},
-	"de": {"home": "Startseite", "posts": "Beiträge", "categories": "Kategorien", "tags": "Schlagwörter", "about": "Über", "more": "Mehr"},
-	"ru": {"home": "Главная", "posts": "Статьи", "categories": "Категории", "tags": "Теги", "about": "О проекте", "more": "Ещё"},
+	"zh": {"home": "首页", "posts": "文章", "categories": "分类", "tags": "标签", "about": "关于", "more": "更多", "login": "登录", "register": "注册", "account": "账户"},
+	"en": {"home": "Home", "posts": "Posts", "categories": "Categories", "tags": "Tags", "about": "About", "more": "More", "login": "Login", "register": "Register", "account": "Account"},
+	"ja": {"home": "ホーム", "posts": "投稿", "categories": "カテゴリ", "tags": "タグ", "about": "概要", "more": "もっと", "login": "ログイン", "register": "登録", "account": "アカウント"},
+	"ko": {"home": "홈", "posts": "게시물", "categories": "카테고리", "tags": "태그", "about": "소개", "more": "더보기", "login": "로그인", "register": "가입", "account": "계정"},
+	"es": {"home": "Inicio", "posts": "Publicaciones", "categories": "Categorías", "tags": "Etiquetas", "about": "Acerca de", "more": "Más", "login": "Iniciar sesión", "register": "Registrarse", "account": "Cuenta"},
+	"fr": {"home": "Accueil", "posts": "Articles", "categories": "Catégories", "tags": "Étiquettes", "about": "À propos", "more": "Plus", "login": "Connexion", "register": "Inscription", "account": "Compte"},
+	"de": {"home": "Startseite", "posts": "Beiträge", "categories": "Kategorien", "tags": "Schlagwörter", "about": "Über", "more": "Mehr", "login": "Anmelden", "register": "Registrieren", "account": "Konto"},
+	"ru": {"home": "Главная", "posts": "Статьи", "categories": "Категории", "tags": "Теги", "about": "О проекте", "more": "Ещё", "login": "Войти", "register": "Регистрация", "account": "Аккаунт"},
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -306,11 +306,15 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 				}
 			}
 			menus, prov, _ := BuildAllMenus(settings, MenuBuildOptions{
-				SiteLangs:     siteLangs,
-				DefaultLang:   defaultLang,
-				LangPrefix:    langPrefix,
-				HasCategories: hasCategories,
-				Categories:    menuCats,
+				SiteLangs:             siteLangs,
+				DefaultLang:           defaultLang,
+				LangPrefix:            langPrefix,
+				HasCategories:         hasCategories,
+				Categories:            menuCats,
+				InjectSystemMenuItems: true,
+				LoginURL:              defaultPlatformURL(req.PlatformData.LoginURL, "/_cms/login"),
+				RegisterURL:           defaultPlatformURL(req.PlatformData.RegisterURL, "/_cms/register"),
+				AccountURL:            "/_cms/account",
 			})
 			workLayouts := scanThemeLayouts(plan.OverlaySourceDir)
 			themeLayouts := scanThemeLayouts(themeDirForInject)

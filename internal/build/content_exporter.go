@@ -180,7 +180,7 @@ func ExportToHugo(opts ExportOptions) error {
 
 	// 1. config.yaml + config/_default/*
 	if !shouldSkipConfigSynthesis(opts) {
-		if err := writeHugoConfig(wd, tc, opts.Categories); err != nil {
+		if err := writeHugoConfig(wd, tc, opts.Categories, opts.PlatformData); err != nil {
 			return fmt.Errorf("write config.yaml: %w", err)
 		}
 	}
@@ -314,12 +314,20 @@ func dirHasAnyFiles(root string) bool {
 	return false
 }
 
+func defaultPlatformURL(value, fallback string) string {
+	value = strings.TrimSpace(value)
+	if value != "" {
+		return value
+	}
+	return fallback
+}
+
 // ---------------------------------------------------------------------------
 // Hugo config.yaml
 // ---------------------------------------------------------------------------
 
-func writeHugoConfig(wd string, tc *render.TenantBuildConfig, categories []CategoryMeta) error {
-	cfg, err := buildSynthesizedHugoConfig(wd, tc, categories)
+func writeHugoConfig(wd string, tc *render.TenantBuildConfig, categories []CategoryMeta, platformData PlatformData) error {
+	cfg, err := buildSynthesizedHugoConfig(wd, tc, categories, platformData)
 	if err != nil {
 		return err
 	}
@@ -334,7 +342,7 @@ func writeHugoConfig(wd string, tc *render.TenantBuildConfig, categories []Categ
 	return writeConfigDefaults(wd, cfg)
 }
 
-func buildSynthesizedHugoConfig(wd string, tc *render.TenantBuildConfig, categories []CategoryMeta) (*synthesizedHugoConfig, error) {
+func buildSynthesizedHugoConfig(wd string, tc *render.TenantBuildConfig, categories []CategoryMeta, platformData PlatformData) (*synthesizedHugoConfig, error) {
 	lang := safeStr(tc, func(t *render.TenantBuildConfig) string { return t.Language })
 	if lang == "" {
 		lang = "zh"
@@ -502,11 +510,15 @@ func buildSynthesizedHugoConfig(wd string, tc *render.TenantBuildConfig, categor
 	menus, _, err := BuildAllMenus(
 		safeStr(tc, func(t *render.TenantBuildConfig) string { return t.Settings }),
 		MenuBuildOptions{
-			SiteLangs:     siteLangs,
-			DefaultLang:   defaultLang,
-			LangPrefix:    langPrefix,
-			HasCategories: hasCategories,
-			Categories:    menuCats,
+			SiteLangs:             siteLangs,
+			DefaultLang:           defaultLang,
+			LangPrefix:            langPrefix,
+			HasCategories:         hasCategories,
+			Categories:            menuCats,
+			InjectSystemMenuItems: true,
+			LoginURL:              defaultPlatformURL(platformData.LoginURL, "/_cms/login"),
+			RegisterURL:           defaultPlatformURL(platformData.RegisterURL, "/_cms/register"),
+			AccountURL:            "/_cms/account",
 		},
 	)
 	if err != nil {
@@ -541,8 +553,8 @@ func buildSynthesizedHugoConfig(wd string, tc *render.TenantBuildConfig, categor
 		cfg["languages"] = langsBlock
 		cfg["defaultContentLanguage"] = defaultLang
 		return &synthesizedHugoConfig{
-			Root: cfg,
-			Hugo: buildHugoDefaultDoc(baseURL, title, theme, defaultLang, params, perPageOrDefault(tc)),
+			Root:       cfg,
+			Hugo:       buildHugoDefaultDoc(baseURL, title, theme, defaultLang, params, perPageOrDefault(tc)),
 			Languages:  languageDocs,
 			Menus:      map[string]interface{}{},
 			Params:     buildParamsDoc(params),
@@ -575,8 +587,8 @@ func buildSynthesizedHugoConfig(wd string, tc *render.TenantBuildConfig, categor
 		singleLang: languageEntry,
 	}
 	return &synthesizedHugoConfig{
-		Root: cfg,
-		Hugo: buildHugoDefaultDoc(baseURL, title, theme, defaultLang, params, perPageOrDefault(tc)),
+		Root:       cfg,
+		Hugo:       buildHugoDefaultDoc(baseURL, title, theme, defaultLang, params, perPageOrDefault(tc)),
 		Languages:  map[string]interface{}{singleLang: languageEntry},
 		Menus:      cfg["menus"].(map[string]interface{}),
 		Params:     buildParamsDoc(params),

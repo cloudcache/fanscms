@@ -30,11 +30,23 @@ var errSiteLockedWorkspace = errors.New("site locked workspace")
 type workspaceTemplateContext struct {
 	tenantID            uint64
 	slug                string
+	themeMode           string
 	themeName           string
 	revisionID          uint64
 	parentRevisionID    *uint64
 	overlayLayoutsDir   string
 	fallbackLayoutsDirs []string
+}
+
+type editorContextPayload struct {
+	Scope            string  `json:"scope"`
+	TenantID         uint64  `json:"tenant_id,omitempty"`
+	TenantSlug       string  `json:"tenant_slug,omitempty"`
+	ThemeMode        string  `json:"theme_mode"`
+	ThemeName        string  `json:"theme_name"`
+	RevisionID       uint64  `json:"revision_id,omitempty"`
+	ParentRevisionID *uint64 `json:"parent_revision_id,omitempty"`
+	EditorTarget     string  `json:"editor_target"`
 }
 
 // ThemeHandler exposes admin API endpoints for theme management.
@@ -65,19 +77,34 @@ func (h *ThemeHandler) RegisterRoutes(admin *gin.RouterGroup) {
 	admin.PUT("/themes/active", h.SetActiveTheme)
 	admin.POST("/themes/upload", h.UploadTheme)
 	admin.DELETE("/themes/:dir_name", h.DeleteTheme)
+	admin.GET("/template-context", h.AdminTemplateContext)
 	admin.GET("/templates/*path", h.ReadTemplate)
 	admin.PUT("/templates/*path", h.WriteTemplate)
+	admin.GET("/data-context", h.AdminDataContext)
+	admin.GET("/data-tree", h.AdminDataTree)
+	admin.GET("/data-files/*path", h.AdminReadDataFile)
+	admin.PUT("/data-files/*path", h.AdminWriteDataFile)
 
 	// Admin: manage any tenant's templates
+	admin.GET("/tenants/:id/template-context", h.AdminTenantTemplateContext)
 	admin.GET("/tenants/:id/template-tree", h.AdminTenantTemplateTree)
 	admin.GET("/tenants/:id/templates/*path", h.AdminReadTenantTemplate)
 	admin.PUT("/tenants/:id/templates/*path", h.AdminWriteTenantTemplate)
+	admin.GET("/tenants/:id/data-context", h.AdminTenantDataContext)
+	admin.GET("/tenants/:id/data-tree", h.AdminTenantDataTree)
+	admin.GET("/tenants/:id/data-files/*path", h.AdminReadTenantDataFile)
+	admin.PUT("/tenants/:id/data-files/*path", h.AdminWriteTenantDataFile)
 }
 
 func (h *ThemeHandler) RegisterCreatorRoutes(creator *gin.RouterGroup) {
+	creator.GET("/template-context", h.CreatorTemplateContext)
 	creator.GET("/template-tree", h.CreatorTemplateTree)
 	creator.GET("/templates/*path", h.CreatorReadTemplate)
 	creator.PUT("/templates/*path", h.CreatorWriteTemplate)
+	creator.GET("/data-context", h.CreatorDataContext)
+	creator.GET("/data-tree", h.CreatorDataTree)
+	creator.GET("/data-files/*path", h.CreatorReadDataFile)
+	creator.PUT("/data-files/*path", h.CreatorWriteDataFile)
 }
 
 // ListThemes returns all themes: filesystem platform themes + database marketplace themes.
@@ -536,6 +563,78 @@ func (h *ThemeHandler) WriteTemplate(c *gin.Context) {
 	response.Success(c, gin.H{"path": relPath})
 }
 
+func (h *ThemeHandler) AdminTemplateContext(c *gin.Context) {
+	activeTheme := strings.TrimSpace(h.manager.active)
+	if activeTheme == "" {
+		activeTheme = "default"
+	}
+	response.Success(c, editorContextPayload{
+		Scope:        "platform",
+		ThemeMode:    "platform",
+		ThemeName:    activeTheme,
+		EditorTarget: "platform theme workspace source",
+	})
+}
+
+func (h *ThemeHandler) AdminDataContext(c *gin.Context) {
+	activeTheme := strings.TrimSpace(h.manager.active)
+	if activeTheme == "" {
+		activeTheme = "default"
+	}
+	response.Success(c, editorContextPayload{
+		Scope:        "platform",
+		ThemeMode:    "platform",
+		ThemeName:    activeTheme,
+		EditorTarget: "platform theme data",
+	})
+}
+
+func (h *ThemeHandler) AdminDataTree(c *gin.Context) {
+	dataDir := filepath.Join(h.manager.GetThemePath(), "data")
+	files, err := collectWorkspaceFiles(dataDir)
+	if err != nil {
+		response.InternalError(c, "failed to list data files")
+		return
+	}
+	response.Success(c, files)
+}
+
+func (h *ThemeHandler) AdminReadDataFile(c *gin.Context) {
+	relPath := strings.TrimPrefix(c.Param("path"), "/")
+	if relPath == "" {
+		response.BadRequest(c, "data path required")
+		return
+	}
+	dataDir := filepath.Join(h.manager.GetThemePath(), "data")
+	data, err := readWorkspaceFile(relPath, dataDir)
+	if err != nil {
+		response.NotFound(c, "data file not found: "+relPath)
+		return
+	}
+	response.Success(c, gin.H{"path": relPath, "content": string(data)})
+}
+
+func (h *ThemeHandler) AdminWriteDataFile(c *gin.Context) {
+	relPath := strings.TrimPrefix(c.Param("path"), "/")
+	if relPath == "" {
+		response.BadRequest(c, "data path required")
+		return
+	}
+	var body struct {
+		Content string `json:"content" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		response.BadRequest(c, "missing content")
+		return
+	}
+	dataDir := filepath.Join(h.manager.GetThemePath(), "data")
+	if err := writeWorkspaceFile(dataDir, relPath, body.Content); err != nil {
+		response.InternalError(c, "failed to write data file")
+		return
+	}
+	response.Success(c, gin.H{"path": relPath})
+}
+
 // ─────────────────────────── Admin: Tenant Template Editing ───────────────────────────
 
 // resolveTenantInfo looks up the tenant identified by the :id URL param and returns
@@ -571,6 +670,46 @@ func (h *ThemeHandler) resolveTenantInfo(c *gin.Context) (slug, themeName string
 	return result.Slug, result.ThemeName, true
 }
 
+type tenantEditorBinding struct {
+	TenantID  uint64 `gorm:"column:tenant_id"`
+	Slug      string `gorm:"column:slug"`
+	ThemeMode string `gorm:"column:theme_mode"`
+	ThemeName string `gorm:"column:theme_name"`
+}
+
+func (h *ThemeHandler) resolveTenantEditorBinding(c *gin.Context) (*tenantEditorBinding, bool) {
+	tenantID := c.Param("id")
+	if tenantID == "" {
+		response.BadRequest(c, "missing tenant id")
+		return nil, false
+	}
+	if h.db == nil {
+		response.InternalError(c, "database not available")
+		return nil, false
+	}
+	var row tenantEditorBinding
+	err := h.db.Raw(`
+		SELECT t.id AS tenant_id,
+		       t.slug,
+		       COALESCE(tc.theme_mode, 'platform') AS theme_mode,
+		       COALESCE(tc.theme_name, 'default') AS theme_name
+		FROM tenants t
+		LEFT JOIN tenant_theme_config tc ON tc.tenant_id = t.id
+		WHERE t.id = ? AND t.deleted_at IS NULL
+		LIMIT 1`, tenantID).Scan(&row).Error
+	if err != nil || row.TenantID == 0 || row.Slug == "" {
+		response.NotFound(c, "tenant not found")
+		return nil, false
+	}
+	if row.ThemeMode == "" {
+		row.ThemeMode = "platform"
+	}
+	if row.ThemeName == "" {
+		row.ThemeName = "default"
+	}
+	return &row, true
+}
+
 // resolveTenantThemeDir looks up the tenant's active theme and returns its layouts path.
 // Uses tenantFS to resolve per-tenant theme directory with fallback to platform base.
 // Suitable for READ operations only — use resolveTenantInfo + CoW for WRITE operations.
@@ -595,17 +734,16 @@ func (h *ThemeHandler) resolveTenantThemeDir(c *gin.Context) (layoutsDir string,
 
 // AdminTenantTemplateTree returns the template file tree for a specific tenant's active theme.
 func (h *ThemeHandler) AdminTenantTemplateTree(c *gin.Context) {
-	slug, themeName, ok := h.resolveTenantInfo(c)
+	row, ok := h.resolveTenantEditorBinding(c)
 	if !ok {
 		return
 	}
-	tenantID := parseUint64(c.Param("id"))
 	editorID, ok := middleware.GetUserID(c)
 	if !ok {
 		response.Unauthorized(c, "未认证")
 		return
 	}
-	ctx, err := h.ensureWorkspaceTemplateContext(c, tenantID, slug, themeName, editorID)
+	ctx, err := h.ensureWorkspaceTemplateContext(c, row.TenantID, row.Slug, row.ThemeMode, row.ThemeName, editorID)
 	if err != nil {
 		h.respondTemplateContextError(c, err)
 		return
@@ -618,19 +756,45 @@ func (h *ThemeHandler) AdminTenantTemplateTree(c *gin.Context) {
 	response.Success(c, files)
 }
 
-// AdminReadTenantTemplate reads a template file from a specific tenant's active theme.
-func (h *ThemeHandler) AdminReadTenantTemplate(c *gin.Context) {
-	slug, themeName, ok := h.resolveTenantInfo(c)
+func (h *ThemeHandler) AdminTenantTemplateContext(c *gin.Context) {
+	row, ok := h.resolveTenantEditorBinding(c)
 	if !ok {
 		return
 	}
-	tenantID := parseUint64(c.Param("id"))
 	editorID, ok := middleware.GetUserID(c)
 	if !ok {
 		response.Unauthorized(c, "未认证")
 		return
 	}
-	ctx, err := h.ensureWorkspaceTemplateContext(c, tenantID, slug, themeName, editorID)
+	ctx, err := h.ensureWorkspaceTemplateContext(c, row.TenantID, row.Slug, row.ThemeMode, row.ThemeName, editorID)
+	if err != nil {
+		h.respondTemplateContextError(c, err)
+		return
+	}
+	response.Success(c, editorContextPayload{
+		Scope:            "tenant",
+		TenantID:         row.TenantID,
+		TenantSlug:       row.Slug,
+		ThemeMode:        row.ThemeMode,
+		ThemeName:        row.ThemeName,
+		RevisionID:       ctx.revisionID,
+		ParentRevisionID: ctx.parentRevisionID,
+		EditorTarget:     "workspace overlay",
+	})
+}
+
+// AdminReadTenantTemplate reads a template file from a specific tenant's active theme.
+func (h *ThemeHandler) AdminReadTenantTemplate(c *gin.Context) {
+	row, ok := h.resolveTenantEditorBinding(c)
+	if !ok {
+		return
+	}
+	editorID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	ctx, err := h.ensureWorkspaceTemplateContext(c, row.TenantID, row.Slug, row.ThemeMode, row.ThemeName, editorID)
 	if err != nil {
 		h.respondTemplateContextError(c, err)
 		return
@@ -661,13 +825,8 @@ func (h *ThemeHandler) AdminReadTenantTemplate(c *gin.Context) {
 // admin edits from accidentally mutating the shared platform theme and affecting
 // all other tenants.
 func (h *ThemeHandler) AdminWriteTenantTemplate(c *gin.Context) {
-	slug, themeName, ok := h.resolveTenantInfo(c)
+	row, ok := h.resolveTenantEditorBinding(c)
 	if !ok {
-		return
-	}
-	tenantID := parseUint64(c.Param("id"))
-	if tenantID == 0 {
-		response.BadRequest(c, "missing tenant id")
 		return
 	}
 	editorID, ok := middleware.GetUserID(c)
@@ -690,7 +849,7 @@ func (h *ThemeHandler) AdminWriteTenantTemplate(c *gin.Context) {
 		return
 	}
 
-	ctx, err := h.ensureWorkspaceTemplateContext(c, tenantID, slug, themeName, editorID)
+	ctx, err := h.ensureWorkspaceTemplateContext(c, row.TenantID, row.Slug, row.ThemeMode, row.ThemeName, editorID)
 	if err != nil {
 		h.respondTemplateContextError(c, err)
 		return
@@ -703,8 +862,8 @@ func (h *ThemeHandler) AdminWriteTenantTemplate(c *gin.Context) {
 	response.Success(c, gin.H{"path": relPath})
 }
 
-func (h *ThemeHandler) CreatorTemplateTree(c *gin.Context) {
-	tenantID, slug, themeName, ok := h.resolveCreatorTenantInfo(c)
+func (h *ThemeHandler) AdminTenantDataContext(c *gin.Context) {
+	row, ok := h.resolveTenantEditorBinding(c)
 	if !ok {
 		return
 	}
@@ -713,7 +872,124 @@ func (h *ThemeHandler) CreatorTemplateTree(c *gin.Context) {
 		response.Unauthorized(c, "未认证")
 		return
 	}
-	ctx, err := h.ensureWorkspaceTemplateContext(c, tenantID, slug, themeName, editorID)
+	ctx, err := h.ensureWorkspaceTemplateContext(c, row.TenantID, row.Slug, row.ThemeMode, row.ThemeName, editorID)
+	if err != nil {
+		h.respondTemplateContextError(c, err)
+		return
+	}
+	response.Success(c, editorContextPayload{
+		Scope:            "tenant",
+		TenantID:         row.TenantID,
+		TenantSlug:       row.Slug,
+		ThemeMode:        row.ThemeMode,
+		ThemeName:        row.ThemeName,
+		RevisionID:       ctx.revisionID,
+		ParentRevisionID: ctx.parentRevisionID,
+		EditorTarget:     "workspace data overlay",
+	})
+}
+
+func (h *ThemeHandler) AdminTenantDataTree(c *gin.Context) {
+	row, ok := h.resolveTenantEditorBinding(c)
+	if !ok {
+		return
+	}
+	editorID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	ctx, err := h.ensureWorkspaceTemplateContext(c, row.TenantID, row.Slug, row.ThemeMode, row.ThemeName, editorID)
+	if err != nil {
+		h.respondTemplateContextError(c, err)
+		return
+	}
+	files, err := collectWorkspaceFiles(
+		filepath.Join(h.tenantFS.WorkspaceSourceDir(row.Slug, ctx.revisionID), "overlay", "data"),
+		buildWorkspaceDataFallbacks(h.tenantFS, row.Slug, row.ThemeName, ctx.revisionID, ctx.parentRevisionID)...,
+	)
+	if err != nil {
+		response.InternalError(c, "failed to list data files")
+		return
+	}
+	response.Success(c, files)
+}
+
+func (h *ThemeHandler) AdminReadTenantDataFile(c *gin.Context) {
+	row, ok := h.resolveTenantEditorBinding(c)
+	if !ok {
+		return
+	}
+	editorID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	ctx, err := h.ensureWorkspaceTemplateContext(c, row.TenantID, row.Slug, row.ThemeMode, row.ThemeName, editorID)
+	if err != nil {
+		h.respondTemplateContextError(c, err)
+		return
+	}
+	relPath := strings.TrimPrefix(c.Param("path"), "/")
+	if relPath == "" {
+		response.BadRequest(c, "data path required")
+		return
+	}
+	overlayDir := filepath.Join(h.tenantFS.WorkspaceSourceDir(row.Slug, ctx.revisionID), "overlay", "data")
+	data, err := readWorkspaceFile(relPath, overlayDir, buildWorkspaceDataFallbacks(h.tenantFS, row.Slug, row.ThemeName, ctx.revisionID, ctx.parentRevisionID)...)
+	if err != nil {
+		response.NotFound(c, "data file not found: "+relPath)
+		return
+	}
+	response.Success(c, gin.H{"path": relPath, "content": string(data)})
+}
+
+func (h *ThemeHandler) AdminWriteTenantDataFile(c *gin.Context) {
+	row, ok := h.resolveTenantEditorBinding(c)
+	if !ok {
+		return
+	}
+	editorID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	relPath := strings.TrimPrefix(c.Param("path"), "/")
+	if relPath == "" {
+		response.BadRequest(c, "data path required")
+		return
+	}
+	var body struct {
+		Content string `json:"content" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		response.BadRequest(c, "missing content")
+		return
+	}
+	ctx, err := h.ensureWorkspaceTemplateContext(c, row.TenantID, row.Slug, row.ThemeMode, row.ThemeName, editorID)
+	if err != nil {
+		h.respondTemplateContextError(c, err)
+		return
+	}
+	overlayDir := filepath.Join(h.tenantFS.WorkspaceSourceDir(row.Slug, ctx.revisionID), "overlay", "data")
+	if err := writeWorkspaceFile(overlayDir, relPath, body.Content); err != nil {
+		response.InternalError(c, "failed to write data file")
+		return
+	}
+	response.Success(c, gin.H{"path": relPath})
+}
+
+func (h *ThemeHandler) CreatorTemplateTree(c *gin.Context) {
+	tenantID, slug, themeMode, themeName, ok := h.resolveCreatorEditorBinding(c)
+	if !ok {
+		return
+	}
+	editorID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	ctx, err := h.ensureWorkspaceTemplateContext(c, tenantID, slug, themeMode, themeName, editorID)
 	if err != nil {
 		h.respondTemplateContextError(c, err)
 		return
@@ -726,8 +1002,8 @@ func (h *ThemeHandler) CreatorTemplateTree(c *gin.Context) {
 	response.Success(c, files)
 }
 
-func (h *ThemeHandler) CreatorReadTemplate(c *gin.Context) {
-	tenantID, slug, themeName, ok := h.resolveCreatorTenantInfo(c)
+func (h *ThemeHandler) CreatorTemplateContext(c *gin.Context) {
+	tenantID, slug, themeMode, themeName, ok := h.resolveCreatorEditorBinding(c)
 	if !ok {
 		return
 	}
@@ -736,7 +1012,34 @@ func (h *ThemeHandler) CreatorReadTemplate(c *gin.Context) {
 		response.Unauthorized(c, "未认证")
 		return
 	}
-	ctx, err := h.ensureWorkspaceTemplateContext(c, tenantID, slug, themeName, editorID)
+	ctx, err := h.ensureWorkspaceTemplateContext(c, tenantID, slug, themeMode, themeName, editorID)
+	if err != nil {
+		h.respondTemplateContextError(c, err)
+		return
+	}
+	response.Success(c, editorContextPayload{
+		Scope:            "tenant",
+		TenantID:         tenantID,
+		TenantSlug:       slug,
+		ThemeMode:        themeMode,
+		ThemeName:        themeName,
+		RevisionID:       ctx.revisionID,
+		ParentRevisionID: ctx.parentRevisionID,
+		EditorTarget:     "workspace overlay",
+	})
+}
+
+func (h *ThemeHandler) CreatorReadTemplate(c *gin.Context) {
+	tenantID, slug, themeMode, themeName, ok := h.resolveCreatorEditorBinding(c)
+	if !ok {
+		return
+	}
+	editorID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	ctx, err := h.ensureWorkspaceTemplateContext(c, tenantID, slug, themeMode, themeName, editorID)
 	if err != nil {
 		h.respondTemplateContextError(c, err)
 		return
@@ -755,7 +1058,7 @@ func (h *ThemeHandler) CreatorReadTemplate(c *gin.Context) {
 }
 
 func (h *ThemeHandler) CreatorWriteTemplate(c *gin.Context) {
-	tenantID, slug, themeName, ok := h.resolveCreatorTenantInfo(c)
+	tenantID, slug, themeMode, themeName, ok := h.resolveCreatorEditorBinding(c)
 	if !ok {
 		return
 	}
@@ -776,7 +1079,7 @@ func (h *ThemeHandler) CreatorWriteTemplate(c *gin.Context) {
 		response.BadRequest(c, "missing content")
 		return
 	}
-	ctx, err := h.ensureWorkspaceTemplateContext(c, tenantID, slug, themeName, editorID)
+	ctx, err := h.ensureWorkspaceTemplateContext(c, tenantID, slug, themeMode, themeName, editorID)
 	if err != nil {
 		h.respondTemplateContextError(c, err)
 		return
@@ -788,28 +1091,153 @@ func (h *ThemeHandler) CreatorWriteTemplate(c *gin.Context) {
 	response.Success(c, gin.H{"path": relPath})
 }
 
+func (h *ThemeHandler) CreatorDataContext(c *gin.Context) {
+	tenantID, slug, themeMode, themeName, ok := h.resolveCreatorEditorBinding(c)
+	if !ok {
+		return
+	}
+	editorID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	ctx, err := h.ensureWorkspaceTemplateContext(c, tenantID, slug, themeMode, themeName, editorID)
+	if err != nil {
+		h.respondTemplateContextError(c, err)
+		return
+	}
+	response.Success(c, editorContextPayload{
+		Scope:            "tenant",
+		TenantID:         tenantID,
+		TenantSlug:       slug,
+		ThemeMode:        themeMode,
+		ThemeName:        themeName,
+		RevisionID:       ctx.revisionID,
+		ParentRevisionID: ctx.parentRevisionID,
+		EditorTarget:     "workspace data overlay",
+	})
+}
+
+func (h *ThemeHandler) CreatorDataTree(c *gin.Context) {
+	tenantID, slug, themeMode, themeName, ok := h.resolveCreatorEditorBinding(c)
+	if !ok {
+		return
+	}
+	editorID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	ctx, err := h.ensureWorkspaceTemplateContext(c, tenantID, slug, themeMode, themeName, editorID)
+	if err != nil {
+		h.respondTemplateContextError(c, err)
+		return
+	}
+	files, err := collectWorkspaceFiles(
+		filepath.Join(h.tenantFS.WorkspaceSourceDir(slug, ctx.revisionID), "overlay", "data"),
+		buildWorkspaceDataFallbacks(h.tenantFS, slug, themeName, ctx.revisionID, ctx.parentRevisionID)...,
+	)
+	if err != nil {
+		response.InternalError(c, "failed to list data files")
+		return
+	}
+	response.Success(c, files)
+}
+
+func (h *ThemeHandler) CreatorReadDataFile(c *gin.Context) {
+	tenantID, slug, themeMode, themeName, ok := h.resolveCreatorEditorBinding(c)
+	if !ok {
+		return
+	}
+	editorID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	ctx, err := h.ensureWorkspaceTemplateContext(c, tenantID, slug, themeMode, themeName, editorID)
+	if err != nil {
+		h.respondTemplateContextError(c, err)
+		return
+	}
+	relPath := strings.TrimPrefix(c.Param("path"), "/")
+	if relPath == "" {
+		response.BadRequest(c, "data path required")
+		return
+	}
+	overlayDir := filepath.Join(h.tenantFS.WorkspaceSourceDir(slug, ctx.revisionID), "overlay", "data")
+	data, err := readWorkspaceFile(relPath, overlayDir, buildWorkspaceDataFallbacks(h.tenantFS, slug, themeName, ctx.revisionID, ctx.parentRevisionID)...)
+	if err != nil {
+		response.NotFound(c, "data file not found: "+relPath)
+		return
+	}
+	response.Success(c, gin.H{"path": relPath, "content": string(data)})
+}
+
+func (h *ThemeHandler) CreatorWriteDataFile(c *gin.Context) {
+	tenantID, slug, themeMode, themeName, ok := h.resolveCreatorEditorBinding(c)
+	if !ok {
+		return
+	}
+	editorID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	relPath := strings.TrimPrefix(c.Param("path"), "/")
+	if relPath == "" {
+		response.BadRequest(c, "data path required")
+		return
+	}
+	var body struct {
+		Content string `json:"content" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		response.BadRequest(c, "missing content")
+		return
+	}
+	ctx, err := h.ensureWorkspaceTemplateContext(c, tenantID, slug, themeMode, themeName, editorID)
+	if err != nil {
+		h.respondTemplateContextError(c, err)
+		return
+	}
+	overlayDir := filepath.Join(h.tenantFS.WorkspaceSourceDir(slug, ctx.revisionID), "overlay", "data")
+	if err := writeWorkspaceFile(overlayDir, relPath, body.Content); err != nil {
+		response.InternalError(c, "failed to write data file")
+		return
+	}
+	response.Success(c, gin.H{"path": relPath})
+}
+
 func parseUint64(raw string) uint64 {
 	v, _ := strconv.ParseUint(strings.TrimSpace(raw), 10, 64)
 	return v
 }
 
 func (h *ThemeHandler) resolveCreatorTenantInfo(c *gin.Context) (tenantID uint64, slug, themeName string, ok bool) {
+	tenantID, slug, _, themeName, ok = h.resolveCreatorEditorBinding(c)
+	return tenantID, slug, themeName, ok
+}
+
+func (h *ThemeHandler) resolveCreatorEditorBinding(c *gin.Context) (tenantID uint64, slug, themeMode, themeName string, ok bool) {
 	userID, ok := middleware.GetUserID(c)
 	if !ok {
 		response.Unauthorized(c, "未认证")
-		return 0, "", "", false
+		return 0, "", "", "", false
 	}
 	if h.db == nil {
 		response.InternalError(c, "database not available")
-		return 0, "", "", false
+		return 0, "", "", "", false
 	}
 	var result struct {
 		TenantID  uint64 `gorm:"column:tenant_id"`
 		Slug      string `gorm:"column:slug"`
+		ThemeMode string `gorm:"column:theme_mode"`
 		ThemeName string `gorm:"column:theme_name"`
 	}
 	err := h.db.Raw(`
-		SELECT t.id AS tenant_id, t.slug, COALESCE(tc.theme_name, 'default') AS theme_name
+		SELECT t.id AS tenant_id, t.slug,
+		       COALESCE(tc.theme_mode, 'platform') AS theme_mode,
+		       COALESCE(tc.theme_name, 'default') AS theme_name
 		FROM tenants t
 		LEFT JOIN tenant_theme_config tc ON tc.tenant_id = t.id
 		WHERE t.creator_id = ? AND t.deleted_at IS NULL
@@ -817,15 +1245,18 @@ func (h *ThemeHandler) resolveCreatorTenantInfo(c *gin.Context) (tenantID uint64
 		LIMIT 1`, userID).Scan(&result).Error
 	if err != nil || result.TenantID == 0 || result.Slug == "" {
 		response.NotFound(c, "tenant not found")
-		return 0, "", "", false
+		return 0, "", "", "", false
+	}
+	if result.ThemeMode == "" {
+		result.ThemeMode = "platform"
 	}
 	if result.ThemeName == "" {
 		result.ThemeName = "default"
 	}
-	return result.TenantID, result.Slug, result.ThemeName, true
+	return result.TenantID, result.Slug, result.ThemeMode, result.ThemeName, true
 }
 
-func (h *ThemeHandler) ensureWorkspaceTemplateContext(c *gin.Context, tenantID uint64, slug, themeName string, editorID uint64) (*workspaceTemplateContext, error) {
+func (h *ThemeHandler) ensureWorkspaceTemplateContext(c *gin.Context, tenantID uint64, slug, themeMode, themeName string, editorID uint64) (*workspaceTemplateContext, error) {
 	if h.workspace == nil || h.tenantFS == nil {
 		return nil, fmt.Errorf("workspace template editing unavailable")
 	}
@@ -849,6 +1280,7 @@ func (h *ThemeHandler) ensureWorkspaceTemplateContext(c *gin.Context, tenantID u
 	ctx := &workspaceTemplateContext{
 		tenantID:          tenantID,
 		slug:              slug,
+		themeMode:         themeMode,
 		themeName:         themeName,
 		revisionID:        rev.ID,
 		parentRevisionID:  rev.ParentRevisionID,
@@ -881,6 +1313,10 @@ func (h *ThemeHandler) respondTemplateContextError(c *gin.Context, err error) {
 }
 
 func collectTemplateFiles(overlayDir string, fallbacks ...string) ([]string, error) {
+	return collectWorkspaceFiles(overlayDir, fallbacks...)
+}
+
+func collectWorkspaceFiles(overlayDir string, fallbacks ...string) ([]string, error) {
 	seen := map[string]struct{}{}
 	ordered := []string{}
 	allDirs := append([]string{overlayDir}, fallbacks...)
@@ -921,6 +1357,10 @@ func collectTemplateFiles(overlayDir string, fallbacks ...string) ([]string, err
 }
 
 func readWorkspaceTemplateFile(relPath string, overlayDir string, fallbacks ...string) ([]byte, error) {
+	return readWorkspaceFile(relPath, overlayDir, fallbacks...)
+}
+
+func readWorkspaceFile(relPath string, overlayDir string, fallbacks ...string) ([]byte, error) {
 	relPath = filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(relPath), "/"))
 	if relPath == "" {
 		return nil, os.ErrNotExist
@@ -946,10 +1386,14 @@ func readWorkspaceTemplateFile(relPath string, overlayDir string, fallbacks ...s
 }
 
 func writeWorkspaceTemplateFile(overlayLayoutsDir, relPath, content string) error {
+	return writeWorkspaceFile(overlayLayoutsDir, relPath, content)
+}
+
+func writeWorkspaceFile(overlayLayoutsDir, relPath, content string) error {
 	overlayLayoutsDir = strings.TrimSpace(overlayLayoutsDir)
 	relPath = filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(relPath), "/"))
 	if overlayLayoutsDir == "" || relPath == "" {
-		return fmt.Errorf("template path required")
+		return fmt.Errorf("path required")
 	}
 	absPath := filepath.Join(overlayLayoutsDir, filepath.FromSlash(relPath))
 	if !strings.HasPrefix(filepath.Clean(absPath), filepath.Clean(overlayLayoutsDir)) {
@@ -959,6 +1403,21 @@ func writeWorkspaceTemplateFile(overlayLayoutsDir, relPath, content string) erro
 		return err
 	}
 	return os.WriteFile(absPath, []byte(content), 0o644)
+}
+
+func buildWorkspaceDataFallbacks(fs *tenantfs.Manager, slug, themeName string, revisionID uint64, parentRevisionID *uint64) []string {
+	fallbacks := make([]string, 0, 3)
+	if parentRevisionID != nil && *parentRevisionID > 0 {
+		parentRoot := fs.WorkspaceSourceDir(slug, *parentRevisionID)
+		fallbacks = append(fallbacks,
+			filepath.Join(parentRoot, "overlay", "data"),
+			filepath.Join(parentRoot, "base", "data"),
+		)
+	}
+	if themeName != "" {
+		fallbacks = append(fallbacks, filepath.Join(fs.ThemeDir(slug, themeName), "data"))
+	}
+	return uniqueExistingDirs(fallbacks)
 }
 
 func uniqueExistingDirs(paths []string) []string {

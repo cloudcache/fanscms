@@ -535,6 +535,17 @@ export interface NavigationItem {
   url: string;
 }
 
+export interface WorkspaceEditorContext {
+  scope: 'platform' | 'tenant';
+  tenant_id?: number;
+  tenant_slug?: string;
+  theme_mode: string;
+  theme_name: string;
+  revision_id?: number;
+  parent_revision_id?: number;
+  editor_target: string;
+}
+
 // ─────────────────────────── Creator Plans ───────────────────────────
 
 export interface PlanFeatures {

@@ -8,9 +8,14 @@ import (
 
 func TestBuildAllMenus_AutoMain(t *testing.T) {
 	out, prov, err := BuildAllMenus("", MenuBuildOptions{
-		SiteLangs:     []string{"zh", "en"},
-		DefaultLang:   "zh",
-		LangPrefix:    func(l string) string { if l == "zh" { return "" }; return "/" + l },
+		SiteLangs:   []string{"zh", "en"},
+		DefaultLang: "zh",
+		LangPrefix: func(l string) string {
+			if l == "zh" {
+				return ""
+			}
+			return "/" + l
+		},
 		HasCategories: true,
 		Categories: []CategoryMenuEntry{
 			{Name: "技术", Slug: "tech", ContentCount: 10},
@@ -213,6 +218,81 @@ func TestBuildAllMenus_MalformedJSONFallsBackToAuto(t *testing.T) {
 	}
 	if prov["zh"]["main"] != menuSourceAuto {
 		t.Errorf("provenance should be auto, got %v", prov["zh"]["main"])
+	}
+}
+
+func TestBuildAllMenus_InjectsSystemMenuItemsIntoAutoMain(t *testing.T) {
+	out, _, err := BuildAllMenus("", MenuBuildOptions{
+		SiteLangs:   []string{"zh", "en"},
+		DefaultLang: "zh",
+		LangPrefix: func(l string) string {
+			if l == "zh" {
+				return ""
+			}
+			return "/" + l
+		},
+		HasCategories:         false,
+		InjectSystemMenuItems: true,
+		LoginURL:              "/_cms/login",
+		RegisterURL:           "/_cms/register",
+		AccountURL:            "/_cms/account",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	zh := out["zh"]["main"]
+	if len(zh) != 6 {
+		t.Fatalf("zh main expected 6 items, got %d", len(zh))
+	}
+	if zh[2].URL != "/_cms/login" || zh[3].URL != "/_cms/register" || zh[4].URL != "/_cms/account" {
+		t.Fatalf("system auth items missing or out of order: %#v", zh)
+	}
+	if zh[5].URL != "/en/" || zh[5].Name != "English" {
+		t.Fatalf("expected zh menu to inject English switch, got %#v", zh[5])
+	}
+
+	en := out["en"]["main"]
+	if len(en) != 6 {
+		t.Fatalf("en main expected 6 items, got %d", len(en))
+	}
+	if en[5].URL != "/" || en[5].Name != "中文" {
+		t.Fatalf("expected en menu to inject zh switch, got %#v", en[5])
+	}
+}
+
+func TestBuildAllMenus_InjectsSystemMenuItemsIntoCreatorMainWithoutDupes(t *testing.T) {
+	settings := mustJSON(map[string]interface{}{
+		"navigation": map[string]interface{}{
+			"main": map[string]interface{}{
+				"zh": []map[string]interface{}{
+					{"name": "首页", "url": "/"},
+					{"name": "登录", "url": "/_cms/login"},
+				},
+			},
+		},
+	})
+	out, _, err := BuildAllMenus(settings, MenuBuildOptions{
+		SiteLangs:             []string{"zh"},
+		DefaultLang:           "zh",
+		InjectSystemMenuItems: true,
+		LoginURL:              "/_cms/login",
+		RegisterURL:           "/_cms/register",
+		AccountURL:            "/_cms/account",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := out["zh"]["main"]
+	if len(got) != 4 {
+		t.Fatalf("expected 4 items with login deduped, got %d", len(got))
+	}
+	wantURLs := []string{"/", "/_cms/login", "/_cms/register", "/_cms/account"}
+	for i, want := range wantURLs {
+		if got[i].URL != want {
+			t.Fatalf("item %d url = %q, want %q", i, got[i].URL, want)
+		}
 	}
 }
 

@@ -119,9 +119,14 @@ func (h *Handler) RegisterRoutes(
 	creatorGroup.GET("/themes/active/layouts", h.ListActiveThemeLayouts)
 
 	// --- Creator: Template Editing ---
+	creatorGroup.GET("/template-context", h.RequireCapability("action.template.read"), h.GetCreatorTemplateContext)
 	creatorGroup.GET("/template-tree", h.RequireCapability("action.template.read"), h.ListTemplateFiles)
 	creatorGroup.GET("/templates/*path", h.RequireCapability("action.template.read"), h.ReadCreatorTemplate)
 	creatorGroup.PUT("/templates/*path", h.RequireCapability("action.template.write"), h.WriteCreatorTemplate)
+	creatorGroup.GET("/data-context", h.RequireCapability("action.template.read"), h.GetCreatorDataContext)
+	creatorGroup.GET("/data-tree", h.RequireCapability("action.template.read"), h.ListCreatorDataFiles)
+	creatorGroup.GET("/data-files/*path", h.RequireCapability("action.template.read"), h.ReadCreatorDataFile)
+	creatorGroup.PUT("/data-files/*path", h.RequireCapability("action.template.write"), h.WriteCreatorDataFile)
 
 	// --- Public: Creator Sub-site ---
 	publicGroup.GET("/site/:slug", h.PublicGetSite)
@@ -1211,8 +1216,10 @@ func (h *Handler) getCreatorThemeDir(c *gin.Context) (layoutsDir string, ok bool
 type creatorWorkspaceTemplateContext struct {
 	tenantID            uint64
 	slug                string
+	themeMode           string
 	themeName           string
 	revisionID          uint64
+	parentRevisionID    *uint64
 	overlayLayoutsDir   string
 	fallbackLayoutsDirs []string
 }
@@ -1256,8 +1263,10 @@ func (h *Handler) getCreatorWorkspaceTemplateContext(c *gin.Context) (*creatorWo
 	ctx := &creatorWorkspaceTemplateContext{
 		tenantID:          tenant.ID,
 		slug:              tenant.Slug,
+		themeMode:         tenant.ThemeMode,
 		themeName:         themeName,
 		revisionID:        rev.ID,
+		parentRevisionID:  rev.ParentRevisionID,
 		overlayLayoutsDir: filepath.Join(h.tenantFS.WorkspaceSourceDir(tenant.Slug, rev.ID), "overlay", "layouts"),
 	}
 	fallbacks := []string{}
@@ -1369,6 +1378,69 @@ func uniqueTemplateDirs(paths []string) []string {
 	return out
 }
 
+func buildWorkspaceDataFallbacks(fs *tenantfs.Manager, slug, themeName string, parentRevisionID *uint64) []string {
+	fallbacks := make([]string, 0, 3)
+	if parentRevisionID != nil && *parentRevisionID > 0 {
+		parentRoot := fs.WorkspaceSourceDir(slug, *parentRevisionID)
+		fallbacks = append(fallbacks,
+			filepath.Join(parentRoot, "overlay", "data"),
+			filepath.Join(parentRoot, "base", "data"),
+		)
+	}
+	if themeName != "" {
+		fallbacks = append(fallbacks, filepath.Join(fs.ThemeDir(slug, themeName), "data"))
+	}
+	return uniqueTemplateDirs(fallbacks)
+}
+
+func collectWorkspaceFiles(overlayDir string, fallbacks ...string) ([]string, error) {
+	return collectWorkspaceTemplateFiles(overlayDir, fallbacks...)
+}
+
+func readWorkspaceFile(relPath, overlayDir string, fallbacks ...string) ([]byte, error) {
+	return readWorkspaceTemplateFile(relPath, overlayDir, fallbacks...)
+}
+
+func writeWorkspaceFile(overlayDir, relPath, content string) error {
+	return writeWorkspaceTemplateFile(overlayDir, relPath, content)
+}
+
+// GetCreatorTemplateContext returns the active theme/workspace context for template editing.
+func (h *Handler) GetCreatorTemplateContext(c *gin.Context) {
+	ctx, ok := h.getCreatorWorkspaceTemplateContext(c)
+	if !ok {
+		return
+	}
+	response.Success(c, gin.H{
+		"scope":              "tenant",
+		"tenant_id":          ctx.tenantID,
+		"tenant_slug":        ctx.slug,
+		"theme_mode":         ctx.themeMode,
+		"theme_name":         ctx.themeName,
+		"revision_id":        ctx.revisionID,
+		"parent_revision_id": ctx.parentRevisionID,
+		"editor_target":      "workspace overlay",
+	})
+}
+
+// GetCreatorDataContext returns the active theme/workspace context for data editing.
+func (h *Handler) GetCreatorDataContext(c *gin.Context) {
+	ctx, ok := h.getCreatorWorkspaceTemplateContext(c)
+	if !ok {
+		return
+	}
+	response.Success(c, gin.H{
+		"scope":              "tenant",
+		"tenant_id":          ctx.tenantID,
+		"tenant_slug":        ctx.slug,
+		"theme_mode":         ctx.themeMode,
+		"theme_name":         ctx.themeName,
+		"revision_id":        ctx.revisionID,
+		"parent_revision_id": ctx.parentRevisionID,
+		"editor_target":      "workspace data overlay",
+	})
+}
+
 // ListTemplateFiles handles GET /creator/templates/tree
 func (h *Handler) ListTemplateFiles(c *gin.Context) {
 	ctx, ok := h.getCreatorWorkspaceTemplateContext(c)
@@ -1379,6 +1451,21 @@ func (h *Handler) ListTemplateFiles(c *gin.Context) {
 	files, err := collectWorkspaceTemplateFiles(ctx.overlayLayoutsDir, ctx.fallbackLayoutsDirs...)
 	if err != nil {
 		response.InternalError(c, "遍历模板目录失败")
+		return
+	}
+	response.Success(c, files)
+}
+
+// ListCreatorDataFiles handles GET /creator/data-tree
+func (h *Handler) ListCreatorDataFiles(c *gin.Context) {
+	ctx, ok := h.getCreatorWorkspaceTemplateContext(c)
+	if !ok {
+		return
+	}
+	overlayDir := filepath.Join(h.tenantFS.WorkspaceSourceDir(ctx.slug, ctx.revisionID), "overlay", "data")
+	files, err := collectWorkspaceFiles(overlayDir, buildWorkspaceDataFallbacks(h.tenantFS, ctx.slug, ctx.themeName, ctx.parentRevisionID)...)
+	if err != nil {
+		response.InternalError(c, "遍历数据目录失败")
 		return
 	}
 	response.Success(c, files)
@@ -1403,6 +1490,29 @@ func (h *Handler) ReadCreatorTemplate(c *gin.Context) {
 		return
 	}
 
+	response.Success(c, gin.H{
+		"path":    relPath,
+		"content": string(data),
+	})
+}
+
+// ReadCreatorDataFile handles GET /creator/data-files/*path
+func (h *Handler) ReadCreatorDataFile(c *gin.Context) {
+	ctx, ok := h.getCreatorWorkspaceTemplateContext(c)
+	if !ok {
+		return
+	}
+	relPath := strings.TrimPrefix(c.Param("path"), "/")
+	if relPath == "" {
+		response.BadRequest(c, "数据文件路径不能为空")
+		return
+	}
+	overlayDir := filepath.Join(h.tenantFS.WorkspaceSourceDir(ctx.slug, ctx.revisionID), "overlay", "data")
+	data, err := readWorkspaceFile(relPath, overlayDir, buildWorkspaceDataFallbacks(h.tenantFS, ctx.slug, ctx.themeName, ctx.parentRevisionID)...)
+	if err != nil {
+		response.NotFound(c, "数据文件不存在: "+relPath)
+		return
+	}
 	response.Success(c, gin.H{
 		"path":    relPath,
 		"content": string(data),
@@ -1449,6 +1559,42 @@ func (h *Handler) WriteCreatorTemplate(c *gin.Context) {
 			build.WithFullRebuild())
 	}
 
+	response.Success(c, gin.H{"path": relPath})
+}
+
+// WriteCreatorDataFile handles PUT /creator/data-files/*path
+func (h *Handler) WriteCreatorDataFile(c *gin.Context) {
+	tenant, valid := h.getTenant(c)
+	if !valid {
+		return
+	}
+	relPath := strings.TrimPrefix(c.Param("path"), "/")
+	if relPath == "" {
+		response.BadRequest(c, "数据文件路径不能为空")
+		return
+	}
+	var body struct {
+		Content string `json:"content" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		response.BadRequest(c, "请求参数无效")
+		return
+	}
+	ctx, ok := h.getCreatorWorkspaceTemplateContext(c)
+	if !ok {
+		return
+	}
+	overlayDir := filepath.Join(h.tenantFS.WorkspaceSourceDir(ctx.slug, ctx.revisionID), "overlay", "data")
+	if err := writeWorkspaceFile(overlayDir, relPath, body.Content); err != nil {
+		response.InternalError(c, "保存数据文件失败")
+		return
+	}
+	if h.buildPublisher != nil {
+		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "data_edit",
+			build.WithWorkspaceRevision(ctx.revisionID),
+			build.WithBuildInputMode(build.BuildInputModeOverlay),
+			build.WithFullRebuild())
+	}
 	response.Success(c, gin.H{"path": relPath})
 }
 

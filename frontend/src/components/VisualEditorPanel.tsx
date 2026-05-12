@@ -513,18 +513,18 @@ export default function VisualEditorPanel({
         <div>
           <h2 className="text-sm font-semibold text-text">结构编辑层</h2>
           <p className="text-xs text-text-muted mt-1">
-            基于当前 shared draft revision 的 Markdown/Hugo 结构编辑入口。
+            在当前草稿版本上直接编辑页面结构、组件和访问规则。
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex w-full flex-col items-stretch gap-2 sm:w-auto sm:flex-row sm:items-center">
           {workspaceProfile?.workspace_revision_id && (
             <button
               type="button"
               onClick={handlePublishWorkspaceRevision}
               disabled={publishingRevision}
-              className="rounded-lg border border-primary/30 bg-primary/5 px-3 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-60"
+              className="inline-flex justify-center whitespace-nowrap rounded-lg border border-primary/30 bg-primary/5 px-3 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {publishingRevision ? '发布中...' : `发布 revision #${workspaceProfile.workspace_revision_id}`}
+              {publishingRevision ? '发布中...' : `发布当前草稿（#${workspaceProfile.workspace_revision_id}）`}
             </button>
           )}
           {workspaceProfile?.preview_url && (
@@ -532,9 +532,9 @@ export default function VisualEditorPanel({
               href={workspaceProfile.preview_url}
               target="_blank"
               rel="noopener noreferrer"
-              className="text-xs font-medium text-primary hover:underline"
+              className="inline-flex justify-center whitespace-nowrap rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-text hover:bg-bg-secondary"
             >
-              打开预览
+              预览当前草稿
             </a>
           )}
         </div>
@@ -550,13 +550,13 @@ export default function VisualEditorPanel({
             </div>
           )}
           <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-            页面 <code className="rounded bg-white px-1 py-0.5">title</code> 仍由页面字段维护；正文 heading 只做
+            这里主要改页面结构和组件。文章标题仍然在左侧“标题”字段里修改；正文里的小标题目前支持
             <code className="rounded bg-white px-1 py-0.5 ml-1">H2~H6</code>
-            结构编辑。不支持的细节继续回退到 Markdown。
+            。更细的排版和特殊语法，继续在 Markdown 里编辑。
           </div>
           <div className="grid grid-cols-2 gap-2 text-xs">
             <div className="rounded-lg bg-bg-secondary px-3 py-2">
-              <div className="text-text-muted">能力档位</div>
+              <div className="text-text-muted">编辑模式</div>
               <div className="font-medium text-text mt-1">{workspaceProfile?.capability_tier || 'unknown'}</div>
             </div>
             <div className="rounded-lg bg-bg-secondary px-3 py-2">

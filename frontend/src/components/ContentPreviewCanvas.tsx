@@ -942,11 +942,11 @@ export default function ContentPreviewCanvas({
     <div className="flex-1 bg-white rounded-xl border border-border overflow-y-auto">
       <div className="max-w-4xl mx-auto p-6 md:p-8 space-y-5">
         <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
-          这是基于 Markdown/Hugo 文件树的可视化结构编辑层，不是独立内容源。页面
+          这里是在当前草稿版本上直接编辑页面结构，不会生成第二份内容。文章
           <code className="mx-1 rounded bg-white px-1 py-0.5">title</code>
-          仍由页面字段维护；正文 heading 只做
+          仍然在页面字段里维护；正文小标题目前支持
           <code className="mx-1 rounded bg-white px-1 py-0.5">H2~H6</code>
-          结构编辑；更细节的排版继续回退到 Markdown。
+          ；更细的排版继续在 Markdown 里调整。
         </div>
         <div className="rounded-2xl border border-sky-200 bg-gradient-to-br from-sky-50 via-white to-cyan-50 p-5 shadow-sm">
           <div className="mb-3 flex items-center justify-between gap-3">
@@ -1957,7 +1957,7 @@ export default function ContentPreviewCanvas({
             <div className="border-b border-border px-5 py-4 space-y-3 bg-white">
               <div>
                 <div className="text-sm font-medium text-text">正文工作区</div>
-                <div className="text-xs text-text-muted">这是基于 Markdown/Hugo 文件树的结构编辑层。页面标题仍由 title 字段维护，正文 heading 支持 H2~H6，不支持的细节继续回退到 Markdown。</div>
+                <div className="text-xs text-text-muted">这里主要改页面结构。标题继续改页面字段，正文小标题目前支持 H2~H6，复杂排版继续在 Markdown 里调整。</div>
               </div>
               <div className="space-y-3">
                 {orderedFlowBlocks.map((block, blockIndex) => {

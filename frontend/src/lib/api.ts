@@ -909,12 +909,58 @@ class ApiClient {
     return this.request<ApiResponse<string[]>>(`/admin/tenants/${tenantId}/template-tree`);
   }
 
+  async adminGetTemplateContext() {
+    return this.request<ApiResponse<import('@/types').WorkspaceEditorContext>>('/admin/template-context');
+  }
+
+  async adminGetTenantTemplateContext(tenantId: number) {
+    return this.request<ApiResponse<import('@/types').WorkspaceEditorContext>>(`/admin/tenants/${tenantId}/template-context`);
+  }
+
   async adminGetTenantTemplate(tenantId: number, path: string) {
     return this.request<ApiResponse<{ path: string; content: string }>>(`/admin/tenants/${tenantId}/templates/${path}`);
   }
 
   async adminSaveTenantTemplate(tenantId: number, path: string, content: string) {
     return this.request<ApiResponse<null>>(`/admin/tenants/${tenantId}/templates/${path}`, {
+      method: 'PUT',
+      body: JSON.stringify({ content }),
+    });
+  }
+
+  async adminGetDataContext() {
+    return this.request<ApiResponse<import('@/types').WorkspaceEditorContext>>('/admin/data-context');
+  }
+
+  async adminGetDataTree() {
+    return this.request<ApiResponse<string[]>>('/admin/data-tree');
+  }
+
+  async adminGetDataFile(path: string) {
+    return this.request<ApiResponse<{ path: string; content: string }>>(`/admin/data-files/${path}`);
+  }
+
+  async adminSaveDataFile(path: string, content: string) {
+    return this.request<ApiResponse<{ path: string }>>(`/admin/data-files/${path}`, {
+      method: 'PUT',
+      body: JSON.stringify({ content }),
+    });
+  }
+
+  async adminGetTenantDataContext(tenantId: number) {
+    return this.request<ApiResponse<import('@/types').WorkspaceEditorContext>>(`/admin/tenants/${tenantId}/data-context`);
+  }
+
+  async adminGetTenantDataTree(tenantId: number) {
+    return this.request<ApiResponse<string[]>>(`/admin/tenants/${tenantId}/data-tree`);
+  }
+
+  async adminGetTenantDataFile(tenantId: number, path: string) {
+    return this.request<ApiResponse<{ path: string; content: string }>>(`/admin/tenants/${tenantId}/data-files/${path}`);
+  }
+
+  async adminSaveTenantDataFile(tenantId: number, path: string, content: string) {
+    return this.request<ApiResponse<{ path: string }>>(`/admin/tenants/${tenantId}/data-files/${path}`, {
       method: 'PUT',
       body: JSON.stringify({ content }),
     });
@@ -1324,12 +1370,35 @@ class ApiClient {
     return this.request<ApiResponse<string[]>>('/creator/template-tree');
   }
 
+  async creatorGetTemplateContext() {
+    return this.request<ApiResponse<import('@/types').WorkspaceEditorContext>>('/creator/template-context');
+  }
+
   async creatorReadTemplate(path: string) {
     return this.request<ApiResponse<{ path: string; content: string }>>(`/creator/templates/${path}`);
   }
 
   async creatorWriteTemplate(path: string, content: string) {
     return this.request<ApiResponse<{ path: string }>>(`/creator/templates/${path}`, {
+      method: 'PUT',
+      body: JSON.stringify({ content }),
+    });
+  }
+
+  async creatorGetDataContext() {
+    return this.request<ApiResponse<import('@/types').WorkspaceEditorContext>>('/creator/data-context');
+  }
+
+  async creatorGetDataTree() {
+    return this.request<ApiResponse<string[]>>('/creator/data-tree');
+  }
+
+  async creatorReadDataFile(path: string) {
+    return this.request<ApiResponse<{ path: string; content: string }>>(`/creator/data-files/${path}`);
+  }
+
+  async creatorWriteDataFile(path: string, content: string) {
+    return this.request<ApiResponse<{ path: string }>>(`/creator/data-files/${path}`, {
       method: 'PUT',
       body: JSON.stringify({ content }),
     });
