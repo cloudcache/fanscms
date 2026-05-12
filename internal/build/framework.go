@@ -1,15 +1,14 @@
 package build
 
-// framework.go — BuildFramework: Plugin orchestration + paid-content post-processing
+// framework.go — BuildFramework: Plugin orchestration + runtime/materialize + variant synthesis
 //
 // Pipeline (per build)
 // ────────────────────
 //  1. ContentExport  → ExportToHugo writes Hugo-compatible workspace under WorkDir
 //  2. Plugin.Build   → HugoPlugin (or GoEngine fallback) renders workspace → outputDir
-//  3. PostProcess    → paid-content HTML split:
-//                        public/<path>    ← blurred teaser (visible to everyone)
-//                        protected/<path> ← full content (router enforces auth)
-//  4. AtomicSwap     → finalDir.staging → finalDir.live (rename, O(1))
+//  3. LegacyPostProcess (legacy only) → HTML compatibility injections
+//  4. VariantSynthesis               → public/<path> / protected/<path>
+//  5. AtomicSwap                     → finalDir.staging → finalDir.live (rename, O(1))
 //
 // Paid-content split
 // ──────────────────
@@ -46,8 +45,8 @@ import (
 	"time"
 
 	"cms/internal/render"
+	"cms/internal/workspace"
 	"cms/pkg/blur"
-	"cms/pkg/manifest"
 	"cms/pkg/tenantfs"
 )
 
@@ -107,7 +106,8 @@ func NewBuildFramework(cfg FrameworkConfig) *BuildFramework {
 // FrameworkBuildRequest is the per-build input to BuildFramework.Run.
 type FrameworkBuildRequest struct {
 	// WorkDir is the checked-out repo / ephemeral workspace.
-	// The framework writes the Hugo workspace under WorkDir/hugo-workspace/.
+	// In workspace-aware mode the framework materializes the Hugo input under
+	// tenantfs workspaces/revisions/<id>/materialized/.
 	WorkDir string
 
 	// TenantCfg is the tenant configuration resolved by the Executor.
@@ -120,6 +120,13 @@ type FrameworkBuildRequest struct {
 	// TenantID / TenantSlug for logging and path construction.
 	TenantID   uint64
 	TenantSlug string
+	// WorkspaceRevisionID / BuildInputMode carry the active workspace build
+	// context from build_jobs into the framework pipeline.
+	WorkspaceRevisionID *uint64
+	BuildInputMode      string
+	BuildReason         string
+	WorkspaceMode       string
+	WorkspaceSourceType string
 
 	// PlatformData is injected into data/platform.json.
 	PlatformData PlatformData
@@ -135,6 +142,10 @@ type FrameworkBuildRequest struct {
 	// in the build log stored in build_jobs.error_log.
 	// May be nil — the plugin must nil-check before calling.
 	Log LogSink
+
+	// Phase receives build lifecycle markers from the framework.
+	// Used by the executor to advance workspace revision status.
+	Phase BuildPhaseSink
 }
 
 // FrameworkBuildResult mirrors render.BuildResult so Executor can use it uniformly.
@@ -170,25 +181,41 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 		return nil, fmt.Errorf("framework: no build plugin available (is hugo installed?)")
 	}
 
-	// ── 1. Content export ──────────────────────────────────────────────────
-	hugoWorkspace := filepath.Join(req.WorkDir, "hugo-workspace")
-	if err := os.MkdirAll(hugoWorkspace, 0o755); err != nil {
-		return nil, fmt.Errorf("framework: create hugo workspace: %w", err)
+	plan, err := f.resolveWorkspacePlan(req)
+	if err != nil {
+		return nil, fmt.Errorf("framework: resolve workspace plan: %w", err)
 	}
+
+	// ── 1. Content export ──────────────────────────────────────────────────
+	hugoWorkspace := plan.MaterializedDir
+	exportWorkspace := plan.OverlaySourceDir
 
 	contents := f.extractContents(req.PreFetched)
 	cats, tags := f.extractTaxonomy(req.PreFetched)
 	tiers := f.extractTiers(req.PreFetched)
+	routesDoc := routesDocument{}
+	accessDoc := accessRulesDocument{}
+	if err := resetGeneratedOverlaySource(plan); err != nil {
+		return nil, fmt.Errorf("framework: reset overlay source: %w", err)
+	}
+	if err := resetGeneratedRuntimeSource(plan); err != nil {
+		return nil, fmt.Errorf("framework: reset runtime source: %w", err)
+	}
 
 	exportOpts := ExportOptions{
-		WorkDir:      hugoWorkspace,
-		ContentBase:  f.cfg.ContentBase,
-		TenantCfg:    req.TenantCfg,
-		Contents:     contents,
-		Categories:   cats,
-		Tags:         tags,
-		Tiers:        tiers,
-		PlatformData: req.PlatformData,
+		WorkDir:                    exportWorkspace,
+		ContentBase:                f.cfg.ContentBase,
+		TenantCfg:                  req.TenantCfg,
+		Contents:                   contents,
+		Categories:                 cats,
+		Tags:                       tags,
+		Tiers:                      tiers,
+		PlatformData:               req.PlatformData,
+		BuildReason:                req.BuildReason,
+		CurrentWorkspaceRevisionID: req.WorkspaceRevisionID,
+		BaseSourceDir:              plan.BaseSourceDir,
+		BaseContentDir:             filepath.Join(plan.BaseSourceDir, "content"),
+		BaseConfigDir:              filepath.Join(plan.BaseSourceDir, "config"),
 	}
 	if err := ExportToHugo(exportOpts); err != nil {
 		return nil, fmt.Errorf("framework: export to hugo: %w", err)
@@ -202,7 +229,7 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 	if f.cfg.TenantFS != nil && req.TenantSlug != "" {
 		tenantStatic := filepath.Join(f.cfg.TenantFS.GetDataRoot(), req.TenantSlug, "static")
 		if info, err := os.Stat(tenantStatic); err == nil && info.IsDir() {
-			if err := copyDirContents(tenantStatic, filepath.Join(hugoWorkspace, "static")); err != nil {
+			if err := copyDirContents(tenantStatic, filepath.Join(plan.OverlaySourceDir, "static")); err != nil {
 				if req.Log != nil {
 					req.Log(fmt.Sprintf("[framework] warn: tenant static copy: %v", err))
 				}
@@ -210,13 +237,11 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 		}
 	}
 
-	// ── 1.5. Inject CMS fallback bundle ───────────────────────────────────
-	// Layouts (only when theme lacks them), cms-* partials (always),
-	// cms-shell.css (always). Keeps any tenant site renderable regardless
-	// of theme completeness. See docs/theme-fallback-architecture.md §5.
 	{
 		themeDirForInject := ""
-		if req.TenantCfg != nil && req.TenantCfg.ThemeName != "" {
+		if workspaceOwnsThemeResolution(plan) {
+			themeDirForInject = ""
+		} else if req.TenantCfg != nil && req.TenantCfg.ThemeName != "" {
 			if f.cfg.TenantFS != nil && req.TenantSlug != "" {
 				themeDirForInject = f.cfg.TenantFS.ThemeDir(req.TenantSlug, req.TenantCfg.ThemeName)
 			} else {
@@ -228,12 +253,8 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 				req.Log(fmt.Sprintf("[fallback] "+format, args...))
 			}
 		}
-		if _, err := InjectFallbackBundle(InjectOptions{
-			WorkDir:  hugoWorkspace,
-			ThemeDir: themeDirForInject,
-			Log:      injectLog,
-		}); err != nil {
-			return nil, fmt.Errorf("framework: inject fallback bundle: %w", err)
+		if err := syncBaseSourceFromTheme(plan, themeDirForInject, safeThemeName(req.TenantCfg)); err != nil {
+			return nil, fmt.Errorf("framework: sync base source: %w", err)
 		}
 
 		// ── 1.6. Merge i18n dictionaries (CMS fallback ∪ theme) ────────────
@@ -242,7 +263,7 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 		// chrome-notice on those pages.
 		siteLangs, _, _ := resolveSiteLanguages(req.TenantCfg, "")
 		i18nReport, err := MergeI18n(I18nMergeOptions{
-			WorkDir:   hugoWorkspace,
+			WorkDir:   plan.RuntimeSourceDir,
 			ThemeDir:  themeDirForInject,
 			SiteLangs: siteLangs,
 			Log:       injectLog,
@@ -254,7 +275,7 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 		// ── 1.7. Generate lang-fallback stubs for missing translations ─────
 		_, defaultLang, langPrefix := resolveSiteLanguages(req.TenantCfg, "")
 		if _, err := GenerateLangFallbackStubs(LangStubOptions{
-			WorkDir:     hugoWorkspace,
+			WorkDir:     plan.RuntimeSourceDir,
 			SiteLangs:   siteLangs,
 			DefaultLang: defaultLang,
 			Contents:    contents,
@@ -291,9 +312,10 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 				HasCategories: hasCategories,
 				Categories:    menuCats,
 			})
-			workLayouts := scanThemeLayouts(hugoWorkspace) // fallback-injected layouts
+			workLayouts := scanThemeLayouts(plan.OverlaySourceDir)
 			themeLayouts := scanThemeLayouts(themeDirForInject)
-			allLayouts := MergeLayoutSets(workLayouts, themeLayouts)
+			runtimeLayouts := scanThemeLayouts(filepath.Join(plan.RuntimeSourceDir, "themes", "cms-runtime"))
+			allLayouts := MergeLayoutSets(workLayouts, themeLayouts, runtimeLayouts)
 
 			langPrefixes := map[string]string{}
 			for _, l := range siteLangs {
@@ -313,7 +335,8 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 		}
 
 		// ── 1.9. Persist runtime data for templates and post-processor ─────
-		// data/cms_runtime.json is read by cms-chrome-notice.html and Layer 4.
+		// Runtime metadata must live under data/cms/* so runtime templates,
+		// variant synthesis, and diagnostics all share one namespace.
 		runtimeData := map[string]interface{}{
 			"version":              "1.0",
 			"partial_chrome_langs": i18nReport.PartialChromeLangs,
@@ -321,17 +344,43 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 			"default_lang":         defaultLang,
 			"diagnostics":          triadDiags,
 		}
-		runtimeDir := filepath.Join(hugoWorkspace, "data")
+		runtimeDir := filepath.Join(plan.RuntimeSourceDir, "data", "cms")
 		if err := os.MkdirAll(runtimeDir, 0o755); err == nil {
 			if data, err := json.MarshalIndent(runtimeData, "", "  "); err == nil {
-				_ = os.WriteFile(filepath.Join(runtimeDir, "cms_runtime.json"), data, 0o644)
+				_ = os.WriteFile(filepath.Join(runtimeDir, "runtime.json"), data, 0o644)
 			}
 		}
+		routesDoc, accessDoc, err = f.buildContractDocuments(req, plan, contents)
+		if err != nil {
+			return nil, fmt.Errorf("framework: build contract documents: %w", err)
+		}
+		if err := f.writeRuntimeOverlayData(req, plan, tiers, routesDoc, accessDoc); err != nil {
+			return nil, fmt.Errorf("framework: runtime overlay data: %w", err)
+		}
+		if err := ensureCMSRuntimeModuleImport(plan.OverlaySourceDir); err != nil {
+			return nil, fmt.Errorf("framework: ensure runtime module import in source overlay: %w", err)
+		}
+		if err := materializeWorkspaceFromSources(plan); err != nil {
+			return nil, fmt.Errorf("framework: materialize workspace sources: %w", err)
+		}
+		routesDoc, accessDoc, err = loadRuntimeContractDocs(plan)
+		if err != nil {
+			return nil, fmt.Errorf("framework: load runtime contract docs: %w", err)
+		}
+		reportBuildPhase(req.Phase, workspace.RevisionStatusMaterialized)
 	}
 
 	// Diagnostic: log config.yaml content and workspace tree so operators can
 	// verify the export without SSH-ing into the server.
 	if req.Log != nil {
+		req.Log(fmt.Sprintf("[framework] workspace_plan mode=%s revision_id=%v materialized=%s hugo_output=%s final_output=%s manifest_dir=%s",
+			plan.BuildInputMode,
+			plan.WorkspaceRevisionID,
+			plan.MaterializedDir,
+			plan.HugoOutputDir,
+			plan.FinalOutputDir,
+			plan.ManifestDir,
+		))
 		req.Log("[framework] --- config.yaml ---")
 		if cfgBytes, err := os.ReadFile(filepath.Join(hugoWorkspace, "config.yaml")); err == nil {
 			for _, line := range strings.Split(string(cfgBytes), "\n") {
@@ -345,21 +394,20 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 	}
 
 	// ── 2. Plugin.Build ────────────────────────────────────────────────────
-	outputDir := filepath.Join(req.WorkDir, "hugo-output")
-	if err := os.MkdirAll(outputDir, 0o755); err != nil {
-		return nil, fmt.Errorf("framework: create output dir: %w", err)
-	}
+	outputDir := plan.HugoOutputDir
 
+	actualThemeName := ""
 	themeName := ""
 	themeDir := ""
-	if req.TenantCfg != nil && req.TenantCfg.ThemeName != "" {
-		themeName = req.TenantCfg.ThemeName
+	if !workspaceOwnsThemeResolution(plan) && req.TenantCfg != nil && req.TenantCfg.ThemeName != "" {
+		actualThemeName = req.TenantCfg.ThemeName
+		themeName = workspaceThemeName(actualThemeName)
 		if f.cfg.TenantFS != nil && req.TenantSlug != "" {
 			// Tenant copy takes priority; falls back to platform theme automatically.
 			// data/tenants/{slug}/themes/{name}  →  themes/{name}
-			themeDir = f.cfg.TenantFS.ThemeDir(req.TenantSlug, themeName)
+			themeDir = f.cfg.TenantFS.ThemeDir(req.TenantSlug, actualThemeName)
 		} else {
-			themeDir = filepath.Join(f.cfg.ThemesDir, themeName)
+			themeDir = filepath.Join(f.cfg.ThemesDir, actualThemeName)
 		}
 	}
 
@@ -377,10 +425,10 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 		absThemeDir, _ := filepath.Abs(themeDir)
 		_, themeExists := os.Stat(absThemeDir)
 		req.Log(fmt.Sprintf("[framework] workdir=%s", req.WorkDir))
-		req.Log(fmt.Sprintf("[framework] hugo_workspace=%s", filepath.Join(req.WorkDir, "hugo-workspace")))
+		req.Log(fmt.Sprintf("[framework] hugo_workspace=%s", hugoWorkspace))
 		req.Log(fmt.Sprintf("[framework] themes_dir=%s", f.cfg.ThemesDir))
-		req.Log(fmt.Sprintf("[framework] theme_name=%q theme_dir=%q theme_dir_abs=%q exists=%v",
-			themeName, themeDir, absThemeDir, themeExists == nil))
+		req.Log(fmt.Sprintf("[framework] theme_name=%q mounted_theme_name=%q theme_dir=%q theme_dir_abs=%q exists=%v",
+			actualThemeName, themeName, themeDir, absThemeDir, themeExists == nil))
 		req.Log(fmt.Sprintf("[framework] base_url=%q", baseURL))
 	}
 
@@ -403,12 +451,13 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 	if err != nil {
 		return nil, fmt.Errorf("framework: plugin %q build: %w", plugin.Name(), err)
 	}
+	reportBuildPhase(req.Phase, workspace.RevisionStatusBuilt)
 
-	// ── 2.5. CMS fallback HTML post-processing ─────────────────────────────
-	// Walks public/*.html and injects the credit footer (and chrome-notice
-	// for partial-translation languages) for themes that bypass the cms-*
-	// partials. See docs/theme-fallback-architecture.md §7.
-	{
+	// ── 2.5. Legacy HTML compatibility post-processing ─────────────────────
+	// Only legacy db_export_legacy builds still rely on generic HTML injection.
+	// workspace_overlay builds must expose runtime chrome through explicit
+	// runtime overlay templates/components instead of post-build DOM mutation.
+	if shouldRunLegacyPostProcess(plan) {
 		siteTitle := ""
 		if req.TenantCfg != nil {
 			siteTitle = req.TenantCfg.Name
@@ -420,11 +469,11 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 			platformName = "LookingGlass"
 		}
 		// Build the per-language chrome notice set.
-		// We re-derive partial-chrome langs from the runtime data file so
+		// We re-derive partial-chrome langs from the runtime metadata file so
 		// the post-processor and the in-template notice agree exactly.
 		chromeLangs := map[string]bool{}
 		noticeByLang := map[string]string{}
-		if rtBytes, err := os.ReadFile(filepath.Join(hugoWorkspace, "data", "cms_runtime.json")); err == nil {
+		if rtBytes, err := os.ReadFile(filepath.Join(hugoWorkspace, "data", "cms", "runtime.json")); err == nil {
 			var rt struct {
 				PartialChromeLangs []string `json:"partial_chrome_langs"`
 			}
@@ -441,14 +490,14 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 		}
 
 		if _, err := PostProcess(PostProcessOptions{
-			PublicDir:        outputDir,
-			InsertCredit:     true,
-			CreditHTML:       DefaultCreditHTML(siteTitle, platformName, req.PlatformData.PlatformURL),
-			InsertAuthBar:    true,
-			AuthBarHTML:      DefaultAuthBarHTML(req.PlatformData.PlatformURL),
+			PublicDir:          outputDir,
+			InsertCredit:       true,
+			CreditHTML:         DefaultCreditHTML(siteTitle, platformName, req.PlatformData.PlatformURL),
+			InsertAuthBar:      true,
+			AuthBarHTML:        DefaultAuthBarHTML(req.PlatformData.PlatformURL),
 			InjectCSSFramework: true,
-			ChromeLangs:      chromeLangs,
-			NoticeHTMLByLang: noticeByLang,
+			ChromeLangs:        chromeLangs,
+			NoticeHTMLByLang:   noticeByLang,
 			Log: func(format string, args ...any) {
 				if req.Log != nil {
 					req.Log(fmt.Sprintf("[postprocess] "+format, args...))
@@ -463,26 +512,8 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 	}
 
 	// ── 3. Paid-content post-processing ────────────────────────────────────
-	// Two sources of protected pages need blur/full split:
-	//   a) DB-level: Visibility is subscribers_only / tier_required / login_required
-	//   b) Inline: HTML contains <cms-paid-start> markers
-	// Pre-compute the DB-level set so postProcessPaidContent can handle both.
-	dbProtectedPages := make(map[string]bool)
-	for _, c := range contents {
-		if isProtectedContent(c) {
-			section := resolveContentSection(c)
-			var relPath string
-			if section != "" {
-				relPath = section + "/" + c.Slug + "/index.html"
-			} else {
-				relPath = c.Slug + "/index.html"
-			}
-			dbProtectedPages[relPath] = true
-		}
-	}
-
-	finalOutputDir := filepath.Join(req.WorkDir, "_output")
-	paidPages, err := f.postProcessPaidContent(outputDir, finalOutputDir, dbProtectedPages)
+	finalOutputDir := plan.FinalOutputDir
+	paidPages, err := f.postProcessPaidContent(outputDir, finalOutputDir, routesDoc, accessDoc)
 	if err != nil {
 		return nil, fmt.Errorf("framework: paid-content post-process: %w", err)
 	}
@@ -492,66 +523,17 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 		}
 	}
 
-	// ── 4. Write manifest.json ─────────────────────────────────────────────
-	// The router requires manifest.json to resolve page routes and access
-	// control decisions. Two sources of "protected" pages:
-	//
-	//   a) DB-level: Visibility is subscribers_only / tier_required / login_required
-	//   b) Inline paid blocks: Visibility is public, but the HTML contains
-	//      <cms-paid-start> markers → postProcessPaidContent detected them
-	//      and wrote blurred + full variants.
-	//
-	// Both must be marked Protected in the manifest so the router gates them.
 	if req.TenantID > 0 {
-		themeName := ""
-		if req.TenantCfg != nil {
-			themeName = req.TenantCfg.ThemeName
-		}
 		buildID := fmt.Sprintf("hugo-%d", time.Now().UnixMilli())
-		mb := manifest.NewBuilder(req.TenantID, req.TenantSlug, buildID, themeName)
-
-		// Homepage is always public.
-		mb.AddPublic("", 0)
-
-		for _, c := range contents {
-			// Path must match Hugo's output: <section>/<slug>/index.html
-			section := resolveContentSection(c)
-			var relPath string
-			if section != "" {
-				relPath = section + "/" + c.Slug + "/index.html"
-			} else {
-				relPath = c.Slug + "/index.html"
-			}
-
-			// Source (a): DB-level protection (whole article gated).
-			if isProtectedContent(c) {
-				maxTierLevel := f.resolveMaxTierLevel(c, req.PreFetched)
-				mb.AddProtected(relPath, c.ID,
-					c.Visibility, c.RequiredTier, maxTierLevel,
-					paidPages[relPath], false,
-				)
-				continue
-			}
-
-			// Source (b): inline paid blocks detected by post-processor.
-			// The article's Visibility is "public", but the HTML had paid markers
-			// → blurred/full variants exist → router must gate this page.
-			if paidPages[relPath] {
-				mb.AddProtected(relPath, c.ID,
-					"public", "", 0,
-					true, false,
-				)
-				continue
-			}
-
-			mb.AddPublic(relPath, c.ID)
+		finalRoutesDoc, finalAccessDoc, err := loadMaterializedContractDocs(plan)
+		if err != nil {
+			return nil, fmt.Errorf("framework: load materialized contract docs: %w", err)
 		}
-
-		if err := mb.Write(finalOutputDir); err != nil {
-			// Non-fatal: log and continue.
-			_ = err
+		if err := f.writeAccessArtifacts(req, plan, finalRoutesDoc, finalAccessDoc, themeName, buildID, pluginResult.TemplateMetrics); err != nil && req.Log != nil {
+			req.Log(fmt.Sprintf("[framework] warn: write access artifacts: %v", err))
 		}
 	}
+	reportBuildPhase(req.Phase, workspace.RevisionStatusVerified)
 
 	return &FrameworkBuildResult{
 		PagesBuilt: pluginResult.PagesBuilt,
@@ -559,6 +541,20 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 		Warnings:   pluginResult.Warnings,
 		OutputDir:  finalOutputDir,
 	}, nil
+}
+
+func reportBuildPhase(sink BuildPhaseSink, phase string) {
+	if sink == nil || strings.TrimSpace(phase) == "" {
+		return
+	}
+	sink(phase)
+}
+
+func shouldRunLegacyPostProcess(plan *BuildWorkspacePlan) bool {
+	if plan == nil {
+		return true
+	}
+	return normalizeBuildInputMode(plan.BuildInputMode) == BuildInputModeLegacy
 }
 
 // ---------------------------------------------------------------------------
@@ -570,8 +566,8 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 // (custom elements survive Hugo --minify which strips HTML comments).
 // Also matches legacy HTML comment forms for backward compatibility.
 var (
-	paidStartRE = regexp.MustCompile(`(?i)(?:<cms-paid-start>\s*</cms-paid-start>|<!--\s*(?:paid-content-start|paid)\s*-->)`)
-	paidEndRE   = regexp.MustCompile(`(?i)(?:<cms-paid-end>\s*</cms-paid-end>|<!--\s*(?:paid-content-end|/paid)\s*-->)`)
+	paidStartRE = regexp.MustCompile(`(?i)(?:<cms-paid-start\b[^>]*>\s*</cms-paid-start>|<!--\s*(?:paid-content-start|paid(?:_once)?)(?:\s+\w+=\S+)*\s*-->)`)
+	paidEndRE   = regexp.MustCompile(`(?i)(?:<cms-paid-end\b[^>]*>\s*</cms-paid-end>|<!--\s*/(?:paid(?:_once)?)\s*-->|<!--\s*(?:paid-content-end)\s*-->)`)
 )
 
 // postProcessPaidContent walks srcDir and writes the split output to dstDir:
@@ -583,7 +579,61 @@ var (
 // postProcessPaidContent returns paidPages: a set of relative file paths
 // (e.g. "posts/hello/index.html") that contained paid markers and were split
 // into public (blurred) and protected (full) variants.
-func (f *BuildFramework) postProcessPaidContent(srcDir, dstDir string, dbProtectedPages map[string]bool) (paidPages map[string]bool, err error) {
+func (f *BuildFramework) postProcessPaidContent(srcDir, dstDir string, routes routesDocument, access accessRulesDocument) (paidPages map[string]bool, err error) {
+	plan, err := buildVariantPlan(srcDir, routes, access)
+	if err != nil {
+		return nil, err
+	}
+	return f.synthesizeVariantPlan(srcDir, dstDir, plan)
+}
+
+func buildVariantPlan(srcDir string, routes routesDocument, access accessRulesDocument) (map[string]variantRoutePlan, error) {
+	plan := make(map[string]variantRoutePlan)
+	contractByRel := buildVariantContracts(routes, access)
+	err := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(strings.ToLower(path), ".html") {
+			return nil
+		}
+
+		rel, relErr := filepath.Rel(srcDir, path)
+		if relErr != nil {
+			return relErr
+		}
+		relSlash := filepath.ToSlash(rel)
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+
+		html := string(data)
+		hasInlineMarkers := hasPaidMarkers(html)
+		contract := contractByRel[relSlash]
+
+		mode := variantModePublicOnly
+		switch {
+		case contract.Mode == variantModeFullPageBlur:
+			mode = variantModeFullPageBlur
+		case contract.Mode == variantModeMixedBlocks || hasInlineMarkers:
+			mode = variantModeMixedBlocks
+		}
+
+		plan[relSlash] = variantRoutePlan{
+			RelPath:             relSlash,
+			Mode:                mode,
+			ExpectedMode:        contract.Mode,
+			AccessMode:          contract.AccessMode,
+			HasInlineMarkers:    hasInlineMarkers,
+			ExpectedBlockGating: contract.ExpectedBlockGating,
+		}
+		return nil
+	})
+	return plan, err
+}
+
+func (f *BuildFramework) synthesizeVariantPlan(srcDir, dstDir string, plan map[string]variantRoutePlan) (paidPages map[string]bool, err error) {
 	publicDir := filepath.Join(dstDir, "public")
 	protectedFullDir := filepath.Join(dstDir, "protected", "full")
 	protectedBlurDir := filepath.Join(dstDir, "protected", "blur")
@@ -622,10 +672,8 @@ func (f *BuildFramework) postProcessPaidContent(srcDir, dstDir string, dbProtect
 
 		html := string(data)
 		relSlash := filepath.ToSlash(rel)
-		hasInlineMarkers := hasPaidMarkers(html)
-		isDBProtected := dbProtectedPages[relSlash]
-
-		if !hasInlineMarkers && !isDBProtected {
+		routePlan, ok := plan[relSlash]
+		if !ok || routePlan.Mode == variantModePublicOnly {
 			// Fully public — publish as-is.
 			return writeFile(filepath.Join(publicDir, rel), data)
 		}
@@ -635,7 +683,7 @@ func (f *BuildFramework) postProcessPaidContent(srcDir, dstDir string, dbProtect
 
 		// Build the blurred version.
 		var blurred string
-		if hasInlineMarkers {
+		if routePlan.Mode == variantModeMixedBlocks {
 			// Inline paid blocks → blur only the marked sections.
 			blurred = splitAndBlur(html, blurCfg)
 		} else {
@@ -659,6 +707,64 @@ func (f *BuildFramework) postProcessPaidContent(srcDir, dstDir string, dbProtect
 		return writeFile(filepath.Join(protectedFullDir, rel), data)
 	})
 	return paidPages, walkErr
+}
+
+type variantMode string
+
+const (
+	variantModePublicOnly   variantMode = "public_only"
+	variantModeFullPageBlur variantMode = "full_page_blur"
+	variantModeMixedBlocks  variantMode = "mixed_blocks"
+)
+
+type variantRoutePlan struct {
+	RelPath             string
+	Mode                variantMode
+	ExpectedMode        variantMode
+	AccessMode          string
+	HasInlineMarkers    bool
+	ExpectedBlockGating bool
+}
+
+type variantRouteContract struct {
+	RelPath             string
+	Mode                variantMode
+	AccessMode          string
+	ExpectedBlockGating bool
+}
+
+func buildVariantContracts(routes routesDocument, access accessRulesDocument) map[string]variantRouteContract {
+	contracts := make(map[string]variantRouteContract, len(routes.Routes))
+	rulesByID := make(map[string]accessRuleRecord, len(access.Rules))
+	rulesByPath := make(map[string]accessRuleRecord, len(access.Rules))
+	for _, rule := range access.Rules {
+		rulesByID[rule.RuleID] = rule
+		rulesByPath[rule.RoutePath] = rule
+	}
+	for _, route := range routes.Routes {
+		if route.RouteKind != "content" || strings.TrimSpace(route.PublicPath) == "" {
+			continue
+		}
+		relPath := strings.TrimPrefix(filepath.ToSlash(route.PublicPath), "public/")
+		rule, ok := rulesByID[route.RouteID]
+		if !ok {
+			rule = rulesByPath[route.RoutePath]
+		}
+		contractMode := variantModePublicOnly
+		switch rule.PageAccess.Mode {
+		case "login_required", "subscription_required", "tier_required", "paid_once":
+			contractMode = variantModeFullPageBlur
+		case "mixed_blocks":
+			contractMode = variantModeMixedBlocks
+		}
+		contracts[relPath] = variantRouteContract{
+			RelPath:             relPath,
+			Mode:                contractMode,
+			AccessMode:          rule.PageAccess.Mode,
+			ExpectedBlockGating: len(rule.Blocks) > 0,
+		}
+	}
+	return contracts
 }
 
 // hasPaidMarkers returns true when the HTML contains at least one paid block.
@@ -713,8 +819,8 @@ const paidBlockCTA = `<div class="cms-paid-cta" style="position:relative;text-al
     <span style="font-size:.85rem">以下内容需要订阅后查看</span>
   </div>
   <div style="display:flex;gap:.75rem;justify-content:center;flex-wrap:wrap;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif">
-    <a href="/subscribe" style="display:inline-block;padding:.6rem 1.75rem;background:#1a8917;color:#fff;border-radius:99px;text-decoration:none;font-size:.9rem;font-weight:600;transition:background .15s">订阅解锁</a>
-    <a href="/login" style="display:inline-block;padding:.6rem 1.75rem;background:transparent;color:#292929;border:1px solid #e6e6e6;border-radius:99px;text-decoration:none;font-size:.9rem;font-weight:500;transition:border-color .15s">已有账号？登录</a>
+    <a href="/_cms/subscribe" style="display:inline-block;padding:.6rem 1.75rem;background:#1a8917;color:#fff;border-radius:99px;text-decoration:none;font-size:.9rem;font-weight:600;transition:background .15s">订阅解锁</a>
+    <a href="/_cms/login" style="display:inline-block;padding:.6rem 1.75rem;background:transparent;color:#292929;border:1px solid #e6e6e6;border-radius:99px;text-decoration:none;font-size:.9rem;font-weight:500;transition:border-color .15s">已有账号？登录</a>
   </div>
 </div>`
 

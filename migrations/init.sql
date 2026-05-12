@@ -267,6 +267,13 @@ CREATE TABLE IF NOT EXISTS `contents` (
     -- Theme fallback architecture P0 (migration 026):
     `layout`          VARCHAR(64)     NULL DEFAULT NULL COMMENT 'Hugo front matter layout',
     `meta_json`       TEXT            NULL DEFAULT NULL COMMENT '主题特定 front matter (JSON)',
+    `source_path`     VARCHAR(1024)   NULL DEFAULT NULL,
+    `logical_path`    VARCHAR(1024)   NULL DEFAULT NULL,
+    `bundle_kind`     VARCHAR(32)     NULL DEFAULT NULL,
+    `section_path`    VARCHAR(512)    NULL DEFAULT NULL,
+    `source_front_matter` JSON        NULL,
+    `source_format`   VARCHAR(32)     NULL DEFAULT NULL,
+    `workspace_revision_id` BIGINT UNSIGNED NULL DEFAULT NULL,
     `published_at`    DATETIME        NULL DEFAULT NULL,
     `scheduled_at`    DATETIME        NULL DEFAULT NULL,
     `expired_at`      DATETIME        NULL DEFAULT NULL,
@@ -283,6 +290,9 @@ CREATE TABLE IF NOT EXISTS `contents` (
     INDEX `idx_contents_visibility` (`visibility`),
     INDEX `idx_contents_published_at` (`published_at`),
     INDEX `idx_contents_created_at` (`created_at`),
+    INDEX `idx_contents_revision` (`workspace_revision_id`),
+    INDEX `idx_contents_bundle_kind` (`bundle_kind`),
+    INDEX `idx_contents_tenant_logical` (`tenant_id`, `logical_path`(255)),
     CONSTRAINT `fk_contents_author` FOREIGN KEY (`author_id`) REFERENCES `users` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -566,6 +576,96 @@ CREATE TABLE IF NOT EXISTS `tenant_git_config` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ─────────────────────────────────────────────────────────────────────────────
+-- 27b. tenant_site_workspaces
+-- ─────────────────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS `tenant_site_workspaces` (
+    `id`                 BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `tenant_id`          BIGINT UNSIGNED NOT NULL,
+    `mode`               VARCHAR(32)     NOT NULL DEFAULT 'managed_theme',
+    `source_type`        VARCHAR(32)     NOT NULL DEFAULT 'platform_theme',
+    `active_revision_id` BIGINT UNSIGNED NULL DEFAULT NULL,
+    `base_theme_id`      BIGINT UNSIGNED NULL DEFAULT NULL,
+    `base_theme_name`    VARCHAR(128)    NULL DEFAULT NULL,
+    `import_artifact_id` BIGINT UNSIGNED NULL DEFAULT NULL,
+    `repo_url`           VARCHAR(512)    NULL DEFAULT NULL,
+    `repo_branch`        VARCHAR(128)    NULL DEFAULT NULL,
+    `workspace_status`   VARCHAR(32)     NOT NULL DEFAULT 'active',
+    `capabilities_json`  JSON            NULL,
+    `settings_json`      JSON            NULL,
+    `created_at`         DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    `updated_at`         DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_workspace_tenant` (`tenant_id`),
+    KEY `idx_workspace_mode` (`mode`),
+    KEY `idx_workspace_status` (`workspace_status`),
+    KEY `idx_workspace_artifact` (`import_artifact_id`),
+    CONSTRAINT `fk_workspace_tenant`
+        FOREIGN KEY (`tenant_id`) REFERENCES `tenants` (`id`)
+        ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- 27c. tenant_workspace_revisions
+-- ─────────────────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS `tenant_workspace_revisions` (
+    `id`                 BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `workspace_id`       BIGINT UNSIGNED NOT NULL,
+    `tenant_id`          BIGINT UNSIGNED NOT NULL,
+    `revision_no`        BIGINT UNSIGNED NOT NULL,
+    `parent_revision_id` BIGINT UNSIGNED NULL DEFAULT NULL,
+    `source`             VARCHAR(32)     NOT NULL DEFAULT 'bootstrap',
+    `storage_path`       VARCHAR(1024)   NOT NULL,
+    `workspace_hash`     VARCHAR(128)    NULL DEFAULT NULL,
+    `summary_json`       JSON            NULL,
+    `manifest_json`      JSON            NULL,
+    `status`             VARCHAR(32)     NOT NULL DEFAULT 'draft',
+    `created_by`         BIGINT UNSIGNED NULL DEFAULT NULL,
+    `created_at`         DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_workspace_revision_no` (`workspace_id`, `revision_no`),
+    KEY `idx_revision_tenant_status` (`tenant_id`, `status`),
+    KEY `idx_revision_parent` (`parent_revision_id`),
+    CONSTRAINT `fk_revision_workspace`
+        FOREIGN KEY (`workspace_id`) REFERENCES `tenant_site_workspaces` (`id`)
+        ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT `fk_revision_parent`
+        FOREIGN KEY (`parent_revision_id`) REFERENCES `tenant_workspace_revisions` (`id`)
+        ON DELETE SET NULL ON UPDATE CASCADE,
+    CONSTRAINT `fk_revision_tenant`
+        FOREIGN KEY (`tenant_id`) REFERENCES `tenants` (`id`)
+        ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT `fk_revision_creator`
+        FOREIGN KEY (`created_by`) REFERENCES `users` (`id`)
+        ON DELETE SET NULL ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- 27d. tenant_workspace_layers
+-- ─────────────────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS `tenant_workspace_layers` (
+    `id`           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `revision_id`  BIGINT UNSIGNED NOT NULL,
+    `tenant_id`    BIGINT UNSIGNED NOT NULL,
+    `layer_type`   VARCHAR(32)     NOT NULL,
+    `source_ref`   VARCHAR(512)    NULL DEFAULT NULL,
+    `mount_target` VARCHAR(255)    NOT NULL DEFAULT '/',
+    `priority`     INT             NOT NULL,
+    `read_only`    TINYINT(1)      NOT NULL DEFAULT 0,
+    `checksum`     VARCHAR(128)    NULL DEFAULT NULL,
+    `meta_json`    JSON            NULL,
+    `created_at`   DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    PRIMARY KEY (`id`),
+    KEY `idx_layer_revision_priority` (`revision_id`, `priority`),
+    KEY `idx_layer_tenant_type` (`tenant_id`, `layer_type`),
+    CONSTRAINT `fk_layer_revision`
+        FOREIGN KEY (`revision_id`) REFERENCES `tenant_workspace_revisions` (`id`)
+        ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT `fk_layer_tenant`
+        FOREIGN KEY (`tenant_id`) REFERENCES `tenants` (`id`)
+        ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ─────────────────────────────────────────────────────────────────────────────
 -- 28. theme_marketplace  (source_format dropped in migration 023)
 -- ─────────────────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS `theme_marketplace` (
@@ -756,6 +856,10 @@ CREATE TABLE IF NOT EXISTS `build_jobs` (
     `commit_hash`    VARCHAR(40)  NULL COMMENT '要构建的 commit (local 模式)',
     `git_repo_url`   VARCHAR(512) NULL COMMENT 'clone 地址 (remote 模式)',
     `git_branch`     VARCHAR(128) NULL COMMENT '分支名 (remote 模式)',
+    `workspace_revision_id` BIGINT UNSIGNED NULL COMMENT '工作区 revision',
+    `build_input_mode` VARCHAR(32) NULL COMMENT 'legacy/db_export/workspace_overlay',
+    `manifest_version` INT NULL COMMENT 'manifest schema version',
+    `workspace_hash` VARCHAR(128) NULL COMMENT 'materialized workspace hash',
     `content_ids`    JSON         NULL COMMENT 'null=全量重建, [id,...]=增量',
     `full_rebuild`   TINYINT(1)   NOT NULL DEFAULT 0,
     `worker_id`      VARCHAR(128) NULL COMMENT 'hostname:pid',
@@ -767,6 +871,7 @@ CREATE TABLE IF NOT EXISTS `build_jobs` (
     `error_log`      TEXT         NULL COMMENT '错误详情',
     -- Theme fallback architecture P0 (migration 026):
     `diagnostics_json` TEXT       NULL COMMENT '构建诊断报告（兜底层、空白页、缺翻译等）',
+    `render_summary_json` JSON    NULL COMMENT '构建结果摘要（route/template/fallback 命中）',
     `error_file`     VARCHAR(255) NULL COMMENT '出错的文件路径',
     `error_line`     INT UNSIGNED NULL COMMENT '出错的行号',
     `retry_count`    TINYINT UNSIGNED NOT NULL DEFAULT 0,
@@ -777,6 +882,8 @@ CREATE TABLE IF NOT EXISTS `build_jobs` (
     INDEX `idx_bj_tenant_status`  (`tenant_id`, `status`, `created_at` DESC),
     INDEX `idx_bj_tenant_success` (`tenant_id`, `status`, `finished_at` DESC),
     INDEX `idx_bj_status_created` (`status`, `created_at` ASC),
+    INDEX `idx_bj_workspace_revision` (`workspace_revision_id`),
+    INDEX `idx_bj_input_mode` (`tenant_id`, `build_input_mode`, `status`),
     CONSTRAINT `fk_bj_tenant` FOREIGN KEY (`tenant_id`) REFERENCES `tenants` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -866,8 +973,12 @@ CREATE TABLE IF NOT EXISTS `import_jobs` (
     `source_mode`   ENUM('upload_file','remote_url','api_pull') NOT NULL DEFAULT 'upload_file',
     `status`        ENUM('draft','preflight_running','preflight_failed','ready','running','completed','failed','canceled','rolled_back') NOT NULL DEFAULT 'draft',
     `artifact_id`   BIGINT UNSIGNED NULL,
+    `import_mode`   VARCHAR(32)     NULL,
+    `target_mode`   VARCHAR(32)     NULL,
+    `workspace_revision_id` BIGINT UNSIGNED NULL,
     `options_json`  JSON            NULL,
     `summary_json`  JSON            NULL,
+    `preflight_report_json` JSON    NULL,
     `error_message` TEXT            NULL,
     `created_by`    BIGINT          NOT NULL,
     `started_at`    TIMESTAMP       NULL,
@@ -878,6 +989,8 @@ CREATE TABLE IF NOT EXISTS `import_jobs` (
     KEY `idx_import_jobs_tenant_status` (`tenant_id`, `status`),
     KEY `idx_import_jobs_creator` (`created_by`, `created_at`),
     KEY `idx_import_jobs_source` (`source_type`, `status`),
+    KEY `idx_import_jobs_mode` (`tenant_id`, `import_mode`, `status`),
+    KEY `idx_import_jobs_revision` (`workspace_revision_id`),
     CONSTRAINT `fk_import_jobs_tenant`  FOREIGN KEY (`tenant_id`)  REFERENCES `tenants` (`id`),
     CONSTRAINT `fk_import_jobs_creator` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -894,12 +1007,37 @@ CREATE TABLE IF NOT EXISTS `import_artifacts` (
     `size_bytes`    BIGINT UNSIGNED NOT NULL,
     `sha256`        CHAR(64)        NOT NULL,
     `detected_type` ENUM('hugo','ghost','wordpress','unknown') NOT NULL DEFAULT 'unknown',
+    `artifact_role` VARCHAR(32)     NULL,
     `created_at`    TIMESTAMP       DEFAULT CURRENT_TIMESTAMP,
     KEY `idx_import_artifacts_job` (`job_id`),
     KEY `idx_import_artifacts_sha256` (`sha256`),
+    KEY `idx_import_artifacts_role` (`artifact_role`),
     CONSTRAINT `fk_import_artifacts_job` FOREIGN KEY (`job_id`) REFERENCES `import_jobs` (`id`)
         ON DELETE SET NULL ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+ALTER TABLE `tenant_site_workspaces`
+    ADD CONSTRAINT `fk_workspace_active_revision`
+        FOREIGN KEY (`active_revision_id`) REFERENCES `tenant_workspace_revisions` (`id`)
+        ON DELETE SET NULL ON UPDATE CASCADE,
+    ADD CONSTRAINT `fk_workspace_artifact`
+        FOREIGN KEY (`import_artifact_id`) REFERENCES `import_artifacts` (`id`)
+        ON DELETE SET NULL ON UPDATE CASCADE;
+
+ALTER TABLE `contents`
+    ADD CONSTRAINT `fk_contents_workspace_revision`
+        FOREIGN KEY (`workspace_revision_id`) REFERENCES `tenant_workspace_revisions` (`id`)
+        ON DELETE SET NULL ON UPDATE CASCADE;
+
+ALTER TABLE `build_jobs`
+    ADD CONSTRAINT `fk_bj_workspace_revision`
+        FOREIGN KEY (`workspace_revision_id`) REFERENCES `tenant_workspace_revisions` (`id`)
+        ON DELETE SET NULL ON UPDATE CASCADE;
+
+ALTER TABLE `import_jobs`
+    ADD CONSTRAINT `fk_import_jobs_workspace_revision`
+        FOREIGN KEY (`workspace_revision_id`) REFERENCES `tenant_workspace_revisions` (`id`)
+        ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- 43. import_mappings

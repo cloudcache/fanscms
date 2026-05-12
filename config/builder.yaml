@@ -15,6 +15,13 @@ build:
   tmp_path: "./tmp"
   worker_count: 4
   timeout: 5m
+  hugo:
+    bin: ""
+    extra_args: []
+    go_proxy: ""        # optional, e.g. "https://goproxy.cn,direct"
+    go_nosumdb: ""      # optional, e.g. "example.com/private"
+    go_private: ""      # optional, e.g. "example.com/private"
+    npm_registry: ""    # optional, e.g. "https://registry.npmmirror.com"
 
 template:
   themes_dir: "./themes"

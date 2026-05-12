@@ -39,12 +39,15 @@ export interface Content {
   reading_time?: number;
   body?: string;
   admin_note?: string;
+  access_policy?: string;
+  pricing_rule?: string;
   single_price?: number | null;
   single_currency?: string;
   // Hugo front matter `layout` slug (theme-specific). Empty = default lookup.
   layout?: string;
   // Theme-specific front matter (JSON object stringified).
   meta_json?: string;
+  workspace_revision_id?: number;
 }
 
 export interface Author {
@@ -226,6 +229,58 @@ export interface DashboardStats {
 
 export interface MarkdownContent {
   content: string;
+}
+
+export interface VisualEditorFieldRef {
+  name: string;
+  source: string;
+  type: string;
+}
+
+export interface VisualEditorComponent {
+  id: string;
+  kind: string;
+  editor: string;
+  enabled: boolean;
+  editable: boolean;
+  source_layer: string;
+  source_path?: string;
+  fields: VisualEditorFieldRef[];
+  paid_block_count?: number;
+  metadata?: Record<string, unknown>;
+}
+
+export interface VisualEditorBlock {
+  id: string;
+  kind: string;
+  order: number;
+  label: string;
+  editable: boolean;
+  marker?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface VisualEditorContentProfile {
+  content_id: string;
+  workspace_revision_id?: number;
+  logical_path?: string;
+  bundle_kind?: string;
+  section_path?: string;
+  layout?: string;
+  route_path?: string;
+  components: VisualEditorComponent[];
+  blocks?: VisualEditorBlock[];
+}
+
+export interface WorkspaceVisualEditorProfile {
+  workspace_revision_id?: number;
+  preview_url?: string;
+  capability_tier: string;
+  target_mode: string;
+  workspace_status?: string;
+  editable_surfaces: string[];
+  visual_components: string[];
+  workspace_profile?: Record<string, unknown>;
 }
 
 export interface UploadResult {

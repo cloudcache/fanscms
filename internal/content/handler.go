@@ -1,10 +1,14 @@
 package content
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 
+	"cms/internal/block"
 	"cms/internal/build"
+	"cms/internal/workspace"
 	"cms/pkg/middleware"
 	"cms/pkg/response"
 
@@ -26,31 +30,38 @@ type CreateContentRequest struct {
 	TagIDs        []uint          `json:"tag_ids"`
 	Visibility    string          `json:"visibility" binding:"omitempty,oneof=public login_required subscribed subscribers_only subscription_required tier_required purchased hidden"`
 	AccessPolicy  json.RawMessage `json:"access_policy"`
+	PricingRule   json.RawMessage `json:"pricing_rule"`
 	Excerpt       string          `json:"excerpt"`
 	CoverImageURL string          `json:"cover_image_url"`
 }
 
 // UpdateContentRequest is the payload for updating an existing content.
 type UpdateContentRequest struct {
-	Title         string          `json:"title"`
-	Slug          string          `json:"slug"`
-	Excerpt       *string         `json:"excerpt"`
-	CoverImageURL *string         `json:"cover_image_url"`
-	RenderMode    string          `json:"render_mode" binding:"omitempty,oneof=static dynamic hybrid markdown"`
-	Language      string          `json:"language"`
-	Visibility    string          `json:"visibility" binding:"omitempty,oneof=public login_required subscribed subscribers_only subscription_required tier_required purchased hidden"`
+	Title         string  `json:"title"`
+	Slug          string  `json:"slug"`
+	Excerpt       *string `json:"excerpt"`
+	CoverImageURL *string `json:"cover_image_url"`
+	RenderMode    string  `json:"render_mode" binding:"omitempty,oneof=static dynamic hybrid markdown"`
+	Language      string  `json:"language"`
+	Visibility    string  `json:"visibility" binding:"omitempty,oneof=public login_required subscribed subscribers_only subscription_required tier_required purchased hidden"`
 	// Layout — Hugo front matter layout slug (theme-specific layout).
 	// nil = no change; "" = clear (use Hugo's default lookup chain).
 	// See docs/theme-fallback-architecture.md §4.5.
-	Layout       *string         `json:"layout"`
+	Layout *string `json:"layout"`
 	// MetaJSON — theme-specific front matter passthrough (JSON object).
 	// nil = no change; empty = clear.
 	MetaJSON     *string         `json:"meta_json"`
-	SEOMeta       json.RawMessage `json:"seo_meta"`
-	AccessPolicy  json.RawMessage `json:"access_policy"`
-	CategoryIDs   *[]uint         `json:"category_ids"`
-	TagIDs        *[]uint         `json:"tag_ids"`
-	ChangeNote    *string         `json:"change_note"`
+	SEOMeta      json.RawMessage `json:"seo_meta"`
+	AccessPolicy json.RawMessage `json:"access_policy"`
+	PricingRule  json.RawMessage `json:"pricing_rule"`
+	CategoryIDs  *[]uint         `json:"category_ids"`
+	TagIDs       *[]uint         `json:"tag_ids"`
+	ChangeNote   *string         `json:"change_note"`
+}
+
+type VisualEditorComponentPatchRequest struct {
+	Fields   map[string]interface{} `json:"fields" binding:"required"`
+	AutoSave bool                   `json:"auto_save"`
 }
 
 // UpdateStatusRequest is the payload for changing content status.
@@ -93,16 +104,20 @@ type ContentListParams struct {
 // ContentHandler contains HTTP handlers for content endpoints.
 type ContentHandler struct {
 	svc            *ContentService
+	mdSvc          *block.MarkdownService
 	db             *gorm.DB
 	buildPublisher *build.BuildPublisher
+	workspaceSvc   *workspace.Service
 }
 
 // NewContentHandler creates a new ContentHandler.
-func NewContentHandler(db *gorm.DB, buildPublisher *build.BuildPublisher) *ContentHandler {
+func NewContentHandler(db *gorm.DB, buildPublisher *build.BuildPublisher, mdSvc *block.MarkdownService, workspaceSvc *workspace.Service) *ContentHandler {
 	return &ContentHandler{
 		svc:            NewContentService(db),
+		mdSvc:          mdSvc,
 		db:             db,
 		buildPublisher: buildPublisher,
+		workspaceSvc:   workspaceSvc,
 	}
 }
 
@@ -151,6 +166,9 @@ func (h *ContentHandler) CreateContent(c *gin.Context) {
 	if tid == 0 {
 		tid = 1 // default to main site
 	}
+	if !h.ensureWorkspaceEditable(c, tid) {
+		return
+	}
 
 	content, err := h.svc.Create(req, userID, tid)
 	if err != nil {
@@ -190,6 +208,69 @@ func (h *ContentHandler) GetContent(c *gin.Context) {
 	response.Success(c, content)
 }
 
+// GetVisualEditorProfile handles GET /admin/contents/:id/visual-editor.
+func (h *ContentHandler) GetVisualEditorProfile(c *gin.Context) {
+	uuid := c.Param("id")
+	content, err := h.svc.GetByUUID(uuid)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			response.NotFound(c, "内容不存在")
+			return
+		}
+		response.InternalError(c, "获取内容失败")
+		return
+	}
+	userID, _ := middleware.GetUserID(c)
+	role := middleware.GetRole(c)
+	if !middleware.HasMinRole(role, "editor") && content.AuthorID != userID {
+		response.Forbidden(c, "权限不足")
+		return
+	}
+	markdown := ""
+	if h.mdSvc != nil {
+		if md, mdErr := h.mdSvc.GetMarkdown(c.Request.Context(), content.ID); mdErr == nil {
+			markdown = md
+		}
+	}
+	response.Success(c, BuildVisualEditorContentProfile(content, markdown))
+}
+
+// UpdateVisualEditorComponent handles PUT /admin/contents/:id/visual-editor/components/:component.
+func (h *ContentHandler) UpdateVisualEditorComponent(c *gin.Context) {
+	uuid := c.Param("id")
+	componentID := c.Param("component")
+	content, err := h.svc.GetByUUID(uuid)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			response.NotFound(c, "内容不存在")
+			return
+		}
+		response.InternalError(c, "获取内容失败")
+		return
+	}
+	userID, _ := middleware.GetUserID(c)
+	role := middleware.GetRole(c)
+	if !middleware.HasMinRole(role, "editor") && content.AuthorID != userID {
+		response.Forbidden(c, "权限不足")
+		return
+	}
+	if !h.ensureWorkspaceEditable(c, content.TenantID) {
+		return
+	}
+
+	var req VisualEditorComponentPatchRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	if componentID == "article_blocks" {
+		h.updateVisualEditorMarkdownComponent(c, content, userID, req)
+		return
+	}
+	h.updateVisualEditorFrontMatterComponent(c, content, userID, componentID, req)
+}
+
 // UpdateContent handles PUT /admin/contents/:id.
 // Required role: author (own content) or editor+.
 func (h *ContentHandler) UpdateContent(c *gin.Context) {
@@ -216,10 +297,37 @@ func (h *ContentHandler) UpdateContent(c *gin.Context) {
 		response.BadRequest(c, "请求参数无效: "+err.Error())
 		return
 	}
+	if !h.ensureWorkspaceEditable(c, content.TenantID) {
+		return
+	}
 
 	if err := h.svc.Update(content, req, userID); err != nil {
 		response.InternalError(c, "更新内容失败: "+err.Error())
 		return
+	}
+	rev, err := h.bindContentWorkspaceRevision(c, content, userID)
+	if err != nil {
+		response.InternalError(c, "关联 workspace revision 失败: "+err.Error())
+		return
+	}
+	if rev != nil && h.workspaceSvc != nil && h.mdSvc != nil {
+		if markdown, mdErr := h.mdSvc.GetMarkdown(c.Request.Context(), content.ID); mdErr == nil {
+			if syncErr := h.workspaceSvc.SyncOverlayContent(c.Request.Context(), rev.ID, content.ID, markdown); syncErr != nil {
+				response.InternalError(c, "回写 workspace overlay 失败: "+syncErr.Error())
+				return
+			}
+		}
+	}
+
+	if content.Status == "published" && h.buildPublisher != nil {
+		opts := []build.BuildOption{build.WithContentIDs([]uint64{content.ID})}
+		if rev != nil {
+			opts = append(opts,
+				build.WithWorkspaceRevision(rev.ID),
+				build.WithBuildInputMode(build.BuildInputModeOverlay),
+			)
+		}
+		h.buildPublisher.PublishBuild(c.Request.Context(), content.TenantID, "content_update", opts...)
 	}
 
 	response.Success(c, content)
@@ -247,6 +355,9 @@ func (h *ContentHandler) UpdateContentStatus(c *gin.Context) {
 
 	// Capture old status BEFORE the update so we can detect "unpublish" transitions.
 	oldStatus := content.Status
+	if !h.ensureWorkspaceEditable(c, content.TenantID) {
+		return
+	}
 
 	if err := h.svc.UpdateStatus(content, req, true); err != nil {
 		response.UnprocessableEntity(c, 42201, err.Error())
@@ -257,17 +368,28 @@ func (h *ContentHandler) UpdateContentStatus(c *gin.Context) {
 	wasPublished := oldStatus == "published"
 	isPublished := content.Status == "published"
 	if (wasPublished || isPublished) && h.buildPublisher != nil {
+		userID, _ := middleware.GetUserID(c)
+		rev, err := h.bindContentWorkspaceRevision(c, content, userID)
+		if err != nil {
+			response.InternalError(c, "关联 workspace revision 失败: "+err.Error())
+			return
+		}
+		if rev != nil && h.workspaceSvc != nil && h.mdSvc != nil {
+			if markdown, mdErr := h.mdSvc.GetMarkdown(c.Request.Context(), content.ID); mdErr == nil {
+				if syncErr := h.workspaceSvc.SyncOverlayContent(c.Request.Context(), rev.ID, content.ID, markdown); syncErr != nil {
+					response.InternalError(c, "回写 workspace overlay 失败: "+syncErr.Error())
+					return
+				}
+			}
+		}
+		var revisionID *uint64
+		if rev != nil {
+			revisionID = &rev.ID
+		}
 		if wasPublished && !isPublished {
-			// Unpublish: the old static page file must be removed from the output.
-			// A full rebuild replaces the entire output directory (atomic swap),
-			// which is the only safe way to delete the stale single-page HTML.
-			h.buildPublisher.PublishBuild(c.Request.Context(), content.TenantID, "unpublish",
-				build.WithFullRebuild())
+			h.publishWorkspaceBuild(c, content.TenantID, "unpublish", revisionID, build.WithFullRebuild())
 		} else {
-			// Publish / re-publish: incremental is enough — list pages are always
-			// rebuilt from the full published set, so no stale entries remain.
-			h.buildPublisher.PublishBuild(c.Request.Context(), content.TenantID, "publish",
-				build.WithContentIDs([]uint64{content.ID}))
+			h.publishWorkspaceBuild(c, content.TenantID, "publish", revisionID, build.WithContentIDs([]uint64{content.ID}))
 		}
 	}
 
@@ -297,6 +419,7 @@ func (h *ContentHandler) BatchUpdateContentStatus(c *gin.Context) {
 	// because they just became published OR because they were previously published
 	// and are now being moved to a non-published status (unpublish case).
 	affectedByTenant := map[uint64][]uint64{}
+	userID, _ := middleware.GetUserID(c)
 
 	for _, id := range req.IDs {
 		content, err := h.svc.GetByUUID(id)
@@ -310,6 +433,15 @@ func (h *ContentHandler) BatchUpdateContentStatus(c *gin.Context) {
 		}
 
 		oldStatus := content.Status
+		editable, editableErr := h.workspaceEditableForTenant(c.Request.Context(), content.TenantID)
+		if editableErr != nil {
+			failed = append(failed, failedItem{ID: id, Error: "读取 workspace 能力失败"})
+			continue
+		}
+		if !editable {
+			failed = append(failed, failedItem{ID: id, Error: "当前导入站点为 site-locked，仅允许预览/构建/发布"})
+			continue
+		}
 
 		if err := h.svc.UpdateStatus(content, UpdateStatusRequest{
 			Status:      req.Status,
@@ -318,6 +450,19 @@ func (h *ContentHandler) BatchUpdateContentStatus(c *gin.Context) {
 		}, true); err != nil {
 			failed = append(failed, failedItem{ID: id, Error: err.Error()})
 			continue
+		}
+		rev, err := h.bindContentWorkspaceRevision(c, content, userID)
+		if err != nil {
+			failed = append(failed, failedItem{ID: id, Error: "关联 workspace revision 失败"})
+			continue
+		}
+		if rev != nil && h.workspaceSvc != nil && h.mdSvc != nil {
+			if markdown, mdErr := h.mdSvc.GetMarkdown(c.Request.Context(), content.ID); mdErr == nil {
+				if syncErr := h.workspaceSvc.SyncOverlayContent(c.Request.Context(), rev.ID, content.ID, markdown); syncErr != nil {
+					failed = append(failed, failedItem{ID: id, Error: "回写 workspace overlay 失败"})
+					continue
+				}
+			}
 		}
 
 		success++
@@ -336,12 +481,20 @@ func (h *ContentHandler) BatchUpdateContentStatus(c *gin.Context) {
 			if len(contentIDs) == 0 {
 				continue
 			}
+			userID, _ := middleware.GetUserID(c)
+			rev, err := h.bindTenantWorkspaceRevision(c, tenantID, userID)
+			if err != nil {
+				response.InternalError(c, "关联 workspace revision 失败: "+err.Error())
+				return
+			}
+			var revisionID *uint64
+			if rev != nil {
+				revisionID = &rev.ID
+			}
 			if anyUnpublished {
-				h.buildPublisher.PublishBuild(c.Request.Context(), tenantID, "batch_unpublish",
-					build.WithFullRebuild())
+				h.publishWorkspaceBuild(c, tenantID, "batch_unpublish", revisionID, build.WithFullRebuild())
 			} else {
-				h.buildPublisher.PublishBuild(c.Request.Context(), tenantID, "batch_publish",
-					build.WithContentIDs(contentIDs))
+				h.publishWorkspaceBuild(c, tenantID, "batch_publish", revisionID, build.WithContentIDs(contentIDs))
 			}
 		}
 	}
@@ -369,7 +522,22 @@ func (h *ContentHandler) DeleteContent(c *gin.Context) {
 
 	wasPublished := content.Status == "published"
 	tenantID := content.TenantID
+	if !h.ensureWorkspaceEditable(c, tenantID) {
+		return
+	}
 
+	userID, _ := middleware.GetUserID(c)
+	rev, err := h.bindContentWorkspaceRevision(c, content, userID)
+	if err != nil {
+		response.InternalError(c, "关联 workspace revision 失败: "+err.Error())
+		return
+	}
+	if rev != nil && h.workspaceSvc != nil {
+		if delErr := h.workspaceSvc.DeleteOverlayContent(c.Request.Context(), rev.ID, content.ID); delErr != nil {
+			response.InternalError(c, "清理 workspace overlay 失败: "+delErr.Error())
+			return
+		}
+	}
 	if err := h.svc.Delete(content.ID); err != nil {
 		response.InternalError(c, "删除内容失败")
 		return
@@ -378,8 +546,11 @@ func (h *ContentHandler) DeleteContent(c *gin.Context) {
 	// Deleting a published page requires a rebuild so list/taxonomy pages no longer
 	// reference the removed content (and to clean up the single-page static file).
 	if wasPublished && h.buildPublisher != nil {
-		h.buildPublisher.PublishBuild(c.Request.Context(), tenantID, "content_delete",
-			build.WithFullRebuild())
+		var revisionID *uint64
+		if rev != nil {
+			revisionID = &rev.ID
+		}
+		h.publishWorkspaceBuild(c, tenantID, "content_delete", revisionID, build.WithFullRebuild())
 	}
 
 	response.Success(c, nil)
@@ -404,6 +575,8 @@ func (h *ContentHandler) BatchDeleteContent(c *gin.Context) {
 	}
 	var failed []failedItem
 	success := 0
+	hadPublishedByTenant := map[uint64]bool{}
+	userID, _ := middleware.GetUserID(c)
 
 	for _, id := range req.IDs {
 		content, err := h.svc.GetByUUID(id)
@@ -415,11 +588,52 @@ func (h *ContentHandler) BatchDeleteContent(c *gin.Context) {
 			}
 			continue
 		}
+		editable, editableErr := h.workspaceEditableForTenant(c.Request.Context(), content.TenantID)
+		if editableErr != nil {
+			failed = append(failed, failedItem{ID: id, Error: "读取 workspace 能力失败"})
+			continue
+		}
+		if !editable {
+			failed = append(failed, failedItem{ID: id, Error: "当前导入站点为 site-locked，仅允许预览/构建/发布"})
+			continue
+		}
+		if content.Status == "published" {
+			hadPublishedByTenant[content.TenantID] = true
+		}
+		rev, err := h.bindContentWorkspaceRevision(c, content, userID)
+		if err != nil {
+			failed = append(failed, failedItem{ID: id, Error: "关联 workspace revision 失败"})
+			continue
+		}
+		if rev != nil && h.workspaceSvc != nil {
+			if delErr := h.workspaceSvc.DeleteOverlayContent(c.Request.Context(), rev.ID, content.ID); delErr != nil {
+				failed = append(failed, failedItem{ID: id, Error: "清理 workspace overlay 失败"})
+				continue
+			}
+		}
 		if err := h.svc.Delete(content.ID); err != nil {
 			failed = append(failed, failedItem{ID: id, Error: "删除失败"})
 			continue
 		}
 		success++
+	}
+
+	if h.buildPublisher != nil && success > 0 {
+		for tenantID, hadPublished := range hadPublishedByTenant {
+			if !hadPublished {
+				continue
+			}
+			rev, err := h.bindTenantWorkspaceRevision(c, tenantID, userID)
+			if err != nil {
+				response.InternalError(c, "关联 workspace revision 失败: "+err.Error())
+				return
+			}
+			var revisionID *uint64
+			if rev != nil {
+				revisionID = &rev.ID
+			}
+			h.publishWorkspaceBuild(c, tenantID, "batch_delete", revisionID, build.WithFullRebuild())
+		}
 	}
 
 	response.Success(c, gin.H{
@@ -471,11 +685,35 @@ func (h *ContentHandler) RollbackVersion(c *gin.Context) {
 		response.BadRequest(c, "请求参数无效: "+err.Error())
 		return
 	}
+	if !h.ensureWorkspaceEditable(c, content.TenantID) {
+		return
+	}
 
 	userID, _ := middleware.GetUserID(c)
 	if err := h.svc.RollbackVersion(content, req.Version, userID); err != nil {
 		response.UnprocessableEntity(c, 42202, err.Error())
 		return
+	}
+
+	rev, err := h.bindContentWorkspaceRevision(c, content, userID)
+	if err != nil {
+		response.InternalError(c, "关联 workspace revision 失败: "+err.Error())
+		return
+	}
+	if rev != nil && h.workspaceSvc != nil && h.mdSvc != nil {
+		if md, mdErr := h.mdSvc.GetMarkdown(c.Request.Context(), content.ID); mdErr == nil {
+			if syncErr := h.workspaceSvc.SyncOverlayContent(c.Request.Context(), rev.ID, content.ID, md); syncErr != nil {
+				response.InternalError(c, "回写 workspace overlay 失败: "+syncErr.Error())
+				return
+			}
+		}
+	}
+	if content.Status == "published" {
+		var revisionID *uint64
+		if rev != nil {
+			revisionID = &rev.ID
+		}
+		h.publishWorkspaceBuild(c, content.TenantID, "content_rollback", revisionID, build.WithContentIDs([]uint64{content.ID}))
 	}
 
 	response.Success(c, content)
@@ -497,8 +735,222 @@ func (h *ContentHandler) PreviewContent(c *gin.Context) {
 
 	// as_role parameter allows editors to preview content as a different role.
 	_ = c.Query("as_role")
+	markdown := ""
+	if h.mdSvc != nil {
+		if md, mdErr := h.mdSvc.GetMarkdown(c.Request.Context(), content.ID); mdErr == nil {
+			markdown = md
+		}
+	}
 
-	response.Success(c, content)
+	resp := gin.H{
+		"content":  content,
+		"markdown": markdown,
+	}
+
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	if h.workspaceSvc != nil && h.buildPublisher != nil && content.TenantID > 0 {
+		draftWorkspace, draftRevision, draftErr := h.workspaceSvc.CreateDraftRevisionForTenant(
+			c.Request.Context(),
+			content.TenantID,
+			workspace.RevisionSourceEditor,
+			&userID,
+		)
+		if draftErr != nil {
+			response.InternalError(c, "创建预览 revision 失败: "+draftErr.Error())
+			return
+		}
+		if draftWorkspace != nil && draftRevision != nil {
+			jobID, buildErr := h.buildPublisher.PublishBuild(
+				c.Request.Context(),
+				content.TenantID,
+				"preview",
+				build.WithWorkspaceRevision(draftRevision.ID),
+				build.WithBuildInputMode(build.BuildInputModeOverlay),
+				build.WithFullRebuild(),
+			)
+			if buildErr != nil {
+				response.InternalError(c, "触发预览构建失败: "+buildErr.Error())
+				return
+			}
+			resp["workspace_id"] = draftWorkspace.ID
+			resp["workspace_revision_id"] = draftRevision.ID
+			resp["build_job_id"] = jobID
+			resp["preview_status_url"] = "/api/v1/admin/workspace/revisions/" + strconv.FormatUint(draftRevision.ID, 10)
+			resp["preview_url"] = "/api/v1/admin/workspace/revisions/" + strconv.FormatUint(draftRevision.ID, 10) + "/preview/"
+		}
+	}
+
+	response.Success(c, resp)
+}
+
+func (h *ContentHandler) bindContentWorkspaceRevision(c *gin.Context, content *Content, editorID uint64) (*workspace.WorkspaceRevision, error) {
+	if h.workspaceSvc == nil || content == nil || content.TenantID == 0 {
+		return nil, nil
+	}
+	ws, rev, err := h.workspaceSvc.CreateDraftRevisionForTenant(
+		c.Request.Context(),
+		content.TenantID,
+		workspace.RevisionSourceEditor,
+		&editorID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if ws == nil || rev == nil {
+		return nil, nil
+	}
+	if err := h.db.Model(&Content{}).Where("id = ?", content.ID).Update("workspace_revision_id", rev.ID).Error; err != nil {
+		return nil, err
+	}
+	content.WorkspaceRevisionID = &rev.ID
+	return rev, nil
+}
+
+func (h *ContentHandler) respondVisualEditorProfile(c *gin.Context, content *Content) {
+	markdown := ""
+	if h.mdSvc != nil {
+		if md, err := h.mdSvc.GetMarkdown(c.Request.Context(), content.ID); err == nil {
+			markdown = md
+		}
+	}
+	response.Success(c, BuildVisualEditorContentProfile(content, markdown))
+}
+
+func (h *ContentHandler) updateVisualEditorFrontMatterComponent(c *gin.Context, content *Content, userID uint64, componentID string, patch VisualEditorComponentPatchRequest) {
+	updateReq, err := BuildVisualEditorUpdateRequest(content, componentID, patch.Fields)
+	if err != nil {
+		response.BadRequest(c, "组件更新参数无效: "+err.Error())
+		return
+	}
+	if err := h.svc.Update(content, updateReq, userID); err != nil {
+		response.InternalError(c, "保存组件失败: "+err.Error())
+		return
+	}
+	rev, err := h.bindContentWorkspaceRevision(c, content, userID)
+	if err != nil {
+		response.InternalError(c, "关联 workspace revision 失败: "+err.Error())
+		return
+	}
+	if rev != nil && h.workspaceSvc != nil && h.mdSvc != nil {
+		if markdown, mdErr := h.mdSvc.GetMarkdown(c.Request.Context(), content.ID); mdErr == nil {
+			if syncErr := h.workspaceSvc.SyncOverlayContent(c.Request.Context(), rev.ID, content.ID, markdown); syncErr != nil {
+				response.InternalError(c, "回写 workspace overlay 失败: "+syncErr.Error())
+				return
+			}
+		}
+	}
+	if content.Status == "published" {
+		var revisionID *uint64
+		if rev != nil {
+			revisionID = &rev.ID
+		}
+		h.publishWorkspaceBuild(c, content.TenantID, "visual_editor_component_save", revisionID, build.WithContentIDs([]uint64{content.ID}))
+	}
+	h.respondVisualEditorProfile(c, content)
+}
+
+func (h *ContentHandler) updateVisualEditorMarkdownComponent(c *gin.Context, content *Content, userID uint64, patch VisualEditorComponentPatchRequest) {
+	if h.mdSvc == nil {
+		response.InternalError(c, "Markdown 服务未启用")
+		return
+	}
+	markdown := ""
+	if current, mdErr := h.mdSvc.GetMarkdown(c.Request.Context(), content.ID); mdErr == nil {
+		markdown = current
+	}
+	if nextMarkdown, handled, opErr := ApplyVisualEditorBlockOperation("article_blocks", markdown, patch.Fields); opErr != nil {
+		response.BadRequest(c, "组件更新参数无效: "+opErr.Error())
+		return
+	} else if handled {
+		markdown = nextMarkdown
+	} else {
+		nextMarkdown, _, err := ExtractVisualEditorMarkdown("article_blocks", patch.Fields)
+		if err != nil {
+			response.BadRequest(c, "组件更新参数无效: "+err.Error())
+			return
+		}
+		markdown = nextMarkdown
+	}
+	if err := h.mdSvc.SaveMarkdown(c.Request.Context(), content.ID, userID, markdown, patch.AutoSave); err != nil {
+		response.InternalError(c, "保存组件失败")
+		return
+	}
+	rev, err := h.bindContentWorkspaceRevision(c, content, userID)
+	if err != nil {
+		response.InternalError(c, "关联 workspace revision 失败: "+err.Error())
+		return
+	}
+	if rev != nil && h.workspaceSvc != nil {
+		if syncErr := h.workspaceSvc.SyncOverlayContent(c.Request.Context(), rev.ID, content.ID, markdown); syncErr != nil {
+			response.InternalError(c, "回写 workspace overlay 失败: "+syncErr.Error())
+			return
+		}
+	}
+	if !patch.AutoSave && content.Status == "published" {
+		var revisionID *uint64
+		if rev != nil {
+			revisionID = &rev.ID
+		}
+		h.publishWorkspaceBuild(c, content.TenantID, "visual_editor_markdown_save", revisionID, build.WithContentIDs([]uint64{content.ID}))
+	}
+	h.respondVisualEditorProfile(c, content)
+}
+
+func (h *ContentHandler) bindTenantWorkspaceRevision(c *gin.Context, tenantID, editorID uint64) (*workspace.WorkspaceRevision, error) {
+	if h.workspaceSvc == nil || tenantID == 0 {
+		return nil, nil
+	}
+	_, rev, err := h.workspaceSvc.CreateDraftRevisionForTenant(
+		c.Request.Context(),
+		tenantID,
+		workspace.RevisionSourceEditor,
+		&editorID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return rev, nil
+}
+
+func (h *ContentHandler) publishWorkspaceBuild(c *gin.Context, tenantID uint64, reason string, revisionID *uint64, opts ...build.BuildOption) {
+	if h.buildPublisher == nil || tenantID == 0 {
+		return
+	}
+	if revisionID != nil && *revisionID > 0 {
+		opts = append(opts,
+			build.WithWorkspaceRevision(*revisionID),
+			build.WithBuildInputMode(build.BuildInputModeOverlay),
+		)
+	}
+	h.buildPublisher.PublishBuild(c.Request.Context(), tenantID, reason, opts...)
+}
+
+func (h *ContentHandler) ensureWorkspaceEditable(c *gin.Context, tenantID uint64) bool {
+	editable, err := h.workspaceEditableForTenant(c.Request.Context(), tenantID)
+	if err != nil {
+		response.InternalError(c, "读取 workspace 能力失败")
+		return false
+	}
+	if !editable {
+		response.Forbidden(c, "当前导入站点为 site-locked workspace，仅允许预览、构建和发布")
+		return false
+	}
+	return true
+}
+
+func (h *ContentHandler) workspaceEditableForTenant(ctx context.Context, tenantID uint64) (bool, error) {
+	if h.workspaceSvc == nil || tenantID == 0 {
+		return true, nil
+	}
+	profile, err := h.workspaceSvc.LoadWorkspaceCapabilityProfile(ctx, tenantID)
+	if err != nil {
+		return false, err
+	}
+	return profile == nil || profile.AllowsPlatformContentEditing(), nil
 }
 
 // --- Public endpoints ---
@@ -647,6 +1099,8 @@ func (h *ContentHandler) RegisterRoutes(admin *gin.RouterGroup, public *gin.Rout
 		adminContents.PUT("/batch/status", middleware.RequireRole("editor"), h.BatchUpdateContentStatus)
 		adminContents.POST("/batch/delete", middleware.RequireRole("admin"), h.BatchDeleteContent)
 		adminContents.GET("/:id", middleware.RequireRole("author"), h.GetContent)
+		adminContents.GET("/:id/visual-editor", middleware.RequireRole("author"), h.GetVisualEditorProfile)
+		adminContents.PUT("/:id/visual-editor/components/:component", middleware.RequireRole("author"), h.UpdateVisualEditorComponent)
 		adminContents.PUT("/:id", middleware.RequireRole("author"), h.UpdateContent)
 		adminContents.PUT("/:id/status", middleware.RequireRole("editor"), h.UpdateContentStatus)
 		adminContents.DELETE("/:id", middleware.RequireRole("admin"), h.DeleteContent)

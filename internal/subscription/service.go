@@ -423,8 +423,8 @@ func (s *Service) processPayment(ctx context.Context, payload *PaymentWebhookPay
 		}
 
 		// If paid, create subscription and grant access
+		source := s.getOrderSource(order)
 		if payload.Status == "paid" {
-			source := s.getOrderSource(order)
 			switch source {
 			case "visitor_plan":
 				if err := s.activateVisitorSubscription(tx, order); err != nil {
@@ -434,11 +434,19 @@ func (s *Service) processPayment(ctx context.Context, payload *PaymentWebhookPay
 				if err := s.activateCreatorPlanSubscription(tx, order); err != nil {
 					return err
 				}
+			case "content_purchase":
+				if err := s.activateContentPurchase(tx, order); err != nil {
+					return err
+				}
 			default:
 				// Legacy platform subscription
 				if err := s.activateSubscription(txRepo, order); err != nil {
 					return err
 				}
+			}
+		} else if source == "content_purchase" {
+			if err := s.updateContentPurchaseStatus(tx, order, payload.Status); err != nil {
+				return err
 			}
 		}
 
@@ -689,6 +697,56 @@ func (s *Service) activateCreatorPlanSubscription(tx *gorm.DB, order *Order) err
 	return tx.Exec(
 		`UPDATE tenants SET plan = ?, plan_id = ?, plan_expires_at = ? WHERE id = ? AND deleted_at IS NULL`,
 		planSlug, extra.PlanID, expiresAt, tenantID,
+	).Error
+}
+
+func (s *Service) activateContentPurchase(tx *gorm.DB, order *Order) error {
+	if order.Extra == nil {
+		return fmt.Errorf("order missing extra data for content purchase")
+	}
+	var extra struct {
+		PurchaseID uint64 `json:"purchase_id"`
+	}
+	if err := json.Unmarshal([]byte(*order.Extra), &extra); err != nil {
+		return fmt.Errorf("failed to parse order extra: %w", err)
+	}
+	if extra.PurchaseID == 0 {
+		return fmt.Errorf("order missing purchase_id for content purchase")
+	}
+	now := time.Now()
+	return tx.Exec(
+		`UPDATE content_purchases
+		 SET status = 'completed', purchased_at = ?
+		 WHERE id = ?`,
+		now, extra.PurchaseID,
+	).Error
+}
+
+func (s *Service) updateContentPurchaseStatus(tx *gorm.DB, order *Order, status string) error {
+	if order.Extra == nil {
+		return nil
+	}
+	var extra struct {
+		PurchaseID uint64 `json:"purchase_id"`
+	}
+	if err := json.Unmarshal([]byte(*order.Extra), &extra); err != nil {
+		return nil
+	}
+	if extra.PurchaseID == 0 {
+		return nil
+	}
+	targetStatus := "pending_payment"
+	switch status {
+	case "failed":
+		targetStatus = "failed_payment"
+	case "cancelled":
+		targetStatus = "cancelled_payment"
+	}
+	return tx.Exec(
+		`UPDATE content_purchases
+		 SET status = ?
+		 WHERE id = ?`,
+		targetStatus, extra.PurchaseID,
 	).Error
 }
 

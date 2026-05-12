@@ -39,18 +39,18 @@ import (
 
 // SSGConfig holds all configuration needed by the SSG builder.
 type SSGConfig struct {
-	EngineType  string // "go" (only Go html/template supported)
-	ThemesDir   string
-	ActiveTheme string
-	OutputDir   string
-	BaseURL     string
+	EngineType   string // "go" (only Go html/template supported)
+	ThemesDir    string
+	ActiveTheme  string
+	OutputDir    string
+	BaseURL      string
 	PlatformURL  string // platform frontend URL, e.g. "https://app.example.com"
 	CookieDomain string // cookie Domain attribute, e.g. ".example.com" or "" for custom domains
-	ContentDir  string
-	PerPage     int
-	TenantID    uint64            // 0 = global build, >0 = per-tenant build
-	TenantSlug  string            // e.g. "alice" → output to public/@alice/
-	TenantFS    *tenantfs.Manager // per-tenant filesystem manager (nil = legacy mode)
+	ContentDir   string
+	PerPage      int
+	TenantID     uint64            // 0 = global build, >0 = per-tenant build
+	TenantSlug   string            // e.g. "alice" → output to public/@alice/
+	TenantFS     *tenantfs.Manager // per-tenant filesystem manager (nil = legacy mode)
 	// TenantCfg is pre-loaded by the caller (Executor / BuildScheduler).
 	// When set, SSGBuilder.Build() skips the DB query for tenant configuration.
 	// When nil and TenantID > 0, Build() falls back to loading from DB.
@@ -70,6 +70,15 @@ type PreFetchedData struct {
 	Tags       []template.TagContext
 	// TierLevels maps tier slug → tier_level for paid-content gating.
 	TierLevels map[string]uint
+	// VisitorPlans carries active visitor subscription plans so builder can
+	// emit explicit required_plan_ids into access contracts.
+	VisitorPlans []VisitorPlanRecord
+}
+
+type VisitorPlanRecord struct {
+	ID        uint64
+	Slug      string
+	TierLevel uint
 }
 
 // TenantBuildConfig holds tenant-specific overrides loaded from the tenants table.
@@ -101,32 +110,38 @@ type TenantBuildConfig struct {
 // ContentRecord is the denormalised row fetched from the database for each
 // published piece of content.
 type ContentRecord struct {
-	ID            uint64
-	UUID          string // content UUID for Hugo .UniqueID
-	Title         string
-	Slug          string
-	Type          string
-	Excerpt       string
-	CoverImage    string
-	AuthorID      uint64
-	AuthorName    string
-	AuthorAvatar  string
-	Status        string
-	Visibility    string
-	RequiredTier  string
-	Language      string
+	ID           uint64
+	UUID         string // content UUID for Hugo .UniqueID
+	Title        string
+	Slug         string
+	Type         string
+	Excerpt      string
+	CoverImage   string
+	AuthorID     uint64
+	AuthorName   string
+	AuthorAvatar string
+	Status       string
+	Visibility   string
+	RequiredTier string
+	Language     string
 	// Layout — Hugo front matter "layout" value. See docs §4.5.
-	Layout        string
+	Layout string
 	// MetaJSON — theme-specific front matter passthrough (JSON object string).
-	MetaJSON      string
-	Version       int
-	PublishedAt   *time.Time
-	UpdatedAt     time.Time
-	BlockFilePath string
-	Categories    []template.CategoryContext
-	Tags          []template.TagContext
-	Reactions     template.ReactionCounts
-	CommentCount  int
+	MetaJSON            string
+	Version             int
+	PublishedAt         *time.Time
+	UpdatedAt           time.Time
+	BlockFilePath       string
+	Categories          []template.CategoryContext
+	Tags                []template.TagContext
+	Reactions           template.ReactionCounts
+	CommentCount        int
+	SourcePath          string
+	LogicalPath         string
+	BundleKind          string
+	SectionPath         string
+	SourceFormat        string
+	WorkspaceRevisionID *uint64
 }
 
 // BuildResult summarises the outcome of a build run.
@@ -155,14 +170,14 @@ type SSGBuilder struct {
 	perPage         int
 	tenantID        uint64
 	tenantSlug      string
-	tenantCfg       *TenantBuildConfig    // nil for main site
-	activeThemeCfg  *template.ThemeConfig // loaded in Build(), used for param defaults
+	tenantCfg       *TenantBuildConfig     // nil for main site
+	activeThemeCfg  *template.ThemeConfig  // loaded in Build(), used for param defaults
 	themeData       map[string]interface{} // loaded from theme data/ dir; → .Site.Data
 	md              goldmark.Markdown
 	tenantFS        *tenantfs.Manager
 	manifestBuilder *manifest.Builder
-	preFetched      *PreFetchedData        // nil = query DB; non-nil = use pre-fetched data
-	sectionTree     map[string]*sectionNode // built once per Build(); key = section slug ("" = root)
+	preFetched      *PreFetchedData                  // nil = query DB; non-nil = use pre-fetched data
+	sectionTree     map[string]*sectionNode          // built once per Build(); key = section slug ("" = root)
 	pageIndex       map[string]*template.PageSummary // built after content is loaded; key = normalised slug
 }
 
@@ -433,8 +448,8 @@ func NewSSGBuilder(db *gorm.DB, cfg *SSGConfig) *SSGBuilder {
 		perPage:      cfg.PerPage,
 		tenantID:     cfg.TenantID,
 		tenantSlug:   cfg.TenantSlug,
-		tenantCfg:    cfg.TenantCfg,   // pre-loaded by caller; nil = load in Build()
-		preFetched:   cfg.PreFetched,  // nil = query DB for content/taxa/tiers
+		tenantCfg:    cfg.TenantCfg,  // pre-loaded by caller; nil = load in Build()
+		preFetched:   cfg.PreFetched, // nil = query DB for content/taxa/tiers
 		md:           md,
 		tenantFS:     cfg.TenantFS,
 	}
@@ -1302,6 +1317,11 @@ func (b *SSGBuilder) queryContents(where string, args []interface{}) ([]ContentR
 		Language      string     `gorm:"column:language"`
 		Layout        string     `gorm:"column:layout"`
 		MetaJSON      string     `gorm:"column:meta_json"`
+		SourcePath    string     `gorm:"column:source_path"`
+		LogicalPath   string     `gorm:"column:logical_path"`
+		BundleKind    string     `gorm:"column:bundle_kind"`
+		SectionPath   string     `gorm:"column:section_path"`
+		SourceFormat  string     `gorm:"column:source_format"`
 		Version       int        `gorm:"column:version"`
 		PublishedAt   *time.Time `gorm:"column:published_at"`
 		UpdatedAt     time.Time  `gorm:"column:updated_at"`
@@ -1318,7 +1338,8 @@ func (b *SSGBuilder) queryContents(where string, args []interface{}) ([]ContentR
 		         NULLIF(JSON_UNQUOTE(JSON_EXTRACT(c.pricing_rule, '$.required_tier')), 'null'),
 		         ''
 		       ) AS required_tier,
-		       c.language, c.layout, c.meta_json, c.version, c.published_at, c.updated_at, c.block_file_path
+		       c.language, c.layout, c.meta_json, c.source_path, c.logical_path, c.bundle_kind,
+		       c.section_path, c.source_format, c.version, c.published_at, c.updated_at, c.block_file_path
 		FROM contents c
 		LEFT JOIN users u ON u.id = c.author_id
 		WHERE ` + where + `
@@ -1349,6 +1370,11 @@ func (b *SSGBuilder) queryContents(where string, args []interface{}) ([]ContentR
 			Language:      r.Language,
 			Layout:        r.Layout,
 			MetaJSON:      r.MetaJSON,
+			SourcePath:    r.SourcePath,
+			LogicalPath:   r.LogicalPath,
+			BundleKind:    r.BundleKind,
+			SectionPath:   r.SectionPath,
+			SourceFormat:  r.SourceFormat,
 			Version:       r.Version,
 			PublishedAt:   r.PublishedAt,
 			UpdatedAt:     r.UpdatedAt,
@@ -1668,7 +1694,7 @@ func (b *SSGBuilder) renderPageHTML(
 		)
 		if layoutName == "" {
 			// Direct name match (theme may store it at root level without _default/).
-			layoutName = b.engine.FindLayoutBySuffix("/"+fmLayoutVal+".html")
+			layoutName = b.engine.FindLayoutBySuffix("/" + fmLayoutVal + ".html")
 		}
 	}
 

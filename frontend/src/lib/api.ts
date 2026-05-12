@@ -19,6 +19,8 @@ import type {
   DashboardStats,
   BuildJob,
   MarkdownContent,
+  WorkspaceVisualEditorProfile,
+  VisualEditorContentProfile,
   UploadResult,
   Theme,
   TemplateFile,
@@ -602,7 +604,7 @@ class ApiClient {
 
   async adminPreviewContent(id: string, asRole?: string) {
     const qs = asRole ? `?as_role=${asRole}` : '';
-    return this.request<ApiResponse<{ content: Content; markdown: string }>>(`/admin/contents/${id}/preview${qs}`);
+    return this.request<ApiResponse<{ content: Content; markdown: string; workspace_id?: number; workspace_revision_id?: number; build_job_id?: number; preview_status_url?: string; preview_url?: string }>>(`/admin/contents/${id}/preview${qs}`);
   }
 
   // ─────────────────────────── Admin Users ───────────────────────────
@@ -1070,6 +1072,26 @@ class ApiClient {
     });
   }
 
+  async creatorPreviewContent(id: string, asRole?: string) {
+    const qs = asRole ? `?as_role=${asRole}` : '';
+    return this.request<ApiResponse<{ content: Content; markdown: string; workspace_id?: number; workspace_revision_id?: number; build_job_id?: number; preview_status_url?: string; preview_url?: string }>>(`/creator/contents/${id}/preview${qs}`);
+  }
+
+  async creatorGetWorkspaceVisualEditorProfile() {
+    return this.request<ApiResponse<WorkspaceVisualEditorProfile>>('/creator/workspace/visual-editor');
+  }
+
+  async creatorGetContentVisualEditorProfile(id: string) {
+    return this.request<ApiResponse<VisualEditorContentProfile>>(`/creator/contents/${id}/visual-editor`);
+  }
+
+  async creatorPatchVisualEditorComponent(id: string, component: string, fields: Record<string, unknown>, autoSave = false) {
+    return this.request<ApiResponse<VisualEditorContentProfile>>(`/creator/contents/${id}/visual-editor/components/${component}`, {
+      method: 'PUT',
+      body: JSON.stringify({ fields, auto_save: autoSave }),
+    });
+  }
+
   async creatorGetStats() {
     return this.request<ApiResponse<CreatorStats>>('/creator/stats');
   }
@@ -1325,6 +1347,21 @@ class ApiClient {
     return this.request<ApiResponse<ImportJob>>('/creator/imports', {
       method: 'POST',
       body: JSON.stringify(payload),
+    });
+  }
+
+  async adminGetWorkspaceVisualEditorProfile() {
+    return this.request<ApiResponse<WorkspaceVisualEditorProfile>>('/admin/workspace/visual-editor');
+  }
+
+  async adminGetContentVisualEditorProfile(id: string) {
+    return this.request<ApiResponse<VisualEditorContentProfile>>(`/admin/contents/${id}/visual-editor`);
+  }
+
+  async adminPatchVisualEditorComponent(id: string, component: string, fields: Record<string, unknown>, autoSave = false) {
+    return this.request<ApiResponse<VisualEditorContentProfile>>(`/admin/contents/${id}/visual-editor/components/${component}`, {
+      method: 'PUT',
+      body: JSON.stringify({ fields, auto_save: autoSave }),
     });
   }
 

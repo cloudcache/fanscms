@@ -101,6 +101,17 @@ type ExportOptions struct {
 	// Tiers is the list of paid tier definitions for data/tiers.json.
 	// Themes use {{ range .Site.Data.tiers }} to render upgrade CTAs.
 	Tiers []TierMeta
+
+	// BuildReason is the current build trigger, e.g. import_execute/preview/publish.
+	BuildReason string
+	// CurrentWorkspaceRevisionID is the active revision for workspace_overlay builds.
+	CurrentWorkspaceRevisionID *uint64
+	// BaseContentDir points at source/base/content when a workspace build is materializing.
+	BaseContentDir string
+	// BaseConfigDir points at source/base/config when a workspace build is materializing.
+	BaseConfigDir string
+	// BaseSourceDir points at source/base when a workspace build is materializing.
+	BaseSourceDir string
 }
 
 // TierMeta holds the minimal tier data needed for the export.
@@ -139,6 +150,18 @@ type TagMeta struct {
 	Slug string
 }
 
+type synthesizedHugoConfig struct {
+	Root       map[string]interface{}
+	Hugo       map[string]interface{}
+	Languages  map[string]interface{}
+	Menus      map[string]interface{}
+	Params     map[string]interface{}
+	Permalinks map[string]interface{}
+	Taxonomies map[string]interface{}
+	Outputs    map[string]interface{}
+	Module     map[string]interface{}
+}
+
 // ExportToHugo writes the full Hugo-compatible content structure to opts.WorkDir.
 func ExportToHugo(opts ExportOptions) error {
 	wd := opts.WorkDir
@@ -155,9 +178,11 @@ func ExportToHugo(opts ExportOptions) error {
 		}
 	}
 
-	// 1. config.yaml
-	if err := writeHugoConfig(wd, tc, opts.Categories); err != nil {
-		return fmt.Errorf("write config.yaml: %w", err)
+	// 1. config.yaml + config/_default/*
+	if !shouldSkipConfigSynthesis(opts) {
+		if err := writeHugoConfig(wd, tc, opts.Categories); err != nil {
+			return fmt.Errorf("write config.yaml: %w", err)
+		}
 	}
 
 	// 2. data/platform.json
@@ -188,16 +213,21 @@ func ExportToHugo(opts ExportOptions) error {
 	}
 
 	// 5. content/_index.md (homepage)
-	homeFM := map[string]interface{}{
-		"title":       safeStr(tc, func(t *render.TenantBuildConfig) string { return t.Name }),
-		"description": safeStr(tc, func(t *render.TenantBuildConfig) string { return t.Description }),
-	}
-	if err := writeFrontMatter(filepath.Join(wd, "content", "_index.md"), homeFM, ""); err != nil {
-		return fmt.Errorf("write _index.md: %w", err)
+	if !shouldSkipSyntheticHome(opts) {
+		homeFM := map[string]interface{}{
+			"title":       safeStr(tc, func(t *render.TenantBuildConfig) string { return t.Name }),
+			"description": safeStr(tc, func(t *render.TenantBuildConfig) string { return t.Description }),
+		}
+		if err := writeFrontMatter(filepath.Join(wd, "content", "_index.md"), homeFM, ""); err != nil {
+			return fmt.Errorf("write _index.md: %w", err)
+		}
 	}
 
 	// 6. content/<slug>/index.md — one leaf bundle per content record.
 	for _, c := range opts.Contents {
+		if shouldSkipOverlayExport(opts, c) {
+			continue
+		}
 		if err := exportContent(wd, opts.ContentBase, c); err != nil {
 			// Non-fatal: log and continue.
 			fmt.Printf("[exporter] warn: skip %q: %v\n", c.Slug, err)
@@ -221,11 +251,90 @@ func ExportToHugo(opts ExportOptions) error {
 	return nil
 }
 
+func shouldSkipOverlayExport(opts ExportOptions, c render.ContentRecord) bool {
+	if !strings.EqualFold(strings.TrimSpace(opts.BuildReason), "import_execute") {
+		return false
+	}
+	if opts.CurrentWorkspaceRevisionID == nil || *opts.CurrentWorkspaceRevisionID == 0 {
+		return false
+	}
+	if c.WorkspaceRevisionID == nil || *c.WorkspaceRevisionID != *opts.CurrentWorkspaceRevisionID {
+		return false
+	}
+	baseRoot := strings.TrimSpace(opts.BaseContentDir)
+	if baseRoot == "" {
+		return false
+	}
+	relPath := normalizedContentRelativePath(c)
+	if relPath == "" {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(baseRoot, filepath.FromSlash(relPath)))
+	return err == nil && !info.IsDir()
+}
+
+func shouldSkipConfigSynthesis(opts ExportOptions) bool {
+	if !strings.EqualFold(strings.TrimSpace(opts.BuildReason), "import_execute") {
+		return false
+	}
+	if dirHasAnyFiles(strings.TrimSpace(opts.BaseConfigDir)) {
+		return true
+	}
+	return workspaceHasRootConfigFile(strings.TrimSpace(opts.BaseSourceDir))
+}
+
+func shouldSkipSyntheticHome(opts ExportOptions) bool {
+	if !strings.EqualFold(strings.TrimSpace(opts.BuildReason), "import_execute") {
+		return false
+	}
+	baseRoot := strings.TrimSpace(opts.BaseContentDir)
+	if baseRoot == "" {
+		return false
+	}
+	for _, name := range []string{"_index.md", "_index.markdown"} {
+		info, err := os.Stat(filepath.Join(baseRoot, name))
+		if err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+func dirHasAnyFiles(root string) bool {
+	if root == "" {
+		return false
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return false
+	}
+	for range entries {
+		return true
+	}
+	return false
+}
+
 // ---------------------------------------------------------------------------
 // Hugo config.yaml
 // ---------------------------------------------------------------------------
 
 func writeHugoConfig(wd string, tc *render.TenantBuildConfig, categories []CategoryMeta) error {
+	cfg, err := buildSynthesizedHugoConfig(wd, tc, categories)
+	if err != nil {
+		return err
+	}
+
+	data, err := yaml.Marshal(cfg.Root)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(wd, "config.yaml"), data, 0o644); err != nil {
+		return err
+	}
+	return writeConfigDefaults(wd, cfg)
+}
+
+func buildSynthesizedHugoConfig(wd string, tc *render.TenantBuildConfig, categories []CategoryMeta) (*synthesizedHugoConfig, error) {
 	lang := safeStr(tc, func(t *render.TenantBuildConfig) string { return t.Language })
 	if lang == "" {
 		lang = "zh"
@@ -237,7 +346,7 @@ func writeHugoConfig(wd string, tc *render.TenantBuildConfig, categories []Categ
 			title = tc.Name
 		}
 		if tc.ThemeName != "" {
-			theme = tc.ThemeName
+			theme = workspaceThemeName(tc.ThemeName)
 		}
 	}
 
@@ -408,18 +517,38 @@ func writeHugoConfig(wd string, tc *render.TenantBuildConfig, categories []Categ
 	// get one entry — Hugo treats it the same as a non-multilang config.
 	if len(siteLangs) > 1 {
 		langsBlock := map[string]interface{}{}
+		languageDocs := map[string]interface{}{}
 		for i, l := range siteLangs {
 			entry := map[string]interface{}{
 				"languageName": languageDisplayName(l),
 				"weight":       i + 1,
+				"disabled":     false,
+				"title":        title,
+				"params": map[string]interface{}{
+					"lang": l,
+				},
 			}
 			if menusForLang := menus[l]; len(menusForLang) > 0 {
 				entry["menus"] = menusToHugo(menusForLang)
 			}
 			langsBlock[l] = entry
+			languageDocs[l] = entry
 		}
 		cfg["languages"] = langsBlock
 		cfg["defaultContentLanguage"] = defaultLang
+		return &synthesizedHugoConfig{
+			Root: cfg,
+			Hugo: buildHugoDefaultDoc(baseURL, title, theme, defaultLang, params, perPageOrDefault(tc)),
+			Languages: map[string]interface{}{
+				"languages": languageDocs,
+			},
+			Menus:      map[string]interface{}{"menus": map[string]interface{}{}},
+			Params:     buildParamsDoc(params),
+			Permalinks: map[string]interface{}{"permalinks": map[string]interface{}{}},
+			Taxonomies: map[string]interface{}{"taxonomies": cfg["taxonomies"]},
+			Outputs:    buildOutputsDoc(),
+			Module:     buildModuleDoc(wd, theme),
+		}, nil
 	} else {
 		// Single-language: emit menus at root level (Hugo accepts both forms).
 		if perLang, ok := menus[siteLangs[0]]; ok && len(perLang) > 0 {
@@ -427,11 +556,147 @@ func writeHugoConfig(wd string, tc *render.TenantBuildConfig, categories []Categ
 		}
 	}
 
-	data, err := yaml.Marshal(cfg)
-	if err != nil {
+	singleLang := defaultLang
+	languageEntry := map[string]interface{}{
+		"languageName": languageDisplayName(singleLang),
+		"weight":       1,
+		"disabled":     false,
+		"title":        title,
+		"params": map[string]interface{}{
+			"lang": singleLang,
+		},
+	}
+	if perLang, ok := menus[singleLang]; ok && len(perLang) > 0 {
+		languageEntry["menus"] = menusToHugo(perLang)
+	}
+	return &synthesizedHugoConfig{
+		Root: cfg,
+		Hugo: buildHugoDefaultDoc(baseURL, title, theme, defaultLang, params, perPageOrDefault(tc)),
+		Languages: map[string]interface{}{
+			"languages": map[string]interface{}{
+				singleLang: languageEntry,
+			},
+		},
+		Menus:      map[string]interface{}{"menus": cfg["menus"]},
+		Params:     buildParamsDoc(params),
+		Permalinks: map[string]interface{}{"permalinks": map[string]interface{}{}},
+		Taxonomies: map[string]interface{}{"taxonomies": cfg["taxonomies"]},
+		Outputs:    buildOutputsDoc(),
+		Module:     buildModuleDoc(wd, theme),
+	}, nil
+}
+
+func buildHugoDefaultDoc(baseURL, title, theme, defaultLang string, params map[string]interface{}, pagerSize int) map[string]interface{} {
+	doc := map[string]interface{}{
+		"baseURL":                        baseURL,
+		"title":                          title,
+		"defaultContentLanguage":         defaultLang,
+		"defaultContentLanguageInSubdir": false,
+		"languageCode":                   defaultLang,
+		"locale":                         defaultLang,
+		"pagination": map[string]interface{}{
+			"pagerSize": pagerSize,
+		},
+		"enableRobotsTXT": true,
+		"canonifyURLs":    false,
+		"disableKinds":    []string{},
+		"markup": map[string]interface{}{
+			"goldmark": map[string]interface{}{
+				"renderer": map[string]interface{}{
+					"unsafe": true,
+				},
+			},
+		},
+		"buildDrafts": false,
+		"buildFuture": false,
+	}
+	if theme != "" {
+		doc["theme"] = theme
+	}
+	if params != nil {
+		if lang, ok := params["lang"].(string); ok && lang != "" {
+			doc["languageCode"] = lang
+			doc["locale"] = lang
+		}
+	}
+	return doc
+}
+
+func buildParamsDoc(params map[string]interface{}) map[string]interface{} {
+	cloned := map[string]interface{}{}
+	for k, v := range params {
+		cloned[k] = v
+	}
+	cloned["cms"] = map[string]interface{}{
+		"runtime_enabled":     true,
+		"auth_entry_mode":     "reserved_routes",
+		"commerce_entry_mode": "reserved_routes",
+		"gate_style":          "runtime_default",
+	}
+	return map[string]interface{}{"params": cloned}
+}
+
+func buildOutputsDoc() map[string]interface{} {
+	return map[string]interface{}{
+		"outputs": map[string]interface{}{
+			"home":     []string{"HTML"},
+			"page":     []string{"HTML"},
+			"section":  []string{"HTML"},
+			"taxonomy": []string{"HTML"},
+			"term":     []string{"HTML"},
+		},
+	}
+}
+
+func buildModuleDoc(wd, theme string) map[string]interface{} {
+	imports := make([]map[string]interface{}, 0, 2)
+	if strings.TrimSpace(theme) != "" {
+		imports = append(imports, map[string]interface{}{"path": theme})
+	}
+	cmsRuntimeDir := filepath.Join(wd, "themes", "cms-runtime")
+	if info, err := os.Stat(cmsRuntimeDir); err == nil && info.IsDir() {
+		imports = append(imports, map[string]interface{}{"path": "cms-runtime"})
+	}
+	return map[string]interface{}{
+		"module": map[string]interface{}{
+			"imports": imports,
+			"mounts":  []map[string]interface{}{},
+		},
+	}
+}
+
+func workspaceThemeName(themeName string) string {
+	if strings.TrimSpace(themeName) == "" {
+		return ""
+	}
+	return "active"
+}
+
+func writeConfigDefaults(wd string, cfg *synthesizedHugoConfig) error {
+	configDir := filepath.Join(wd, "config", "_default")
+	if err := os.MkdirAll(configDir, 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(wd, "config.yaml"), data, 0o644)
+	files := map[string]map[string]interface{}{
+		"hugo.yaml":       cfg.Hugo,
+		"languages.yaml":  cfg.Languages,
+		"menus.yaml":      cfg.Menus,
+		"params.yaml":     cfg.Params,
+		"permalinks.yaml": cfg.Permalinks,
+		"taxonomies.yaml": cfg.Taxonomies,
+		"outputs.yaml":    cfg.Outputs,
+		"module.yaml":     cfg.Module,
+	}
+	for name, doc := range files {
+		data, err := yaml.Marshal(doc)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(configDir, name), data, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------------------
@@ -439,40 +704,37 @@ func writeHugoConfig(wd string, tc *render.TenantBuildConfig, categories []Categ
 // ---------------------------------------------------------------------------
 
 func exportContent(wd string, contentBase string, c render.ContentRecord) error {
+	body := resolveBlockContent(c, contentBase)
+	return exportContentWithBody(wd, c, body)
+}
+
+// ExportSingleContentWithBody writes one content record into a Hugo-compatible
+// content tree rooted at workDir using the provided markdown body.
+func ExportSingleContentWithBody(workDir string, c render.ContentRecord, markdown string) error {
+	return exportContentWithBody(workDir, c, markdown)
+}
+
+func exportContentWithBody(wd string, c render.ContentRecord, body string) error {
 	// Sanitize slug: strip leading/trailing slashes, use as directory path.
 	slug := strings.Trim(c.Slug, "/")
 	if slug == "" || slug == "_index" || slug == "index" {
 		return nil // skip branch bundles
 	}
 
-	// Determine the output path.
-	// Hugo uses directory structure as section — category = section = directory.
-	//
-	// Resolution:
-	//   1. Primary category slug → content/<category-slug>/<slug>/index.md
-	//      This is the Hugo convention: directory = section = category.
-	//   2. No category → content/<slug>/index.md (root level, typically pages)
-	//
-	// Examples:
-	//   category="posts"   → content/posts/<slug>/index.md → /posts/<slug>/
-	//   category="blog"    → content/blog/<slug>/index.md  → /blog/<slug>/
-	//   no category (page) → content/<slug>/index.md       → /<slug>/
-	section := resolveContentSection(c)
-	var contentDir string
-	if section != "" {
-		contentDir = filepath.Join(wd, "content", section, filepath.FromSlash(slug))
-	} else {
-		contentDir = filepath.Join(wd, "content", filepath.FromSlash(slug))
-	}
-	if err := os.MkdirAll(contentDir, 0o755); err != nil {
+	targetPath, frontMatterSlug := resolveContentExportPath(wd, c, slug)
+	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
 		return fmt.Errorf("mkdir: %w", err)
 	}
 
 	// Build front matter.
 	fm := map[string]interface{}{
-		"title": c.Title,
-		"slug":  slug,
-		"draft": c.Status != "published",
+		"title":      c.Title,
+		"slug":       frontMatterSlug,
+		"draft":      c.Status != "published",
+		"content_id": c.ID,
+	}
+	if c.Language != "" {
+		fm["language"] = c.Language
 	}
 
 	// Layout — Hugo front matter passthrough so themes can pick the right
@@ -549,14 +811,66 @@ func exportContent(wd string, contentBase string, c render.ContentRecord) error 
 		// Malformed JSON is silently ignored — build continues with base fm.
 	}
 
-	// Body — read the markdown body from the block file on disk.
-	body := resolveBlockContent(c, contentBase)
-
 	// Convert GoEngine-style paid markers to Hugo shortcodes so they
 	// survive Goldmark rendering without requiring unsafe mode.
 	body = convertPaidMarkers(body)
 
-	return writeFrontMatter(filepath.Join(contentDir, "index.md"), fm, body)
+	return writeFrontMatter(targetPath, fm, body)
+}
+
+func resolveContentExportPath(wd string, c render.ContentRecord, fallbackSlug string) (string, string) {
+	logical := normalizedContentRelativePath(c)
+	if logical != "" {
+		return filepath.Join(wd, "content", filepath.FromSlash(logical)), fallbackSlug
+	}
+
+	section := resolveContentSection(c)
+	var contentDir string
+	if section != "" {
+		contentDir = filepath.Join(wd, "content", section, filepath.FromSlash(fallbackSlug))
+	} else {
+		contentDir = filepath.Join(wd, "content", filepath.FromSlash(fallbackSlug))
+	}
+	return filepath.Join(contentDir, "index.md"), fallbackSlug
+}
+
+func normalizedContentRelativePath(c render.ContentRecord) string {
+	return normalizeLogicalContentPath(c.LogicalPath, c.BundleKind)
+}
+
+func normalizeLogicalContentPath(logicalPath, bundleKind string) string {
+	logical := filepath.ToSlash(strings.TrimSpace(logicalPath))
+	logical = strings.TrimPrefix(logical, "content/")
+	logical = strings.TrimPrefix(logical, "/")
+	if logical == "" || strings.HasPrefix(logical, "../") {
+		return ""
+	}
+	base := strings.ToLower(filepath.Base(logical))
+	switch strings.ToLower(strings.TrimSpace(bundleKind)) {
+	case "leaf":
+		if base == "index.md" || base == "index.markdown" {
+			return logical
+		}
+		if strings.HasSuffix(logical, ".md") || strings.HasSuffix(logical, ".markdown") {
+			return logical
+		}
+		return filepath.ToSlash(filepath.Join(logical, "index.md"))
+	case "branch":
+		if base == "_index.md" || base == "_index.markdown" {
+			return logical
+		}
+		return filepath.ToSlash(filepath.Join(logical, "_index.md"))
+	case "regular":
+		if strings.HasSuffix(logical, ".md") || strings.HasSuffix(logical, ".markdown") {
+			return logical
+		}
+		return logical + ".md"
+	default:
+		if strings.HasSuffix(logical, ".md") || strings.HasSuffix(logical, ".markdown") {
+			return logical
+		}
+		return filepath.ToSlash(filepath.Join(logical, "index.md"))
+	}
 }
 
 // convertPaidMarkers replaces HTML comment paid markers with Hugo shortcodes.
@@ -567,8 +881,8 @@ func exportContent(wd string, contentBase string, c render.ContentRecord) error 
 // Also handles the long form (<!-- paid-content-start/end -->).
 // Hugo shortcodes survive Goldmark rendering without unsafe mode.
 var (
-	paidOpenRE  = regexp.MustCompile(`(?i)<!--\s*(?:paid-content-start|paid)\s*-->`)
-	paidCloseRE = regexp.MustCompile(`(?i)<!--\s*(?:paid-content-end|/paid)\s*-->`)
+	paidOpenRE  = regexp.MustCompile(`(?i)<!--\s*(paid(?:_once)?)([^>]*)-->`)
+	paidCloseRE = regexp.MustCompile(`(?i)<!--\s*/(paid(?:_once)?)\s*-->`)
 )
 
 func convertPaidMarkers(body string) string {
@@ -576,8 +890,48 @@ func convertPaidMarkers(body string) string {
 	// through to the final HTML when unsafe:true is set. No shortcode needed.
 	// postProcessPaidContent then detects these elements and splits the page
 	// into blurred (public/) and full (protected/full/) versions.
-	body = paidOpenRE.ReplaceAllString(body, "\n<cms-paid-start></cms-paid-start>\n")
-	body = paidCloseRE.ReplaceAllString(body, "\n<cms-paid-end></cms-paid-end>\n")
+	body = paidOpenRE.ReplaceAllStringFunc(body, func(match string) string {
+		parts := paidOpenRE.FindStringSubmatch(match)
+		if len(parts) < 2 {
+			return match
+		}
+		tagType := strings.TrimSpace(parts[1])
+		attrStr := ""
+		if len(parts) > 2 {
+			attrStr = strings.TrimSpace(parts[2])
+		}
+		attrs := []string{}
+		if tagType != "" {
+			attrs = append(attrs, `type="`+tagType+`"`)
+		}
+		for _, token := range strings.Fields(attrStr) {
+			kv := strings.SplitN(token, "=", 2)
+			if len(kv) != 2 {
+				continue
+			}
+			key := strings.TrimSpace(kv[0])
+			val := strings.Trim(strings.TrimSpace(kv[1]), `"'`)
+			if key == "" || val == "" {
+				continue
+			}
+			attrs = append(attrs, key+`="`+val+`"`)
+		}
+		if len(attrs) > 0 {
+			return "\n<cms-paid-start " + strings.Join(attrs, " ") + "></cms-paid-start>\n"
+		}
+		return "\n<cms-paid-start></cms-paid-start>\n"
+	})
+	body = paidCloseRE.ReplaceAllStringFunc(body, func(match string) string {
+		parts := paidCloseRE.FindStringSubmatch(match)
+		if len(parts) < 2 {
+			return match
+		}
+		tagType := strings.TrimSpace(parts[1])
+		if tagType != "" {
+			return "\n<cms-paid-end type=\"" + tagType + "\"></cms-paid-end>\n"
+		}
+		return "\n<cms-paid-end></cms-paid-end>\n"
+	})
 	return body
 }
 

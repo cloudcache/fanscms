@@ -5,14 +5,52 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"sort"
+	"strings"
 	"time"
+
+	"cms/internal/workspace"
 
 	"gorm.io/gorm"
 )
 
+type workspaceContentScope struct {
+	RevisionIDs      []uint64
+	AllowLegacyNil   bool
+	RevisionPriority map[uint64]int
+}
+
+type prefetchedContentRow struct {
+	ID                  uint64     `gorm:"column:id"`
+	Title               string     `gorm:"column:title"`
+	Slug                string     `gorm:"column:slug"`
+	Type                string     `gorm:"column:type"`
+	Excerpt             string     `gorm:"column:excerpt"`
+	CoverImage          string     `gorm:"column:cover_image"`
+	AuthorID            uint64     `gorm:"column:author_id"`
+	AuthorName          string     `gorm:"column:author_name"`
+	AuthorAvatar        string     `gorm:"column:avatar_url"`
+	Status              string     `gorm:"column:status"`
+	Visibility          string     `gorm:"column:visibility"`
+	RequiredTier        string     `gorm:"column:required_tier"`
+	Language            string     `gorm:"column:language"`
+	Layout              string     `gorm:"column:layout"`
+	MetaJSON            string     `gorm:"column:meta_json"`
+	SourcePath          string     `gorm:"column:source_path"`
+	LogicalPath         string     `gorm:"column:logical_path"`
+	BundleKind          string     `gorm:"column:bundle_kind"`
+	SectionPath         string     `gorm:"column:section_path"`
+	SourceFormat        string     `gorm:"column:source_format"`
+	Version             int        `gorm:"column:version"`
+	PublishedAt         *time.Time `gorm:"column:published_at"`
+	UpdatedAt           time.Time  `gorm:"column:updated_at"`
+	BlockFilePath       string     `gorm:"column:block_file_path"`
+	WorkspaceRevisionID *uint64    `gorm:"column:workspace_revision_id"`
+}
+
 // prefetchBuildPayload fetches all data the builder needs so it can run
 // without querying the database itself. Called just before MQ publish.
-func prefetchBuildPayload(db *gorm.DB, tenantID uint64) (*mq.BuildPayload, error) {
+func prefetchBuildPayload(db *gorm.DB, tenantID uint64, workspaceRevisionID *uint64, buildInputMode string) (*mq.BuildPayload, error) {
 	payload := &mq.BuildPayload{}
 
 	// ── Tenant config ─────────────────────────────────────────────────────────
@@ -72,29 +110,12 @@ func prefetchBuildPayload(db *gorm.DB, tenantID uint64) (*mq.BuildPayload, error
 	}
 
 	// ── Published content ─────────────────────────────────────────────────────
-	type contentRow struct {
-		ID            uint64     `gorm:"column:id"`
-		Title         string     `gorm:"column:title"`
-		Slug          string     `gorm:"column:slug"`
-		Type          string     `gorm:"column:type"`
-		Excerpt       string     `gorm:"column:excerpt"`
-		CoverImage    string     `gorm:"column:cover_image"`
-		AuthorID      uint64     `gorm:"column:author_id"`
-		AuthorName    string     `gorm:"column:author_name"`
-		AuthorAvatar  string     `gorm:"column:avatar_url"`
-		Status        string     `gorm:"column:status"`
-		Visibility    string     `gorm:"column:visibility"`
-		RequiredTier  string     `gorm:"column:required_tier"`
-		Language      string     `gorm:"column:language"`
-		Layout        string     `gorm:"column:layout"`
-		MetaJSON      string     `gorm:"column:meta_json"`
-		Version       int        `gorm:"column:version"`
-		PublishedAt   *time.Time `gorm:"column:published_at"`
-		UpdatedAt     time.Time  `gorm:"column:updated_at"`
-		BlockFilePath string     `gorm:"column:block_file_path"`
+	scope, err := resolveWorkspaceContentScope(db, tenantID, workspaceRevisionID, buildInputMode)
+	if err != nil {
+		return nil, fmt.Errorf("resolve workspace content scope: %w", err)
 	}
-	var contentRows []contentRow
-	if err := db.Raw(`
+	var contentRows []prefetchedContentRow
+	contentQuery := `
 		SELECT c.id, c.title, c.slug, c.type,
 		    COALESCE(c.excerpt,'') AS excerpt,
 		    COALESCE(c.cover_image_url,'') AS cover_image,
@@ -103,16 +124,37 @@ func prefetchBuildPayload(db *gorm.DB, tenantID uint64) (*mq.BuildPayload, error
 		    c.status, c.visibility,
 		    COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(c.access_policy,'$.required_tier')),'null'),
 		             NULLIF(JSON_UNQUOTE(JSON_EXTRACT(c.pricing_rule,'$.required_tier')),'null'),'') AS required_tier,
-		    COALESCE(c.language,'') AS language, c.version,
+		    COALESCE(c.language,'') AS language,
 		    COALESCE(c.layout,'') AS layout,
 		    COALESCE(c.meta_json,'') AS meta_json,
-		    c.published_at, c.updated_at, COALESCE(c.block_file_path,'') AS block_file_path
+		    COALESCE(c.source_path,'') AS source_path,
+		    COALESCE(c.logical_path,'') AS logical_path,
+		    COALESCE(c.bundle_kind,'') AS bundle_kind,
+		    COALESCE(c.section_path,'') AS section_path,
+		    COALESCE(c.source_format,'') AS source_format,
+		    c.version,
+		    c.published_at, c.updated_at, COALESCE(c.block_file_path,'') AS block_file_path,
+		    c.workspace_revision_id
 		FROM contents c
 		LEFT JOIN users u ON u.id = c.author_id
-		WHERE c.status = 'published' AND c.tenant_id = ?
-		ORDER BY c.published_at DESC`, tenantID).Scan(&contentRows).Error; err != nil {
+		WHERE c.status = 'published' AND c.tenant_id = ?`
+	var queryArgs []interface{}
+	queryArgs = append(queryArgs, tenantID)
+	if len(scope.RevisionIDs) > 0 {
+		if scope.AllowLegacyNil {
+			contentQuery += ` AND (c.workspace_revision_id IN ? OR c.workspace_revision_id IS NULL)`
+		} else {
+			contentQuery += ` AND c.workspace_revision_id IN ?`
+		}
+		queryArgs = append(queryArgs, scope.RevisionIDs)
+	} else if !scope.AllowLegacyNil {
+		contentQuery += ` AND c.workspace_revision_id IS NULL`
+	}
+	contentQuery += ` ORDER BY c.published_at DESC, c.updated_at DESC, c.id DESC`
+	if err := db.Raw(contentQuery, queryArgs...).Scan(&contentRows).Error; err != nil {
 		return nil, fmt.Errorf("query contents: %w", err)
 	}
+	contentRows = dedupeWorkspaceContentRows(contentRows, scope)
 
 	// Collect content IDs for batch queries
 	contentIDs := make([]uint64, 0, len(contentRows))
@@ -206,6 +248,8 @@ func prefetchBuildPayload(db *gorm.DB, tenantID uint64) (*mq.BuildPayload, error
 			AuthorAvatar: r.AuthorAvatar, Status: r.Status, Visibility: r.Visibility,
 			RequiredTier: r.RequiredTier, Language: r.Language, Version: r.Version,
 			Layout: r.Layout, MetaJSON: r.MetaJSON,
+			SourcePath: r.SourcePath, LogicalPath: r.LogicalPath, BundleKind: r.BundleKind,
+			SectionPath: r.SectionPath, SourceFormat: r.SourceFormat, WorkspaceRevisionID: r.WorkspaceRevisionID,
 			PublishedAt: r.PublishedAt, UpdatedAt: r.UpdatedAt, BlockFilePath: r.BlockFilePath,
 			Categories: catsByContent[r.ID], Tags: tagsByContent[r.ID],
 			LikeCount: rx.LikeCount, DislikeCount: rx.DislikeCount,
@@ -252,16 +296,23 @@ func prefetchBuildPayload(db *gorm.DB, tenantID uint64) (*mq.BuildPayload, error
 
 	// ── Active tier plans ─────────────────────────────────────────────────────
 	type tierRow struct {
+		ID        uint64 `gorm:"column:id"`
 		Slug      string `gorm:"column:slug"`
 		TierLevel uint   `gorm:"column:tier_level"`
 	}
 	var tierRows []tierRow
-	db.Raw(`SELECT slug, tier_level FROM visitor_plans
+	db.Raw(`SELECT id, slug, tier_level FROM visitor_plans
 	    WHERE tenant_id = ? AND status = 'active'`, tenantID).Scan(&tierRows)
 	if len(tierRows) > 0 {
 		payload.TierLevels = make(map[string]uint, len(tierRows))
+		payload.VisitorPlans = make([]mq.VisitorPlanPayload, 0, len(tierRows))
 		for _, r := range tierRows {
 			payload.TierLevels[r.Slug] = r.TierLevel
+			payload.VisitorPlans = append(payload.VisitorPlans, mq.VisitorPlanPayload{
+				ID:        r.ID,
+				Slug:      r.Slug,
+				TierLevel: r.TierLevel,
+			})
 		}
 	}
 
@@ -270,9 +321,10 @@ func prefetchBuildPayload(db *gorm.DB, tenantID uint64) (*mq.BuildPayload, error
 
 // BuildPublisher is used by the API server to enqueue builds.
 type BuildPublisher struct {
-	db        *gorm.DB
-	publisher *mq.Publisher
-	enabled   bool // false = no-op (MQ not configured)
+	db               *gorm.DB
+	publisher        *mq.Publisher
+	enabled          bool // false = no-op (MQ not configured)
+	workspaceService *workspace.Service
 }
 
 // NewBuildPublisher creates a BuildPublisher.
@@ -283,6 +335,10 @@ func NewBuildPublisher(db *gorm.DB, publisher *mq.Publisher) *BuildPublisher {
 		publisher: publisher,
 		enabled:   publisher != nil,
 	}
+}
+
+func (p *BuildPublisher) SetWorkspaceService(svc *workspace.Service) {
+	p.workspaceService = svc
 }
 
 // PublishBuild creates a build_jobs record and publishes to RabbitMQ.
@@ -297,32 +353,66 @@ func (p *BuildPublisher) PublishBuild(ctx context.Context, tenantID uint64, reas
 	if o.gitRepoURL != nil && *o.gitRepoURL != "" {
 		gitMode = "remote"
 	}
+	buildInputMode := BuildInputModeLegacy
+	if o.buildInputMode != nil && strings.TrimSpace(*o.buildInputMode) != "" {
+		buildInputMode = strings.TrimSpace(*o.buildInputMode)
+	}
+	workspaceRevisionID := o.workspaceRevisionID
+	if workspaceRevisionID == nil {
+		revisionID, err := p.resolveActiveWorkspaceRevision(ctx, tenantID)
+		if err != nil {
+			return 0, fmt.Errorf("resolve active workspace revision: %w", err)
+		}
+		if revisionID == nil && p.workspaceService != nil {
+			_, rev, ensureErr := p.workspaceService.EnsureBootstrapWorkspace(ctx, tenantID)
+			if ensureErr != nil {
+				return 0, fmt.Errorf("ensure bootstrap workspace: %w", ensureErr)
+			}
+			if rev != nil {
+				revisionID = &rev.ID
+			}
+		}
+		workspaceRevisionID = revisionID
+	}
 
 	// Create build_jobs record
 	job := &BuildJob{
-		TenantID:    tenantID,
-		Status:      StatusQueued,
-		Priority:    priority,
-		Reason:      reason,
-		GitMode:     gitMode,
-		CommitHash:  o.commitHash,
-		GitRepoURL:  o.gitRepoURL,
-		GitBranch:   o.gitBranch,
-		FullRebuild: o.fullRebuild,
+		TenantID:            tenantID,
+		Status:              StatusQueued,
+		Priority:            priority,
+		Reason:              reason,
+		GitMode:             gitMode,
+		CommitHash:          o.commitHash,
+		GitRepoURL:          o.gitRepoURL,
+		GitBranch:           o.gitBranch,
+		WorkspaceRevisionID: workspaceRevisionID,
+		BuildInputMode:      &buildInputMode,
+		FullRebuild:         o.fullRebuild,
 	}
 	if o.contentIDs != nil {
 		job.ContentIDs = UintSlice(o.contentIDs)
 	}
 
-	// Dedup: merge with existing pending job for same tenant
+	// Dedup: merge with an existing queued job only when it targets the same
+	// effective workspace/build-input lane. Preview / overlay builds must not
+	// silently merge into the tenant's live publish job.
 	var existing BuildJob
-	err := p.db.Where("tenant_id = ? AND status = ?", tenantID, StatusQueued).First(&existing).Error
+	query := p.db.Where("tenant_id = ? AND status = ?", tenantID, StatusQueued)
+	if workspaceRevisionID != nil {
+		query = query.Where("workspace_revision_id = ?", *workspaceRevisionID)
+	} else {
+		query = query.Where("workspace_revision_id IS NULL")
+	}
+	query = query.Where("build_input_mode = ?", buildInputMode)
+	err := query.First(&existing).Error
 	if err == nil {
 		// Merge content IDs
 		merged := mergeContentIDs([]uint64(existing.ContentIDs), o.contentIDs)
 		updates := map[string]interface{}{
-			"content_ids": UintSlice(merged),
-			"reason":      reason,
+			"content_ids":           UintSlice(merged),
+			"reason":                reason,
+			"build_input_mode":      buildInputMode,
+			"workspace_revision_id": workspaceRevisionID,
 		}
 		if o.commitHash != nil {
 			updates["commit_hash"] = o.commitHash
@@ -349,7 +439,7 @@ func (p *BuildPublisher) PublishBuild(ctx context.Context, tenantID uint64, reas
 	// Pre-fetch all site data so the worker does not need DB access for content.
 	var payload *mq.BuildPayload
 	if tenantID > 0 {
-		if p, prefetchErr := prefetchBuildPayload(p.db, tenantID); prefetchErr != nil {
+		if p, prefetchErr := prefetchBuildPayload(p.db, tenantID, workspaceRevisionID, buildInputMode); prefetchErr != nil {
 			log.Printf("[build] WARNING: payload prefetch for tenant %d failed (worker will fall back to DB): %v",
 				tenantID, prefetchErr)
 		} else {
@@ -359,19 +449,21 @@ func (p *BuildPublisher) PublishBuild(ctx context.Context, tenantID uint64, reas
 
 	// Publish to MQ
 	msg := &mq.BuildMessage{
-		BuildJobID:  job.ID,
-		TenantID:    tenantID,
-		Priority:    priority,
-		Reason:      reason,
-		ContentIDs:  o.contentIDs,
-		FullRebuild: o.fullRebuild,
-		GitMode:     gitMode,
-		CommitHash:  strOrEmpty(o.commitHash),
-		GitRepoURL:  strOrEmpty(o.gitRepoURL),
-		GitBranch:   strOrEmpty(o.gitBranch),
-		MaxRetry:    3,
-		EnqueuedAt:  time.Now(),
-		Payload:     payload,
+		BuildJobID:          job.ID,
+		TenantID:            tenantID,
+		Priority:            priority,
+		Reason:              reason,
+		ContentIDs:          o.contentIDs,
+		FullRebuild:         o.fullRebuild,
+		WorkspaceRevisionID: job.WorkspaceRevisionID,
+		BuildInputMode:      strOrEmpty(job.BuildInputMode),
+		GitMode:             gitMode,
+		CommitHash:          strOrEmpty(o.commitHash),
+		GitRepoURL:          strOrEmpty(o.gitRepoURL),
+		GitBranch:           strOrEmpty(o.gitBranch),
+		MaxRetry:            3,
+		EnqueuedAt:          time.Now(),
+		Payload:             payload,
 	}
 
 	if err := p.publisher.Publish(ctx, msg); err != nil {
@@ -387,11 +479,13 @@ func (p *BuildPublisher) PublishBuild(ctx context.Context, tenantID uint64, reas
 type BuildOption func(*buildOptions)
 
 type buildOptions struct {
-	contentIDs  []uint64
-	commitHash  *string
-	fullRebuild bool
-	gitRepoURL  *string
-	gitBranch   *string
+	contentIDs          []uint64
+	commitHash          *string
+	fullRebuild         bool
+	gitRepoURL          *string
+	gitBranch           *string
+	workspaceRevisionID *uint64
+	buildInputMode      *string
 }
 
 func WithContentIDs(ids []uint64) BuildOption {
@@ -413,6 +507,14 @@ func WithGitRemote(url, branch string) BuildOption {
 	}
 }
 
+func WithWorkspaceRevision(id uint64) BuildOption {
+	return func(o *buildOptions) { o.workspaceRevisionID = &id }
+}
+
+func WithBuildInputMode(mode string) BuildOption {
+	return func(o *buildOptions) { o.buildInputMode = &mode }
+}
+
 func mergeContentIDs(existing, new []uint64) []uint64 {
 	seen := make(map[uint64]bool)
 	for _, id := range existing {
@@ -425,6 +527,143 @@ func mergeContentIDs(existing, new []uint64) []uint64 {
 		}
 	}
 	return merged
+}
+
+func isMissingWorkspaceTableErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "tenant_site_workspaces") &&
+		(strings.Contains(msg, "no such table") || strings.Contains(msg, "doesn't exist"))
+}
+
+func resolveWorkspaceContentScope(db *gorm.DB, tenantID uint64, workspaceRevisionID *uint64, buildInputMode string) (*workspaceContentScope, error) {
+	scope := &workspaceContentScope{
+		AllowLegacyNil:   true,
+		RevisionPriority: map[uint64]int{},
+	}
+	if db == nil || tenantID == 0 || workspaceRevisionID == nil || *workspaceRevisionID == 0 || strings.TrimSpace(buildInputMode) != BuildInputModeOverlay {
+		return scope, nil
+	}
+
+	type workspaceMeta struct {
+		Mode string `gorm:"column:mode"`
+	}
+	var meta workspaceMeta
+	if err := db.Raw(`
+		SELECT w.mode
+		FROM tenant_site_workspaces w
+		JOIN tenant_workspace_revisions r ON r.workspace_id = w.id
+		WHERE r.id = ? AND w.tenant_id = ?
+		LIMIT 1
+	`, *workspaceRevisionID, tenantID).Scan(&meta).Error; err != nil && !isMissingWorkspaceTableErr(err) {
+		return nil, err
+	}
+	if meta.Mode == workspace.ModeImportedSite {
+		scope.AllowLegacyNil = false
+	}
+
+	type revisionRow struct {
+		ID               uint64  `gorm:"column:id"`
+		ParentRevisionID *uint64 `gorm:"column:parent_revision_id"`
+	}
+	current := *workspaceRevisionID
+	order := 0
+	seen := map[uint64]bool{}
+	for current > 0 && !seen[current] {
+		seen[current] = true
+		scope.RevisionIDs = append(scope.RevisionIDs, current)
+		scope.RevisionPriority[current] = order
+		order++
+		var row revisionRow
+		if err := db.Raw(`SELECT id, parent_revision_id FROM tenant_workspace_revisions WHERE id = ? LIMIT 1`, current).Scan(&row).Error; err != nil {
+			if isMissingWorkspaceRevisionTableErr(err) {
+				break
+			}
+			return nil, err
+		}
+		if row.ID == 0 || row.ParentRevisionID == nil || *row.ParentRevisionID == 0 {
+			break
+		}
+		current = *row.ParentRevisionID
+	}
+	return scope, nil
+}
+
+func dedupeWorkspaceContentRows(rows []prefetchedContentRow, scope *workspaceContentScope) []prefetchedContentRow {
+	if len(rows) == 0 {
+		return rows
+	}
+	if scope == nil {
+		scope = &workspaceContentScope{AllowLegacyNil: true, RevisionPriority: map[uint64]int{}}
+	}
+	type candidate struct {
+		row       prefetchedContentRow
+		sortKey   string
+		priority  int
+		updatedAt time.Time
+	}
+	best := make(map[string]candidate, len(rows))
+	order := make([]string, 0, len(rows))
+	for _, row := range rows {
+		key := strings.TrimSpace(row.LogicalPath)
+		if key == "" {
+			key = strings.TrimSpace(row.SourcePath)
+		}
+		if key == "" {
+			key = strings.ToLower(strings.TrimSpace(row.Type)) + ":" + strings.TrimSpace(row.Slug)
+		}
+		priority := 1000000
+		if row.WorkspaceRevisionID == nil || *row.WorkspaceRevisionID == 0 {
+			if scope.AllowLegacyNil {
+				priority = 999999
+			}
+		} else if p, ok := scope.RevisionPriority[*row.WorkspaceRevisionID]; ok {
+			priority = p
+		}
+		current := candidate{row: row, sortKey: key, priority: priority, updatedAt: row.UpdatedAt}
+		existing, ok := best[key]
+		if !ok {
+			best[key] = current
+			order = append(order, key)
+			continue
+		}
+		if current.priority < existing.priority || (current.priority == existing.priority && current.updatedAt.After(existing.updatedAt)) {
+			best[key] = current
+		}
+	}
+	out := make([]prefetchedContentRow, 0, len(best))
+	for _, key := range order {
+		out = append(out, best[key].row)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].PublishedAt == nil {
+			return false
+		}
+		if out[j].PublishedAt == nil {
+			return true
+		}
+		if out[i].PublishedAt.Equal(*out[j].PublishedAt) {
+			return out[i].UpdatedAt.After(out[j].UpdatedAt)
+		}
+		return out[i].PublishedAt.After(*out[j].PublishedAt)
+	})
+	return out
+}
+
+func (p *BuildPublisher) resolveActiveWorkspaceRevision(ctx context.Context, tenantID uint64) (*uint64, error) {
+	var revisionID *uint64
+	err := p.db.WithContext(ctx).
+		Raw(`SELECT active_revision_id FROM tenant_site_workspaces WHERE tenant_id = ? LIMIT 1`, tenantID).
+		Scan(&revisionID).Error
+	if isMissingWorkspaceTableErr(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return revisionID, nil
 }
 
 func strOrEmpty(s *string) string {

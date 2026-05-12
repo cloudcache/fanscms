@@ -61,6 +61,12 @@ type HugoPlugin struct {
 	// Example: []string{"--minify"} or []string{"--gc", "--cleanDestinationDir"}.
 	ExtraArgs []string
 
+	// Optional package proxy / registry settings for external dependencies.
+	GoProxy     string
+	GoNoSumDB   string
+	GoPrivate   string
+	NPMRegistry string
+
 	// cached installed Hugo version (populated once via sync.Once)
 	versionOnce sync.Once
 	version     string // e.g. "0.74.3"
@@ -78,8 +84,12 @@ func NewHugoPluginFromConfig(cfg HugoConfig) *HugoPlugin {
 		bin = "hugo"
 	}
 	return &HugoPlugin{
-		HugoBin:   bin,
-		ExtraArgs: cfg.ExtraArgs,
+		HugoBin:     bin,
+		ExtraArgs:   cfg.ExtraArgs,
+		GoProxy:     cfg.GoProxy,
+		GoNoSumDB:   cfg.GoNoSumDB,
+		GoPrivate:   cfg.GoPrivate,
+		NPMRegistry: cfg.NPMRegistry,
 	}
 }
 
@@ -165,6 +175,7 @@ func (h *HugoPlugin) Build(ctx PluginBuildContext) (*PluginBuildResult, error) {
 	args := []string{
 		"--source", ctx.ContentDir,
 		"--destination", ctx.OutputDir,
+		"--templateMetrics",
 	}
 	if ctx.ThemeName != "" {
 		args = append(args, "--theme", ctx.ThemeName)
@@ -190,15 +201,48 @@ func (h *HugoPlugin) Build(ctx PluginBuildContext) (*PluginBuildResult, error) {
 	// know is writable) to avoid the issue entirely.
 	//
 	// HUGO_CACHEDIR is honoured by Hugo ≥ 0.76 and overrides the default.
-	hugoCache := filepath.Join(ctx.ContentDir, ".hugo-cache")
-	_ = os.MkdirAll(hugoCache, 0o755)
-	cmd.Env = append(os.Environ(), "HUGO_CACHEDIR="+hugoCache)
+	env, moduleEnv, err := prepareModuleBuildEnvironment(ctx.ContentDir)
+	if err != nil {
+		return nil, fmt.Errorf("hugo: prepare module environment: %w", err)
+	}
+	env, frontendEnv, err := prepareFrontendBuildEnvironment(ctx.ContentDir, env)
+	if err != nil {
+		return nil, fmt.Errorf("hugo: prepare frontend environment: %w", err)
+	}
+	env = h.applyConfiguredDependencyMirrors(env)
+	cmd.Env = env
+	hugoCache := moduleEnv.HugoCacheDir
 
 	// Log diagnostics: full command line + theme symlink status.
 	if ctx.Log != nil {
 		ctx.Log(fmt.Sprintf("[hugo] exec: %s %s", bin, strings.Join(args, " ")))
 		ctx.Log(fmt.Sprintf("[hugo] workdir: %s", ctx.ContentDir))
 		ctx.Log(fmt.Sprintf("[hugo] cache: %s", hugoCache))
+		if moduleEnv.RequiresHugoModules {
+			ctx.Log(fmt.Sprintf("[hugo] module env: prepared=%v home=%s gopath=%s gomodcache=%s gocache=%s mounts=%v custom_outputs=%v",
+				moduleEnv.Prepared,
+				moduleEnv.HomeDir,
+				moduleEnv.GoPath,
+				moduleEnv.GoModCache,
+				moduleEnv.GoBuildCache,
+				moduleEnv.RequiresModuleMounts,
+				moduleEnv.RequiresCustomOutput,
+			))
+		}
+		if frontendEnv.RequiresNode || frontendEnv.RequiresPostCSS || frontendEnv.RequiresTailwind {
+			ctx.Log(fmt.Sprintf("[hugo] frontend env: prepared=%v node=%v npm=%v postcss=%v tailwind=%v node_modules_bin=%s npm_cache=%s",
+				frontendEnv.Prepared,
+				frontendEnv.NodeBinaryAvailable,
+				frontendEnv.NPMBinaryAvailable,
+				frontendEnv.PostCSSBinaryAvailable,
+				frontendEnv.TailwindBinaryAvailable,
+				frontendEnv.NodeModulesBinDir,
+				frontendEnv.NPMCacheDir,
+			))
+		}
+		if strings.TrimSpace(h.GoProxy) != "" || strings.TrimSpace(h.NPMRegistry) != "" {
+			ctx.Log(fmt.Sprintf("[hugo] dependency mirrors: goproxy=%q npm_registry=%q", h.GoProxy, h.NPMRegistry))
+		}
 
 		// Verify the themes/<name> symlink or directory is present and followable.
 		themeMount := filepath.Join(ctx.ContentDir, "themes", ctx.ThemeName)
@@ -247,14 +291,35 @@ func (h *HugoPlugin) Build(ctx PluginBuildContext) (*PluginBuildResult, error) {
 		return nil, fmt.Errorf("hugo: build failed: %w\n--- hugo output ---\n%s", runErr, output)
 	}
 
-	// 5. Parse output for page count and warnings.
-	pagesBuilt, warnings := h.parseOutput(outBuf.String())
+	// 5. Parse output for page count, warnings, and template metrics.
+	pagesBuilt, warnings, templateMetrics := h.parseOutput(outBuf.String())
 
 	return &PluginBuildResult{
-		PagesBuilt: pagesBuilt,
-		Warnings:   warnings,
-		Duration:   time.Since(start),
+		PagesBuilt:      pagesBuilt,
+		Warnings:        warnings,
+		TemplateMetrics: templateMetrics,
+		Duration:        time.Since(start),
 	}, nil
+}
+
+func (h *HugoPlugin) applyConfiguredDependencyMirrors(env []string) []string {
+	envMap := envMapFromList(env)
+	if strings.TrimSpace(h.GoProxy) != "" {
+		envMap["GOPROXY"] = strings.TrimSpace(h.GoProxy)
+	}
+	if strings.TrimSpace(h.GoNoSumDB) != "" {
+		envMap["GONOSUMDB"] = strings.TrimSpace(h.GoNoSumDB)
+	}
+	if strings.TrimSpace(h.GoPrivate) != "" {
+		envMap["GOPRIVATE"] = strings.TrimSpace(h.GoPrivate)
+	}
+	if strings.TrimSpace(h.NPMRegistry) != "" {
+		registry := strings.TrimSpace(h.NPMRegistry)
+		envMap["NPM_CONFIG_REGISTRY"] = registry
+		envMap["npm_config_registry"] = registry
+		envMap["YARN_NPM_REGISTRY_SERVER"] = registry
+	}
+	return envListFromMap(envMap)
 }
 
 // ---------------------------------------------------------------------------
@@ -310,7 +375,9 @@ var hugoPageLineRE = regexp.MustCompile(`(?i)^\s*pages\s*\|\s*(\d+)`)
 // hugoWarnRE matches Hugo WARN / WARNING lines.
 var hugoWarnRE = regexp.MustCompile(`(?i)^(warn|warning)\b`)
 
-func (h *HugoPlugin) parseOutput(output string) (pagesBuilt int, warnings []string) {
+func (h *HugoPlugin) parseOutput(output string) (pagesBuilt int, warnings []string, templateMetrics []TemplateMetric) {
+	inTemplateMetrics := false
+	seenTemplateMetric := false
 	scanner := bufio.NewScanner(strings.NewReader(output))
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -323,8 +390,60 @@ func (h *HugoPlugin) parseOutput(output string) (pagesBuilt int, warnings []stri
 		if hugoWarnRE.MatchString(line) {
 			warnings = append(warnings, strings.TrimSpace(line))
 		}
+		switch {
+		case strings.Contains(line, "Template Metrics:"):
+			inTemplateMetrics = true
+		case inTemplateMetrics:
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" {
+				if seenTemplateMetric {
+					inTemplateMetrics = false
+				}
+				continue
+			}
+			if metric, ok := parseTemplateMetricLine(line); ok {
+				templateMetrics = append(templateMetrics, metric)
+				seenTemplateMetric = true
+			}
+		}
 	}
-	return pagesBuilt, warnings
+	return pagesBuilt, warnings, templateMetrics
+}
+
+func parseTemplateMetricLine(line string) (TemplateMetric, bool) {
+	fields := strings.Fields(strings.TrimSpace(line))
+	if len(fields) < 8 {
+		return TemplateMetric{}, false
+	}
+
+	totalCount, err := strconv.Atoi(fields[len(fields)-2])
+	if err != nil {
+		return TemplateMetric{}, false
+	}
+	cachedCount, err := strconv.Atoi(fields[len(fields)-3])
+	if err != nil {
+		return TemplateMetric{}, false
+	}
+	percentCached, err := strconv.ParseFloat(strings.TrimSuffix(fields[len(fields)-4], "%"), 64)
+	if err != nil {
+		return TemplateMetric{}, false
+	}
+	cachePotential, err := strconv.Atoi(fields[len(fields)-5])
+	if err != nil {
+		return TemplateMetric{}, false
+	}
+	template := fields[len(fields)-1]
+	if !strings.Contains(template, ".html") {
+		return TemplateMetric{}, false
+	}
+
+	return TemplateMetric{
+		Template:       template,
+		TotalCount:     totalCount,
+		CachedCount:    cachedCount,
+		CachePotential: cachePotential,
+		PercentCached:  percentCached,
+	}, true
 }
 
 // ---------------------------------------------------------------------------
@@ -411,4 +530,3 @@ func splitVer(v string) [3]int {
 	}
 	return parts
 }
-

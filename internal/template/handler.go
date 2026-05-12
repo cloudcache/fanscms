@@ -2,15 +2,20 @@ package template
 
 import (
 	"archive/zip"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	"cms/internal/workspace"
+	"cms/pkg/middleware"
 	"cms/pkg/response"
 	"cms/pkg/tenantfs"
 
@@ -20,18 +25,31 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+var errSiteLockedWorkspace = errors.New("site locked workspace")
+
+type workspaceTemplateContext struct {
+	tenantID            uint64
+	slug                string
+	themeName           string
+	revisionID          uint64
+	parentRevisionID    *uint64
+	overlayLayoutsDir   string
+	fallbackLayoutsDirs []string
+}
+
 // ThemeHandler exposes admin API endpoints for theme management.
 type ThemeHandler struct {
 	manager   *ThemeManager
-	themesDir string // platform themes root directory (same as manager.themesDir)
+	themesDir string   // platform themes root directory (same as manager.themesDir)
 	db        *gorm.DB // for querying marketplace themes
 	tenantFS  *tenantfs.Manager
+	workspace *workspace.Service
 }
 
 // NewThemeHandler creates a ThemeHandler backed by the given ThemeManager.
 // themesDir is the platform themes root (e.g. ./themes).
-func NewThemeHandler(manager *ThemeManager, themesDir string, db *gorm.DB, tfs *tenantfs.Manager) *ThemeHandler {
-	return &ThemeHandler{manager: manager, themesDir: themesDir, db: db, tenantFS: tfs}
+func NewThemeHandler(manager *ThemeManager, themesDir string, db *gorm.DB, tfs *tenantfs.Manager, ws *workspace.Service) *ThemeHandler {
+	return &ThemeHandler{manager: manager, themesDir: themesDir, db: db, tenantFS: tfs, workspace: ws}
 }
 
 // RegisterRoutes mounts theme/template endpoints on the supplied admin router group.
@@ -56,6 +74,12 @@ func (h *ThemeHandler) RegisterRoutes(admin *gin.RouterGroup) {
 	admin.PUT("/tenants/:id/templates/*path", h.AdminWriteTenantTemplate)
 }
 
+func (h *ThemeHandler) RegisterCreatorRoutes(creator *gin.RouterGroup) {
+	creator.GET("/template-tree", h.CreatorTemplateTree)
+	creator.GET("/templates/*path", h.CreatorReadTemplate)
+	creator.PUT("/templates/*path", h.CreatorWriteTemplate)
+}
+
 // ListThemes returns all themes: filesystem platform themes + database marketplace themes.
 func (h *ThemeHandler) ListThemes(c *gin.Context) {
 	// 1. Filesystem platform themes
@@ -70,7 +94,7 @@ func (h *ThemeHandler) ListThemes(c *gin.Context) {
 	type themeItem struct {
 		ThemeConfig
 		Active   bool    `json:"active"`
-		Source   string  `json:"source"`             // "platform" or "marketplace"
+		Source   string  `json:"source"` // "platform" or "marketplace"
 		MarketID *uint64 `json:"market_id,omitempty"`
 		Status   string  `json:"status,omitempty"`
 		Pricing  string  `json:"pricing,omitempty"`
@@ -571,23 +595,22 @@ func (h *ThemeHandler) resolveTenantThemeDir(c *gin.Context) (layoutsDir string,
 
 // AdminTenantTemplateTree returns the template file tree for a specific tenant's active theme.
 func (h *ThemeHandler) AdminTenantTemplateTree(c *gin.Context) {
-	layoutsDir, ok := h.resolveTenantThemeDir(c)
+	slug, themeName, ok := h.resolveTenantInfo(c)
 	if !ok {
 		return
 	}
-
-	var files []string
-	err := filepath.Walk(layoutsDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		if info.IsDir() {
-			return nil
-		}
-		rel, _ := filepath.Rel(layoutsDir, path)
-		files = append(files, rel)
-		return nil
-	})
+	tenantID := parseUint64(c.Param("id"))
+	editorID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	ctx, err := h.ensureWorkspaceTemplateContext(c, tenantID, slug, themeName, editorID)
+	if err != nil {
+		h.respondTemplateContextError(c, err)
+		return
+	}
+	files, err := collectTemplateFiles(ctx.overlayLayoutsDir, ctx.fallbackLayoutsDirs...)
 	if err != nil {
 		response.InternalError(c, "failed to list template files")
 		return
@@ -597,8 +620,19 @@ func (h *ThemeHandler) AdminTenantTemplateTree(c *gin.Context) {
 
 // AdminReadTenantTemplate reads a template file from a specific tenant's active theme.
 func (h *ThemeHandler) AdminReadTenantTemplate(c *gin.Context) {
-	layoutsDir, ok := h.resolveTenantThemeDir(c)
+	slug, themeName, ok := h.resolveTenantInfo(c)
 	if !ok {
+		return
+	}
+	tenantID := parseUint64(c.Param("id"))
+	editorID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	ctx, err := h.ensureWorkspaceTemplateContext(c, tenantID, slug, themeName, editorID)
+	if err != nil {
+		h.respondTemplateContextError(c, err)
 		return
 	}
 
@@ -608,13 +642,7 @@ func (h *ThemeHandler) AdminReadTenantTemplate(c *gin.Context) {
 		return
 	}
 
-	absPath := filepath.Join(layoutsDir, relPath)
-	if !strings.HasPrefix(filepath.Clean(absPath), filepath.Clean(layoutsDir)) {
-		response.Forbidden(c, "invalid template path")
-		return
-	}
-
-	data, err := os.ReadFile(absPath)
+	data, err := readWorkspaceTemplateFile(relPath, ctx.overlayLayoutsDir, ctx.fallbackLayoutsDirs...)
 	if err != nil {
 		response.NotFound(c, "template not found: "+relPath)
 		return
@@ -637,33 +665,20 @@ func (h *ThemeHandler) AdminWriteTenantTemplate(c *gin.Context) {
 	if !ok {
 		return
 	}
+	tenantID := parseUint64(c.Param("id"))
+	if tenantID == 0 {
+		response.BadRequest(c, "missing tenant id")
+		return
+	}
+	editorID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
 
 	relPath := strings.TrimPrefix(c.Param("path"), "/")
 	if relPath == "" {
 		response.BadRequest(c, "template path required")
-		return
-	}
-
-	// Determine (and ensure) the layouts write target.
-	var layoutsDir string
-	if h.tenantFS != nil {
-		// CoW: copy platform theme to tenant dir if tenant doesn't have their own copy yet.
-		if !h.tenantFS.HasTenantTheme(slug, themeName) {
-			srcDir := h.tenantFS.PlatformThemeDir(themeName)
-			if err := h.tenantFS.InstallTheme(slug, themeName, srcDir, false); err != nil {
-				response.InternalError(c, "failed to initialise tenant theme directory: "+err.Error())
-				return
-			}
-		}
-		// Always write to tenant's own directory, never to the shared platform dir.
-		layoutsDir = filepath.Join(h.tenantFS.TenantThemeDir(slug, themeName), "layouts")
-	} else {
-		layoutsDir = filepath.Join(h.manager.GetThemesDir(), themeName, "layouts")
-	}
-
-	absPath := filepath.Join(layoutsDir, relPath)
-	if !strings.HasPrefix(filepath.Clean(absPath), filepath.Clean(layoutsDir)) {
-		response.Forbidden(c, "invalid template path")
 		return
 	}
 
@@ -675,12 +690,12 @@ func (h *ThemeHandler) AdminWriteTenantTemplate(c *gin.Context) {
 		return
 	}
 
-	if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
-		response.InternalError(c, "failed to create directory")
+	ctx, err := h.ensureWorkspaceTemplateContext(c, tenantID, slug, themeName, editorID)
+	if err != nil {
+		h.respondTemplateContextError(c, err)
 		return
 	}
-
-	if err := os.WriteFile(absPath, []byte(body.Content), 0o644); err != nil {
+	if err := writeWorkspaceTemplateFile(ctx.overlayLayoutsDir, relPath, body.Content); err != nil {
 		response.InternalError(c, "failed to write template")
 		return
 	}
@@ -688,3 +703,277 @@ func (h *ThemeHandler) AdminWriteTenantTemplate(c *gin.Context) {
 	response.Success(c, gin.H{"path": relPath})
 }
 
+func (h *ThemeHandler) CreatorTemplateTree(c *gin.Context) {
+	tenantID, slug, themeName, ok := h.resolveCreatorTenantInfo(c)
+	if !ok {
+		return
+	}
+	editorID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	ctx, err := h.ensureWorkspaceTemplateContext(c, tenantID, slug, themeName, editorID)
+	if err != nil {
+		h.respondTemplateContextError(c, err)
+		return
+	}
+	files, err := collectTemplateFiles(ctx.overlayLayoutsDir, ctx.fallbackLayoutsDirs...)
+	if err != nil {
+		response.InternalError(c, "failed to list template files")
+		return
+	}
+	response.Success(c, files)
+}
+
+func (h *ThemeHandler) CreatorReadTemplate(c *gin.Context) {
+	tenantID, slug, themeName, ok := h.resolveCreatorTenantInfo(c)
+	if !ok {
+		return
+	}
+	editorID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	ctx, err := h.ensureWorkspaceTemplateContext(c, tenantID, slug, themeName, editorID)
+	if err != nil {
+		h.respondTemplateContextError(c, err)
+		return
+	}
+	relPath := strings.TrimPrefix(c.Param("path"), "/")
+	if relPath == "" {
+		response.BadRequest(c, "template path required")
+		return
+	}
+	data, err := readWorkspaceTemplateFile(relPath, ctx.overlayLayoutsDir, ctx.fallbackLayoutsDirs...)
+	if err != nil {
+		response.NotFound(c, "template not found: "+relPath)
+		return
+	}
+	response.Success(c, gin.H{"path": relPath, "content": string(data)})
+}
+
+func (h *ThemeHandler) CreatorWriteTemplate(c *gin.Context) {
+	tenantID, slug, themeName, ok := h.resolveCreatorTenantInfo(c)
+	if !ok {
+		return
+	}
+	editorID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	relPath := strings.TrimPrefix(c.Param("path"), "/")
+	if relPath == "" {
+		response.BadRequest(c, "template path required")
+		return
+	}
+	var body struct {
+		Content string `json:"content" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		response.BadRequest(c, "missing content")
+		return
+	}
+	ctx, err := h.ensureWorkspaceTemplateContext(c, tenantID, slug, themeName, editorID)
+	if err != nil {
+		h.respondTemplateContextError(c, err)
+		return
+	}
+	if err := writeWorkspaceTemplateFile(ctx.overlayLayoutsDir, relPath, body.Content); err != nil {
+		response.InternalError(c, "failed to write template")
+		return
+	}
+	response.Success(c, gin.H{"path": relPath})
+}
+
+func parseUint64(raw string) uint64 {
+	v, _ := strconv.ParseUint(strings.TrimSpace(raw), 10, 64)
+	return v
+}
+
+func (h *ThemeHandler) resolveCreatorTenantInfo(c *gin.Context) (tenantID uint64, slug, themeName string, ok bool) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return 0, "", "", false
+	}
+	if h.db == nil {
+		response.InternalError(c, "database not available")
+		return 0, "", "", false
+	}
+	var result struct {
+		TenantID  uint64 `gorm:"column:tenant_id"`
+		Slug      string `gorm:"column:slug"`
+		ThemeName string `gorm:"column:theme_name"`
+	}
+	err := h.db.Raw(`
+		SELECT t.id AS tenant_id, t.slug, COALESCE(tc.theme_name, 'default') AS theme_name
+		FROM tenants t
+		LEFT JOIN tenant_theme_config tc ON tc.tenant_id = t.id
+		WHERE t.creator_id = ? AND t.deleted_at IS NULL
+		ORDER BY t.id ASC
+		LIMIT 1`, userID).Scan(&result).Error
+	if err != nil || result.TenantID == 0 || result.Slug == "" {
+		response.NotFound(c, "tenant not found")
+		return 0, "", "", false
+	}
+	if result.ThemeName == "" {
+		result.ThemeName = "default"
+	}
+	return result.TenantID, result.Slug, result.ThemeName, true
+}
+
+func (h *ThemeHandler) ensureWorkspaceTemplateContext(c *gin.Context, tenantID uint64, slug, themeName string, editorID uint64) (*workspaceTemplateContext, error) {
+	if h.workspace == nil || h.tenantFS == nil {
+		return nil, fmt.Errorf("workspace template editing unavailable")
+	}
+	profile, err := h.workspace.LoadWorkspaceCapabilityProfile(c.Request.Context(), tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if profile != nil && !profile.AllowsPlatformContentEditing() {
+		return nil, errSiteLockedWorkspace
+	}
+	_, rev, err := h.workspace.CreateDraftRevisionForTenant(c.Request.Context(), tenantID, workspace.RevisionSourceEditor, &editorID)
+	if err != nil {
+		return nil, err
+	}
+	if rev == nil || rev.ID == 0 {
+		return nil, fmt.Errorf("workspace revision unavailable")
+	}
+	if _, err := h.tenantFS.EnsureWorkspaceRevisionDirs(slug, rev.ID); err != nil {
+		return nil, err
+	}
+	ctx := &workspaceTemplateContext{
+		tenantID:          tenantID,
+		slug:              slug,
+		themeName:         themeName,
+		revisionID:        rev.ID,
+		parentRevisionID:  rev.ParentRevisionID,
+		overlayLayoutsDir: filepath.Join(h.tenantFS.WorkspaceSourceDir(slug, rev.ID), "overlay", "layouts"),
+	}
+	fallbacks := []string{}
+	if rev.ParentRevisionID != nil && *rev.ParentRevisionID > 0 {
+		parentRoot := h.tenantFS.WorkspaceSourceDir(slug, *rev.ParentRevisionID)
+		fallbacks = append(fallbacks,
+			filepath.Join(parentRoot, "overlay", "layouts"),
+			filepath.Join(parentRoot, "base", "layouts"),
+		)
+	}
+	if themeName != "" {
+		fallbacks = append(fallbacks, h.tenantFS.LayoutsPath(slug, themeName))
+	}
+	ctx.fallbackLayoutsDirs = uniqueExistingDirs(fallbacks)
+	return ctx, nil
+}
+
+func (h *ThemeHandler) respondTemplateContextError(c *gin.Context, err error) {
+	switch {
+	case err == nil:
+		return
+	case errors.Is(err, errSiteLockedWorkspace):
+		response.Forbidden(c, "当前导入站点为 site-locked workspace，仅允许预览、构建和发布")
+	default:
+		response.InternalError(c, "failed to prepare workspace template context: "+err.Error())
+	}
+}
+
+func collectTemplateFiles(overlayDir string, fallbacks ...string) ([]string, error) {
+	seen := map[string]struct{}{}
+	ordered := []string{}
+	allDirs := append([]string{overlayDir}, fallbacks...)
+	for _, root := range allDirs {
+		root = strings.TrimSpace(root)
+		if root == "" {
+			continue
+		}
+		info, err := os.Stat(root)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		err = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+			if err != nil {
+				return err
+			}
+			if info.IsDir() {
+				return nil
+			}
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			rel = filepath.ToSlash(rel)
+			if _, ok := seen[rel]; ok {
+				return nil
+			}
+			seen[rel] = struct{}{}
+			ordered = append(ordered, rel)
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	sort.Strings(ordered)
+	return ordered, nil
+}
+
+func readWorkspaceTemplateFile(relPath string, overlayDir string, fallbacks ...string) ([]byte, error) {
+	relPath = filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(relPath), "/"))
+	if relPath == "" {
+		return nil, os.ErrNotExist
+	}
+	for _, root := range append([]string{overlayDir}, fallbacks...) {
+		root = strings.TrimSpace(root)
+		if root == "" {
+			continue
+		}
+		absPath := filepath.Join(root, filepath.FromSlash(relPath))
+		if !strings.HasPrefix(filepath.Clean(absPath), filepath.Clean(root)) {
+			return nil, os.ErrPermission
+		}
+		data, err := os.ReadFile(absPath)
+		if err == nil {
+			return data, nil
+		}
+		if !os.IsNotExist(err) {
+			return nil, err
+		}
+	}
+	return nil, os.ErrNotExist
+}
+
+func writeWorkspaceTemplateFile(overlayLayoutsDir, relPath, content string) error {
+	overlayLayoutsDir = strings.TrimSpace(overlayLayoutsDir)
+	relPath = filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(relPath), "/"))
+	if overlayLayoutsDir == "" || relPath == "" {
+		return fmt.Errorf("template path required")
+	}
+	absPath := filepath.Join(overlayLayoutsDir, filepath.FromSlash(relPath))
+	if !strings.HasPrefix(filepath.Clean(absPath), filepath.Clean(overlayLayoutsDir)) {
+		return fmt.Errorf("invalid template path")
+	}
+	if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(absPath, []byte(content), 0o644)
+}
+
+func uniqueExistingDirs(paths []string) []string {
+	seen := map[string]struct{}{}
+	out := make([]string, 0, len(paths))
+	for _, root := range paths {
+		root = strings.TrimSpace(root)
+		if root == "" {
+			continue
+		}
+		if _, ok := seen[root]; ok {
+			continue
+		}
+		seen[root] = struct{}{}
+		out = append(out, root)
+	}
+	return out
+}

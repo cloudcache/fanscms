@@ -29,28 +29,42 @@ type sectionMeta struct {
 type parsedImportData struct {
 	SourceType     string
 	Entries        []importEntry
+	WorkspaceFiles []importWorkspaceFile
 	// SectionMetas holds titles extracted from _index.md files, keyed by
 	// section path (e.g. "posts" → {Title: "Blog Posts"}).
-	SectionMetas   map[string]sectionMeta
-	Navigation     []tenant.NavigationItem
+	SectionMetas map[string]sectionMeta
+	Navigation   []tenant.NavigationItem
 	// Menus is the new multi-language navigation structure parsed from
 	// Hugo config (config.toml/yaml `[languages.<lang>.menu.main]` etc.).
 	// Format: { menuName: { lang: [items] } }. When present it is the
 	// authoritative source; the legacy Navigation slice is kept for
 	// backward compatibility with existing apply paths.
 	// Items use the same shape that build.MenuItem JSON-encodes to.
-	Menus          MenuConfigJSON      `json:"-"`
+	Menus MenuConfigJSON `json:"-"`
 	// ThemeName extracted from config.toml/yaml's `theme` key. Set on
 	// the tenant only when a matching platform theme exists.
-	ThemeName      string
+	ThemeName string
 	// ThemeParams extracted from config's `params` block. Stored as JSON
 	// in tenant_theme_config.theme_params.
-	ThemeParams    map[string]any      `json:"-"`
+	ThemeParams map[string]any `json:"-"`
 	// StaticFiles enumerates files under static/ in the import archive.
 	// Paths are relative to static/ root.
-	StaticFiles    []importStaticFile  `json:"-"`
-	LanguageCounts map[string]int
-	Warnings       []string
+	StaticFiles      []importStaticFile `json:"-"`
+	WorkspaceRoots   map[string]int     `json:"-"`
+	HasGoMod         bool
+	HasVendorModules bool
+	HasPackageJSON   bool
+	HasPackageLock   bool
+	HasPnpmLock      bool
+	HasYarnLock      bool
+	HasNodeModules   bool
+	HasPostCSS       bool
+	HasTailwind      bool
+	UsesModules      bool
+	UsesMounts       bool
+	UsesOutputs      bool
+	LanguageCounts   map[string]int
+	Warnings         []string
 }
 
 // MenuConfigJSON mirrors build.MenuConfig without importing the build
@@ -67,19 +81,29 @@ type importStaticFile struct {
 	Body []byte
 }
 
+type importWorkspaceFile struct {
+	Path string // relative to workspace root, e.g. "layouts/_default/baseof.html"
+	Body []byte
+}
+
 type importEntry struct {
-	SourceID      string
-	SourceSlug    string
-	SourcePath    string
-	Type          string
-	Title         string
-	Slug          string
-	Body          string
-	Language      string
-	Status        string
-	Layout        string
-	Excerpt       string
-	CoverImageURL string
+	SourceID          string
+	SourceSlug        string
+	SourcePath        string
+	LogicalPath       string
+	BundleKind        string
+	SectionPath       string
+	SourceFormat      string
+	SourceFrontMatter string
+	Type              string
+	Title             string
+	Slug              string
+	Body              string
+	Language          string
+	Status            string
+	Layout            string
+	Excerpt           string
+	CoverImageURL     string
 	// Section is the Hugo content section derived from the source directory
 	// path (e.g. "posts" from content/posts/my-article/index.md).
 	// Empty for root-level pages.
@@ -134,6 +158,7 @@ func parseHugoArchive(storagePath string) (*parsedImportData, error) {
 	out := &parsedImportData{
 		SourceType:     "hugo",
 		LanguageCounts: map[string]int{},
+		WorkspaceRoots: map[string]int{},
 	}
 
 	out.ThemeParams = map[string]any{}
@@ -180,7 +205,17 @@ func parseHugoArchive(storagePath string) (*parsedImportData, error) {
 						out.ThemeParams[k] = v
 					}
 				}
+				if parsed.UsesModules {
+					out.UsesModules = true
+				}
+				if parsed.UsesMounts {
+					out.UsesMounts = true
+				}
+				if parsed.UsesOutputs {
+					out.UsesOutputs = true
+				}
 			}
+			recordWorkspaceFile(out, name, data)
 			continue
 		}
 
@@ -192,6 +227,17 @@ func parseHugoArchive(storagePath string) (*parsedImportData, error) {
 			}
 			rel := strings.TrimPrefix(name, "static/")
 			out.StaticFiles = append(out.StaticFiles, importStaticFile{Path: rel, Body: data})
+			recordWorkspaceFile(out, name, data)
+			continue
+		}
+
+		if shouldPreserveWorkspaceFile(lower) && !isHugoContentFile(lower) {
+			data, readErr := readZipFile(f, 8*1024*1024)
+			if readErr != nil {
+				out.Warnings = append(out.Warnings, fmt.Sprintf("跳过过大工作区文件: %s", name))
+				continue
+			}
+			recordWorkspaceFile(out, name, data)
 			continue
 		}
 
@@ -202,6 +248,7 @@ func parseHugoArchive(storagePath string) (*parsedImportData, error) {
 		if readErr != nil {
 			return nil, readErr
 		}
+		recordWorkspaceFile(out, name, data)
 
 		// _index.md files are branch bundles (section metadata), not content.
 		// Extract their title as section metadata for category naming.
@@ -495,6 +542,14 @@ func parseHugoContentFile(path string, raw string) (importEntry, bool) {
 
 	// Extract Hugo section from directory structure.
 	section := extractHugoSection(path)
+	logicalPath := strings.TrimPrefix(filepath.ToSlash(path), "content/")
+	bundleKind := inferHugoBundleKind(path)
+	sourceFrontMatter := ""
+	if len(meta) > 0 {
+		if b, err := json.Marshal(meta); err == nil {
+			sourceFrontMatter = string(b)
+		}
+	}
 
 	// Extract categories and tags from front matter.
 	fmCategories := extractFrontMatterList(meta, "categories")
@@ -508,22 +563,39 @@ func parseHugoContentFile(path string, raw string) (importEntry, bool) {
 	}
 
 	return importEntry{
-		SourceSlug:      slug,
-		SourcePath:      path,
-		Type:            typ,
-		Title:           title,
-		Slug:            slug,
-		Body:            body,
-		Language:        lang,
-		Status:          status,
-		Layout:          layout,
-		Excerpt:         excerpt,
-		CoverImageURL:   coverImage,
-		Section:         section,
-		Categories:      fmCategories,
-		FrontMatterTags: fmTags,
-		PublishedAt:     publishedAt,
+		SourceSlug:        slug,
+		SourcePath:        path,
+		LogicalPath:       logicalPath,
+		BundleKind:        bundleKind,
+		SectionPath:       section,
+		SourceFormat:      "markdown",
+		SourceFrontMatter: sourceFrontMatter,
+		Type:              typ,
+		Title:             title,
+		Slug:              slug,
+		Body:              body,
+		Language:          lang,
+		Status:            status,
+		Layout:            layout,
+		Excerpt:           excerpt,
+		CoverImageURL:     coverImage,
+		Section:           section,
+		Categories:        fmCategories,
+		FrontMatterTags:   fmTags,
+		PublishedAt:       publishedAt,
 	}, true
+}
+
+func inferHugoBundleKind(path string) string {
+	base := strings.ToLower(filepath.Base(path))
+	switch base {
+	case "index.md", "index.markdown":
+		return "leaf"
+	case "_index.md", "_index.markdown":
+		return "branch"
+	default:
+		return "regular"
+	}
 }
 
 func parseFrontMatter(raw string) (map[string]interface{}, string) {
@@ -553,10 +625,13 @@ func parseFrontMatter(raw string) (map[string]interface{}, string) {
 // parsedHugoConfig is what one Hugo config file (or a config/_default/menus.*
 // file) yields after parsing. Aggregated across files in parseHugoArchive.
 type parsedHugoConfig struct {
-	Nav    []tenant.NavigationItem // legacy single-language fallback
-	Menus  MenuConfigJSON           // multi-language: menuName → lang → items
-	Theme  string                   // top-level `theme` setting
-	Params map[string]any           // top-level `params`
+	Nav         []tenant.NavigationItem // legacy single-language fallback
+	Menus       MenuConfigJSON          // multi-language: menuName → lang → items
+	Theme       string                  // top-level `theme` setting
+	Params      map[string]any          // top-level `params`
+	UsesModules bool
+	UsesMounts  bool
+	UsesOutputs bool
 }
 
 // parseHugoConfigFile decodes a Hugo config file and extracts:
@@ -593,6 +668,15 @@ func parseHugoConfigFile(path string, data []byte) (*parsedHugoConfig, string) {
 	out := &parsedHugoConfig{
 		Menus:  MenuConfigJSON{},
 		Params: map[string]any{},
+	}
+	if bytesLookLikeHugoModules(data) {
+		out.UsesModules = true
+	}
+	if bytesLookLikeHugoMounts(data) {
+		out.UsesMounts = true
+	}
+	if bytesLookLikeHugoOutputs(data) {
+		out.UsesOutputs = true
 	}
 
 	// 1) Hugo split-config: config/_default/menus.<lang>.<ext>
@@ -746,6 +830,127 @@ func legacyNavFromMenuItems(items []map[string]interface{}) []tenant.NavigationI
 	return out
 }
 
+func bytesLookLikeHugoModules(data []byte) bool {
+	lower := strings.ToLower(string(data))
+	return strings.Contains(lower, "module:") ||
+		strings.Contains(lower, "[module]") ||
+		strings.Contains(lower, "module.imports") ||
+		strings.Contains(lower, "[[module.imports]]")
+}
+
+func bytesLookLikeHugoMounts(data []byte) bool {
+	lower := strings.ToLower(string(data))
+	return strings.Contains(lower, "module.mounts") ||
+		strings.Contains(lower, "[[module.mounts]]") ||
+		strings.Contains(lower, "mounts:")
+}
+
+func bytesLookLikeHugoOutputs(data []byte) bool {
+	lower := strings.ToLower(string(data))
+	return strings.Contains(lower, "outputs:") ||
+		strings.Contains(lower, "[outputs]") ||
+		strings.Contains(lower, "outputformats:") ||
+		strings.Contains(lower, "[outputformats]") ||
+		strings.Contains(lower, "mediatypes:") ||
+		strings.Contains(lower, "[mediatypes]")
+}
+
+func shouldPreserveWorkspaceFile(path string) bool {
+	path = filepath.ToSlash(strings.TrimSpace(path))
+	lower := strings.ToLower(path)
+	if lower == "" {
+		return false
+	}
+	switch {
+	case isHugoConfigFile(lower):
+		return true
+	case strings.HasPrefix(lower, "content/"),
+		strings.HasPrefix(lower, "layouts/"),
+		strings.HasPrefix(lower, "assets/"),
+		strings.HasPrefix(lower, "data/"),
+		strings.HasPrefix(lower, "i18n/"),
+		strings.HasPrefix(lower, "static/"),
+		strings.HasPrefix(lower, "archetypes/"),
+		strings.HasPrefix(lower, "_vendor/"),
+		strings.HasPrefix(lower, "node_modules/"),
+		strings.HasPrefix(lower, "themes/"),
+		strings.HasPrefix(lower, "config/"):
+		return true
+	case lower == "go.mod",
+		lower == "go.sum",
+		lower == "package.json",
+		lower == "package-lock.json",
+		lower == "pnpm-lock.yaml",
+		lower == "yarn.lock",
+		lower == "postcss.config.js",
+		lower == "postcss.config.cjs",
+		lower == "postcss.config.mjs",
+		lower == "tailwind.config.js",
+		lower == "tailwind.config.cjs",
+		lower == "tailwind.config.mjs":
+		return true
+	default:
+		return false
+	}
+}
+
+func recordWorkspaceFile(out *parsedImportData, path string, body []byte) {
+	clean := filepath.ToSlash(strings.TrimSpace(path))
+	if clean == "" || !shouldPreserveWorkspaceFile(clean) {
+		return
+	}
+	out.WorkspaceFiles = append(out.WorkspaceFiles, importWorkspaceFile{
+		Path: clean,
+		Body: body,
+	})
+	if out.WorkspaceRoots == nil {
+		out.WorkspaceRoots = map[string]int{}
+	}
+	root := workspaceRootName(clean)
+	if root != "" {
+		out.WorkspaceRoots[root]++
+	}
+	lower := strings.ToLower(clean)
+	if lower == "go.mod" || lower == "go.sum" {
+		out.HasGoMod = true
+	}
+	if strings.HasPrefix(lower, "_vendor/") {
+		out.HasVendorModules = true
+	}
+	if lower == "package.json" {
+		out.HasPackageJSON = true
+	}
+	if lower == "package-lock.json" {
+		out.HasPackageLock = true
+	}
+	if lower == "pnpm-lock.yaml" {
+		out.HasPnpmLock = true
+	}
+	if lower == "yarn.lock" {
+		out.HasYarnLock = true
+	}
+	if lower == "postcss.config.js" || lower == "postcss.config.cjs" || lower == "postcss.config.mjs" {
+		out.HasPostCSS = true
+	}
+	if lower == "tailwind.config.js" || lower == "tailwind.config.cjs" || lower == "tailwind.config.mjs" {
+		out.HasTailwind = true
+	}
+	if strings.HasPrefix(lower, "node_modules/") {
+		out.HasNodeModules = true
+	}
+}
+
+func workspaceRootName(path string) string {
+	clean := filepath.ToSlash(strings.TrimSpace(path))
+	if clean == "" {
+		return ""
+	}
+	if idx := strings.IndexByte(clean, '/'); idx > 0 {
+		return clean[:idx]
+	}
+	return "root"
+}
+
 func readZipFile(f *zip.File, limit int64) ([]byte, error) {
 	fr, err := f.Open()
 	if err != nil {
@@ -763,7 +968,7 @@ func isHugoConfigFile(path string) bool {
 	if strings.HasPrefix(path, "config.") {
 		return true
 	}
-	if strings.HasPrefix(path, "config/_default/menus.") {
+	if strings.HasPrefix(path, "config/") {
 		return true
 	}
 	return false
@@ -807,10 +1012,11 @@ func inferContentTypeFromPath(path string) string {
 
 // extractHugoSection derives the Hugo section from a content file path.
 // Hugo sections correspond to the first-level directory under content/:
-//   content/posts/my-article/index.md → "posts"
-//   content/en/blog/hello.md          → "blog" (language prefix stripped)
-//   content/about/index.md            → "" (leaf bundle at root)
-//   content/my-page.md                → "" (root-level file)
+//
+//	content/posts/my-article/index.md → "posts"
+//	content/en/blog/hello.md          → "blog" (language prefix stripped)
+//	content/about/index.md            → "" (leaf bundle at root)
+//	content/my-page.md                → "" (root-level file)
 func extractHugoSection(path string) string {
 	// Strip "content/" prefix.
 	trimmed := strings.TrimPrefix(filepath.ToSlash(path), "content/")

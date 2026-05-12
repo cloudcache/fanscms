@@ -22,6 +22,7 @@ type Router struct {
 	db            *gorm.DB
 	tenants       *tenantCache
 	manifests     *manifestCache
+	accessRules   *accessRulesCache
 	backendProxy  *httputil.ReverseProxy
 	frontendProxy *httputil.ReverseProxy
 	httpClient    *http.Client
@@ -31,11 +32,12 @@ type Router struct {
 // New creates a Router with the given config and DB connection.
 func New(cfg Config, db *gorm.DB) *Router {
 	r := &Router{
-		cfg:        cfg,
-		db:         db,
-		tenants:    newTenantCache(cfg.Cache.TenantTTL),
-		manifests:  newManifestCache(cfg.PublicRoot, cfg.Cache.ManifestTTL),
-		httpClient: &http.Client{Timeout: cfg.AccessCheckTimeout},
+		cfg:         cfg,
+		db:          db,
+		tenants:     newTenantCache(cfg.Cache.TenantTTL),
+		manifests:   newManifestCache(cfg.PublicRoot, cfg.Cache.ManifestTTL),
+		accessRules: newAccessRulesCache(cfg.PublicRoot, cfg.Cache.ManifestTTL),
+		httpClient:  &http.Client{Timeout: cfg.AccessCheckTimeout},
 	}
 
 	// Backend reverse proxy (cms-server)
@@ -116,14 +118,32 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// being redirected to the platform.
 	// The platform domain's /login and /register are handled by Next.js (step 1).
 	switch p {
-	case "/login":
+	case "/login", "/_cms/login":
 		r.serveLoginPage(w, req, tenant)
 		return
-	case "/register":
+	case "/register", "/_cms/register":
 		r.serveRegisterPage(w, req, tenant)
 		return
-	case "/subscribe":
+	case "/subscribe", "/_cms/subscribe":
 		r.serveSubscribePage(w, req, tenant)
+		return
+	case "/_cms/recharge":
+		r.serveRechargePage(w, req, tenant)
+		return
+	case "/_cms/purchase":
+		r.servePurchasePage(w, req, tenant)
+		return
+	case "/_cms/account":
+		r.serveAccountPage(w, req, tenant)
+		return
+	case "/_cms/account/subscriptions":
+		r.serveAccountSubscriptionsPage(w, req, tenant)
+		return
+	case "/_cms/account/purchases":
+		r.serveAccountPurchasesPage(w, req, tenant)
+		return
+	case "/_cms/logout":
+		r.handleLogout(w, req)
 		return
 	}
 
@@ -172,11 +192,11 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 
 	// 7b. Protected page → access decision
+	rule := r.accessRules.getRule(tenant.Slug, p)
 	if r.checkAccess(req, accessCheckParams{
-		TenantID:          tenant.ID,
-		ContentID:         entry.ContentID,
-		RequiredTierLevel: entry.RequiredTierLevel,
-		HasPaidOnceBlocks: entry.HasPaidOnceBlocks,
+		TenantID:  tenant.ID,
+		RoutePath: p,
+		RuleID:    accessRuleID(rule),
 	}) {
 		// Subscriber / authorised → full content; fall back to public if missing.
 		if !r.tryServeRootFile(w, req, tenant.Slug, filepath.Join("protected", "full", p)) {
@@ -186,7 +206,7 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		// Not authorised → blur version; fall back to login redirect if missing.
 		if !r.tryServeRootFile(w, req, tenant.Slug, filepath.Join("protected", "blur", p)) {
 			if !r.tryServeRootFile(w, req, tenant.Slug, filepath.Join("public", p)) {
-				http.Redirect(w, req, "/login?next="+req.URL.Path, http.StatusFound)
+				http.Redirect(w, req, "/_cms/login?return_to="+req.URL.Path, http.StatusFound)
 			}
 		}
 	}
@@ -396,4 +416,3 @@ func hasFileExtension(p string) bool {
 
 // Ensure Router implements http.Handler.
 var _ http.Handler = (*Router)(nil)
-

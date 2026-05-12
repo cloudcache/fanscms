@@ -34,6 +34,7 @@ import (
 	"cms/internal/tenant"
 	"cms/internal/user"
 	"cms/internal/wallet"
+	"cms/internal/workspace"
 	"cms/pkg/middleware"
 	"cms/pkg/mq"
 	"cms/pkg/storage"
@@ -260,6 +261,8 @@ func main() {
 
 	// Per-tenant filesystem manager
 	tenantFS := tenantfs.NewManager(cfg.TenantData.TenantDataRoot, cfg.Template.ThemesDir)
+	workspaceService := workspace.NewService(db, tenantFS)
+	tenantService.SetWorkspaceBootstrapper(workspaceService.BootstrapTenantTx)
 
 	// Derive cookie domain for cross-subdomain auth (e.g. ".example.com").
 	ssgCookieDomain := ""
@@ -305,12 +308,27 @@ func main() {
 		buildPublisher = build.NewBuildPublisher(db, nil)
 		log.Println("RabbitMQ not configured — build publisher in no-op mode")
 	}
+	buildPublisher.SetWorkspaceService(workspaceService)
 
 	// Init handlers
 	authHandler := auth.NewAuthHandler(authService)
 	userHandler := user.NewUserHandler(userService, cfg.Security.BcryptCost)
-	contentHandler := content.NewContentHandler(db, buildPublisher)
-	markdownHandler := block.NewMarkdownHandler(markdownService)
+	contentHandler := content.NewContentHandler(db, buildPublisher, markdownService, workspaceService)
+	markdownHandler := block.NewMarkdownHandler(markdownService, func(ctx context.Context, tenantID uint64, reason string, contentIDs []uint64, revisionID *uint64) {
+		if buildPublisher == nil {
+			return
+		}
+		opts := []build.BuildOption{
+			build.WithContentIDs(contentIDs),
+		}
+		if revisionID != nil && *revisionID > 0 {
+			opts = append(opts,
+				build.WithWorkspaceRevision(*revisionID),
+				build.WithBuildInputMode(build.BuildInputModeOverlay),
+			)
+		}
+		buildPublisher.PublishBuild(ctx, tenantID, reason, opts...)
+	}, workspaceService)
 	mediaHandler := media.NewMediaHandler(mediaService, tenantService)
 	taxonomyHandler := taxonomy.NewTaxonomyHandler(taxonomyService, tenantService)
 	commentHandler := comment.NewCommentHandler(commentService)
@@ -318,7 +336,7 @@ func main() {
 	subscriptionHandler := subscription.NewHandler(subscriptionService, paymentRegistry)
 	renderHandler := render.NewRenderHandler(os.Getenv("INTERNAL_KEY"), db, ssgConfig)
 	themeManager := tmpl.NewThemeManager(cfg.Template.ThemesDir, cfg.Template.Theme)
-	themeHandler := tmpl.NewThemeHandler(themeManager, cfg.Template.ThemesDir, db, tenantFS)
+	themeHandler := tmpl.NewThemeHandler(themeManager, cfg.Template.ThemesDir, db, tenantFS, workspaceService)
 	auditHandler := audit.NewHandler(auditService)
 	siteConfigHandler := siteconfig.NewHandler(siteConfigService)
 	adminDashHandler := admin.NewAdminHandler(db)
@@ -327,6 +345,17 @@ func main() {
 	buildHandler := build.NewHandler(db, buildPublisher, cfg.Template.OutputDir)
 	webhookHandler := build.NewWebhookHandler(db, buildPublisher)
 	purchaseHandler := purchase.NewHandler(db)
+	workspaceHandler := workspace.NewHandler(db, workspaceService, func(ctx context.Context, tenantID uint64, revisionID uint64) (uint64, error) {
+		return buildPublisher.PublishBuild(
+			ctx,
+			tenantID,
+			"workspace_rollback",
+			build.WithWorkspaceRevision(revisionID),
+			build.WithBuildInputMode(build.BuildInputModeOverlay),
+			build.WithFullRebuild(),
+		)
+	})
+	workspaceHandler.SetPreviewJWTSecret(cfg.JWT.Secret)
 
 	// Wallet (灵 / Ling) system
 	walletService := wallet.NewService(db)
@@ -340,19 +369,31 @@ func main() {
 
 	// Wire wallet service into purchase and tenant handlers (P3: ling deduction).
 	purchaseHandler.SetWalletService(walletService)
+	purchaseHandler.SetPaymentRegistry(paymentRegistry)
 
 	// Creator system
 	creatorService := creator.NewCreatorService(db, tenantFS)
-	creatorHandler := creator.NewCreatorHandler(creatorService, contentService, markdownService, db, buildPublisher)
+	creatorHandler := creator.NewCreatorHandler(creatorService, contentService, markdownService, db, buildPublisher, workspaceService)
 	importService := importer.NewService(db, tenantService, buildPublisher, "./storage/imports", cfg.ContentFile.BasePath)
 	importService.SetTenantFS(tenantFS)
+	importService.SetWorkspaceService(workspaceService)
+	builderConfigPath := os.Getenv("CMS_BUILDER_CONFIG")
+	if strings.TrimSpace(builderConfigPath) == "" {
+		builderConfigPath = "config/builder.yaml"
+	}
+	if builderCfg, buildCfgErr := build.LoadBuilderConfig(builderConfigPath); buildCfgErr == nil && builderCfg != nil {
+		importService.SetBuilderHugoConfig(builderCfg.Build.Hugo)
+	} else if buildCfgErr != nil {
+		log.Printf("WARNING: failed to load builder config for importer capability checks: %v", buildCfgErr)
+	}
 	importHandler := importer.NewHandler(importService)
 
 	// Tenant / sub-site system
 	// Pass nil for caddy manager — cms-router now handles all tenant routing.
 	// Tenant handler's caddy operations (AddDomainBinding, RemoveDomain, etc.) will be silently skipped.
-	tenantHandler := tenant.NewHandler(tenantService, db, cfg.Template.ThemesDir, cfg.Server.PlatformDomain, markdownService, buildPublisher, featureGate, nil, tenantFS)
+	tenantHandler := tenant.NewHandler(tenantService, db, cfg.Template.ThemesDir, cfg.Server.PlatformDomain, markdownService, buildPublisher, featureGate, nil, tenantFS, workspaceService)
 	tenantHandler.SetWalletService(walletService)
+	tenantHandler.SetPaymentRegistry(paymentRegistry)
 
 	// Setup Gin
 	if cfg.Server.Mode == "release" {
@@ -371,6 +412,7 @@ func main() {
 	r.Use(middleware.RequestID())
 	r.Use(middleware.Logger())
 	r.Use(middleware.CORS())
+	workspaceHandler.RegisterPreviewSiteRoutes(r)
 
 	// Return JSON for unmatched routes instead of plain text
 	r.NoRoute(func(c *gin.Context) {
@@ -419,6 +461,7 @@ func main() {
 	creatorHandler.RegisterRoutes(authedGroup, creatorGroup, adminGroup)
 	importHandler.RegisterRoutes(creatorGroup, tenantHandler.RequireCapability)
 	buildHandler.RegisterRoutes(creatorGroup, adminGroup)
+	workspaceHandler.RegisterRoutes(creatorGroup, adminGroup)
 	webhookHandler.RegisterRoutes(publicGroup)
 	tenantHandler.RegisterRoutes(creatorGroup, publicGroup, adminGroup, authedGroup)
 	purchaseHandler.RegisterRoutes(creatorGroup, authedGroup, publicGroup)
@@ -459,7 +502,8 @@ func main() {
 
 		// Router access-check: determines if a visitor can see full (vs blur) content.
 		// Called by cms-router for protected pages.
-		// GET /api/v1/internal/router/access-check?tenant_id=X&content_id=Y
+		// Contract-only input:
+		//   GET /api/v1/internal/router/access-check?tenant_id=X&route_path=/posts/hello/&rule_id=route-...
 		// Headers: Authorization: Bearer {visitor_token}, X-Internal-Key: {key}
 		internal.GET("/router/access-check", func(c *gin.Context) {
 			// 1. Validate internal key
@@ -473,19 +517,37 @@ func main() {
 
 			// 2. Parse parameters
 			tenantIDStr := c.Query("tenant_id")
-			contentIDStr := c.Query("content_id")
-			if tenantIDStr == "" || contentIDStr == "" {
-				c.JSON(http.StatusBadRequest, gin.H{"allowed": false, "reason": "missing tenant_id or content_id"})
+			routePath := strings.TrimSpace(c.Query("route_path"))
+			ruleID := strings.TrimSpace(c.Query("rule_id"))
+			if tenantIDStr == "" {
+				c.JSON(http.StatusBadRequest, gin.H{"allowed": false, "reason": "missing tenant_id"})
 				return
 			}
 
-			var tenantID, contentID uint64
+			var tenantID uint64
 			if _, err := fmt.Sscanf(tenantIDStr, "%d", &tenantID); err != nil {
 				c.JSON(http.StatusBadRequest, gin.H{"allowed": false, "reason": "invalid tenant_id"})
 				return
 			}
-			if _, err := fmt.Sscanf(contentIDStr, "%d", &contentID); err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"allowed": false, "reason": "invalid content_id"})
+
+			if routePath == "" && ruleID == "" {
+				c.JSON(http.StatusBadRequest, gin.H{"allowed": false, "reason": "missing route locator"})
+				return
+			}
+
+			rule, ruleErr := resolveAccessRuleFromBuildOutput(db, cfg.Caddy.PublicRoot, tenantID, routePath, ruleID)
+			if ruleErr != nil && !os.IsNotExist(ruleErr) {
+				log.Printf("router access-check: load access rules failed tenant=%d route=%q rule=%q err=%v", tenantID, routePath, ruleID, ruleErr)
+			}
+			contentID := uint64(0)
+			hasContentID := false
+			if rule != nil && rule.ContentID > 0 {
+				contentID = rule.ContentID
+				hasContentID = true
+			}
+			ruleMode := accessRuleMode(rule)
+			if accessRuleAllowsAnonymous(rule) {
+				c.JSON(http.StatusOK, gin.H{"allowed": true, "reason": "public_rule"})
 				return
 			}
 
@@ -522,49 +584,51 @@ func main() {
 				return
 			}
 
-			// 6. One-time purchase check: if content has paid_once blocks
-			hasPaidOnce := c.Query("has_paid_once") == "true"
-			if hasPaidOnce {
-				var purchaseCount int64
-				db.Raw(`
-					SELECT COUNT(*) FROM content_purchases
-					WHERE tenant_id = ? AND content_id = ? AND user_id = ? AND status = 'completed'
-				`, tenantID, contentID, userID).Scan(&purchaseCount)
-				if purchaseCount > 0 {
-					c.JSON(http.StatusOK, gin.H{"allowed": true, "reason": "purchased"})
+			// 5.1 Explicit access-rule modes that do not require subscription checks.
+			switch ruleMode {
+			case "login_required":
+				if rule == nil || len(rule.Blocks) == 0 {
+					c.JSON(http.StatusOK, gin.H{"allowed": true, "reason": "login_required"})
 					return
 				}
 			}
 
-			// 7. Subscription + tier check
-			requiredTierStr := c.DefaultQuery("required_tier", "0")
-			var requiredTier uint64
-			fmt.Sscanf(requiredTierStr, "%d", &requiredTier)
-
-			if requiredTier == 0 {
-				// Generic subscription: any active subscription grants access
-				var activeCount int64
-				db.Raw(`
-					SELECT COUNT(*) FROM visitor_subscriptions
-					WHERE tenant_id = ? AND user_id = ? AND status = 'active'
-					  AND (expires_at IS NULL OR expires_at > NOW())
-				`, tenantID, userID).Scan(&activeCount)
-				if activeCount > 0 {
-					c.JSON(http.StatusOK, gin.H{"allowed": true, "reason": "active_subscription"})
-					return
+			snapshot := userAccessSnapshot{}
+			if rule != nil {
+				if hasContentID && (rule.PageAccess.SupportsPaidOnce || len(rule.Blocks) > 0 || ruleMode == "paid_once") {
+					var purchaseCount int64
+					db.Raw(`
+						SELECT COUNT(*) FROM content_purchases
+						WHERE tenant_id = ? AND content_id = ? AND user_id = ? AND status = 'completed'
+					`, tenantID, contentID, userID).Scan(&purchaseCount)
+					snapshot.HasPurchase = purchaseCount > 0
 				}
-			} else {
-				// Tier check: visitor's plan tier_level must >= required_tier
-				var qualifiedCount int64
-				db.Raw(`
-					SELECT COUNT(*) FROM visitor_subscriptions vs
-					JOIN visitor_plans vp ON vp.id = vs.plan_id
-					WHERE vs.tenant_id = ? AND vs.user_id = ? AND vs.status = 'active'
-					  AND (vs.expires_at IS NULL OR vs.expires_at > NOW())
-					  AND vp.tier_level >= ?
-				`, tenantID, userID, requiredTier).Scan(&qualifiedCount)
-				if qualifiedCount > 0 {
-					c.JSON(http.StatusOK, gin.H{"allowed": true, "reason": "tier_qualified"})
+				if ruleMode == "subscription_required" || ruleMode == "tier_required" || ruleMode == "mixed_blocks" || len(rule.Blocks) > 0 {
+					type subscriptionRow struct {
+						PlanID    uint64 `gorm:"column:plan_id"`
+						TierLevel uint   `gorm:"column:tier_level"`
+					}
+					var subscriptionRows []subscriptionRow
+					db.Raw(`
+						SELECT
+							vs.plan_id AS plan_id,
+							COALESCE(vp.tier_level, 0) AS tier_level
+						FROM visitor_subscriptions vs
+						LEFT JOIN visitor_plans vp ON vp.id = vs.plan_id
+						WHERE vs.tenant_id = ? AND vs.user_id = ? AND vs.status = 'active'
+						  AND (vs.expires_at IS NULL OR vs.expires_at > NOW())
+					`, tenantID, userID).Scan(&subscriptionRows)
+					snapshot.ActivePlanIDs = make(map[uint64]struct{}, len(subscriptionRows))
+					for _, row := range subscriptionRows {
+						snapshot.HasActiveSubscription = true
+						snapshot.ActivePlanIDs[row.PlanID] = struct{}{}
+						if row.TierLevel > snapshot.MaxTierLevel {
+							snapshot.MaxTierLevel = row.TierLevel
+						}
+					}
+				}
+				if decision := decideAccessFromRule(rule, snapshot); decision.Handled {
+					c.JSON(http.StatusOK, gin.H{"allowed": decision.Allowed, "reason": decision.Reason})
 					return
 				}
 			}

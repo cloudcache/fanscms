@@ -8,8 +8,9 @@ package build
 //
 //   1. ContentExport  — export DB content to plugin-specific file structure
 //   2. Plugin.Build   — the SSG engine (Hugo binary, or our Go engine)
-//   3. PostProcess    — paid content split (public blur / protected full)
-//   4. AtomicSwap     — promote staging → live
+//   3. LegacyPostProcess (legacy only) — compatibility HTML injection
+//   4. VariantSynthesis                — public blur / protected full
+//   5. AtomicSwap                      — promote staging → live
 //
 // The current Hugo plugin calls the hugo binary directly, giving 100%
 // theme compatibility.  The GoEngine plugin (existing SSGBuilder) remains
@@ -30,6 +31,8 @@ import (
 // build log stored in build_jobs.error_log.
 type LogSink func(line string)
 
+type BuildPhaseSink func(phase string)
+
 // ---------------------------------------------------------------------------
 // Plugin interface
 // ---------------------------------------------------------------------------
@@ -39,8 +42,9 @@ type LogSink func(line string)
 // The framework calls Build with a fully-populated BuildContext that contains
 // the exported content directory, theme path, data files, and output target.
 // The plugin owns only the "render templates → HTML" step; everything else
-// (tenant resolution, paid-content post-processing, atomic swap) is handled
-// by the framework.
+// (tenant resolution, variant synthesis, atomic swap) is handled by the
+// framework. Legacy HTML post-processing remains only for db_export_legacy
+// compatibility builds.
 type BuildPlugin interface {
 	// Name returns a short identifier used in logs and config ("hugo", "goengine").
 	Name() string
@@ -72,10 +76,13 @@ type PluginBuildContext struct {
 	ContentDir string
 
 	// ThemeDir is the absolute path to the active theme's layouts/assets.
-	// The plugin mounts this at ContentDir/themes/<name>/ or equivalent.
+	// The plugin mounts this at ContentDir/themes/<ThemeName>/ or equivalent.
+	// In workspace mode the mounted name is the stable overlay name "active",
+	// while ThemeDir still points at the tenant-selected physical theme source.
 	ThemeDir string
 
-	// ThemeName is the theme directory name (e.g. "pang", "hextra").
+	// ThemeName is the Hugo-visible mounted theme name.
+	// In workspace mode this is the stable overlay name "active".
 	ThemeName string
 
 	// OutputDir is where the plugin must write its HTML output.
@@ -101,6 +108,10 @@ type PluginBuildContext struct {
 	// Log receives real-time output lines from the plugin (stdout + stderr).
 	// May be nil — plugins must nil-check before calling.
 	Log LogSink
+
+	// Phase receives build lifecycle markers emitted by the framework.
+	// Used to synchronize workspace revision status transitions.
+	Phase BuildPhaseSink
 }
 
 // PluginBuildResult is returned by Plugin.Build.
@@ -112,6 +123,18 @@ type PluginBuildResult struct {
 	// These are shown in the tenant's build log.
 	Warnings []string
 
+	// TemplateMetrics is the plugin-reported template execution summary.
+	// For Hugo this is derived from --templateMetrics output.
+	TemplateMetrics []TemplateMetric
+
 	// Duration is the wall-clock time the plugin took.
 	Duration time.Duration
+}
+
+type TemplateMetric struct {
+	Template       string  `json:"template"`
+	TotalCount     int     `json:"total_count"`
+	CachedCount    int     `json:"cached_count"`
+	CachePotential int     `json:"cache_potential"`
+	PercentCached  float64 `json:"percent_cached"`
 }

@@ -14,8 +14,10 @@ import (
 	"cms/internal/block"
 	"cms/internal/build"
 	"cms/internal/caddy"
+	"cms/internal/payment"
 	"cms/internal/plangate"
 	tmpl "cms/internal/template"
+	"cms/internal/workspace"
 	"cms/pkg/middleware"
 	"cms/pkg/response"
 	"cms/pkg/tenantfs"
@@ -36,10 +38,12 @@ type Handler struct {
 	caddy          *caddy.Manager
 	tenantFS       *tenantfs.Manager
 	walletSvc      interface{} // *wallet.Service; stored as interface{} to avoid import cycle in this file
+	paymentReg     *payment.Registry
+	workspaceSvc   *workspace.Service
 }
 
 // NewHandler creates a new tenant handler.
-func NewHandler(service *Service, db *gorm.DB, themesDir, platformDomain string, markdownSvc *block.MarkdownService, buildPublisher *build.BuildPublisher, gate *plangate.Gate, caddyMgr *caddy.Manager, tfs *tenantfs.Manager) *Handler {
+func NewHandler(service *Service, db *gorm.DB, themesDir, platformDomain string, markdownSvc *block.MarkdownService, buildPublisher *build.BuildPublisher, gate *plangate.Gate, caddyMgr *caddy.Manager, tfs *tenantfs.Manager, workspaceSvc *workspace.Service) *Handler {
 	return &Handler{
 		service:        service,
 		db:             db,
@@ -50,7 +54,12 @@ func NewHandler(service *Service, db *gorm.DB, themesDir, platformDomain string,
 		gate:           gate,
 		caddy:          caddyMgr,
 		tenantFS:       tfs,
+		workspaceSvc:   workspaceSvc,
 	}
+}
+
+func (h *Handler) SetPaymentRegistry(registry *payment.Registry) {
+	h.paymentReg = registry
 }
 
 // gateError sends a 403 response with plan gate details.
@@ -317,6 +326,63 @@ func (h *Handler) GetSite(c *gin.Context) {
 	response.Success(c, tenant)
 }
 
+func (h *Handler) ensureWorkspaceEditable(c *gin.Context, tenantID uint64) bool {
+	if h.workspaceSvc == nil || tenantID == 0 {
+		return true
+	}
+	profile, err := h.workspaceSvc.LoadWorkspaceCapabilityProfile(c.Request.Context(), tenantID)
+	if err != nil {
+		response.InternalError(c, "读取 workspace 能力失败")
+		return false
+	}
+	if profile != nil && !profile.AllowsPlatformContentEditing() {
+		response.Forbidden(c, "当前导入站点为 site-locked workspace，仅允许预览、构建和发布")
+		return false
+	}
+	return true
+}
+
+func (h *Handler) bindSiteWorkspaceRevision(c *gin.Context, tenantID uint64) (*workspace.WorkspaceRevision, error) {
+	if h.workspaceSvc == nil || tenantID == 0 {
+		return nil, nil
+	}
+	editorID, ok := middleware.GetUserID(c)
+	if !ok {
+		return nil, nil
+	}
+	_, rev, err := h.workspaceSvc.CreateDraftRevisionForTenant(
+		c.Request.Context(),
+		tenantID,
+		workspace.RevisionSourceEditor,
+		&editorID,
+	)
+	if err != nil || rev == nil {
+		return rev, err
+	}
+	if err := h.workspaceSvc.SyncOverlaySiteConfig(c.Request.Context(), rev.ID, tenantID); err != nil {
+		return nil, err
+	}
+	return rev, nil
+}
+
+func (h *Handler) publishSiteWorkspaceBuild(ctx context.Context, tenantID uint64, reason string, rev *workspace.WorkspaceRevision) {
+	if h.buildPublisher == nil {
+		return
+	}
+	if rev != nil {
+		h.buildPublisher.PublishBuild(
+			ctx,
+			tenantID,
+			reason,
+			build.WithWorkspaceRevision(rev.ID),
+			build.WithBuildInputMode(build.BuildInputModeOverlay),
+			build.WithFullRebuild(),
+		)
+		return
+	}
+	h.buildPublisher.PublishBuild(ctx, tenantID, reason, build.WithFullRebuild())
+}
+
 // UpdateSite handles PUT /creator/site
 func (h *Handler) UpdateSite(c *gin.Context) {
 	tenant, ok := h.getTenant(c)
@@ -328,6 +394,9 @@ func (h *Handler) UpdateSite(c *gin.Context) {
 	var req UpdateSiteRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+	if !h.ensureWorkspaceEditable(c, tenant.ID) {
 		return
 	}
 
@@ -349,10 +418,14 @@ func (h *Handler) UpdateSite(c *gin.Context) {
 	}
 	h.decorateTenantQuickAccess(updated)
 
-	// Site meta changes affect global templates; trigger a full tenant rebuild.
-	if h.buildPublisher != nil {
-		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "site_update", build.WithFullRebuild())
+	rev, err := h.bindSiteWorkspaceRevision(c, tenant.ID)
+	if err != nil {
+		response.InternalError(c, "回写 workspace 站点配置失败: "+err.Error())
+		return
 	}
+
+	// Site meta changes affect global templates; trigger a full tenant rebuild.
+	h.publishSiteWorkspaceBuild(c.Request.Context(), tenant.ID, "site_update", rev)
 
 	response.Success(c, updated)
 }
@@ -367,6 +440,9 @@ func (h *Handler) UpdateDesign(c *gin.Context) {
 	var req UpdateDesignRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+	if !h.ensureWorkspaceEditable(c, tenant.ID) {
 		return
 	}
 
@@ -384,10 +460,14 @@ func (h *Handler) UpdateDesign(c *gin.Context) {
 		return
 	}
 
-	// Design changes (theme params/CSS) should be reflected on all pages.
-	if h.buildPublisher != nil {
-		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "design_update", build.WithFullRebuild())
+	rev, err := h.bindSiteWorkspaceRevision(c, tenant.ID)
+	if err != nil {
+		response.InternalError(c, "回写 workspace 站点配置失败: "+err.Error())
+		return
 	}
+
+	// Design changes (theme params/CSS) should be reflected on all pages.
+	h.publishSiteWorkspaceBuild(c.Request.Context(), tenant.ID, "design_update", rev)
 
 	h.decorateTenantQuickAccess(updated)
 	response.Success(c, updated)
@@ -405,6 +485,9 @@ func (h *Handler) UpdateNavigation(c *gin.Context) {
 		response.BadRequest(c, "请求参数无效: "+err.Error())
 		return
 	}
+	if !h.ensureWorkspaceEditable(c, tenant.ID) {
+		return
+	}
 
 	updated, err := h.service.UpdateNavigation(c.Request.Context(), tenant.ID, req.Navigation)
 	if err != nil {
@@ -412,10 +495,14 @@ func (h *Handler) UpdateNavigation(c *gin.Context) {
 		return
 	}
 
-	// Navigation is rendered in shared header partials; rebuild all pages.
-	if h.buildPublisher != nil {
-		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "navigation_update", build.WithFullRebuild())
+	rev, err := h.bindSiteWorkspaceRevision(c, tenant.ID)
+	if err != nil {
+		response.InternalError(c, "回写 workspace 站点配置失败: "+err.Error())
+		return
 	}
+
+	// Navigation is rendered in shared header partials; rebuild all pages.
+	h.publishSiteWorkspaceBuild(c.Request.Context(), tenant.ID, "navigation_update", rev)
 
 	h.decorateTenantQuickAccess(updated)
 	response.Success(c, updated)
@@ -434,14 +521,20 @@ func (h *Handler) UpdateMenus(c *gin.Context) {
 		response.BadRequest(c, "请求参数无效: "+err.Error())
 		return
 	}
+	if !h.ensureWorkspaceEditable(c, tenant.ID) {
+		return
+	}
 	updated, err := h.service.UpdateMenus(c.Request.Context(), tenant.ID, req.Menus)
 	if err != nil {
 		response.InternalError(c, "更新导航菜单失败")
 		return
 	}
-	if h.buildPublisher != nil {
-		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "menus_update", build.WithFullRebuild())
+	rev, err := h.bindSiteWorkspaceRevision(c, tenant.ID)
+	if err != nil {
+		response.InternalError(c, "回写 workspace 站点配置失败: "+err.Error())
+		return
 	}
+	h.publishSiteWorkspaceBuild(c.Request.Context(), tenant.ID, "menus_update", rev)
 	h.decorateTenantQuickAccess(updated)
 	response.Success(c, updated)
 }
@@ -458,6 +551,9 @@ func (h *Handler) UpdateSEO(c *gin.Context) {
 		response.BadRequest(c, "请求参数无效: "+err.Error())
 		return
 	}
+	if !h.ensureWorkspaceEditable(c, tenant.ID) {
+		return
+	}
 
 	updated, err := h.service.UpdateSEO(c.Request.Context(), tenant.ID, &req)
 	if err != nil {
@@ -465,10 +561,14 @@ func (h *Handler) UpdateSEO(c *gin.Context) {
 		return
 	}
 
-	// SEO fields are injected into page templates and metadata.
-	if h.buildPublisher != nil {
-		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "seo_update", build.WithFullRebuild())
+	rev, err := h.bindSiteWorkspaceRevision(c, tenant.ID)
+	if err != nil {
+		response.InternalError(c, "回写 workspace 站点配置失败: "+err.Error())
+		return
 	}
+
+	// SEO fields are injected into page templates and metadata.
+	h.publishSiteWorkspaceBuild(c.Request.Context(), tenant.ID, "seo_update", rev)
 
 	h.decorateTenantQuickAccess(updated)
 	response.Success(c, updated)
@@ -513,6 +613,9 @@ func (h *Handler) UpdateLocalization(c *gin.Context) {
 		gateError(c, result)
 		return
 	}
+	if !h.ensureWorkspaceEditable(c, tenant.ID) {
+		return
+	}
 
 	updated, err := h.service.UpdateLocalization(c.Request.Context(), tenant.ID, &req, multiLanguageAllowed)
 	if err != nil {
@@ -520,9 +623,12 @@ func (h *Handler) UpdateLocalization(c *gin.Context) {
 		return
 	}
 
-	if h.buildPublisher != nil {
-		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "localization_update", build.WithFullRebuild())
+	rev, err := h.bindSiteWorkspaceRevision(c, tenant.ID)
+	if err != nil {
+		response.InternalError(c, "回写 workspace 站点配置失败: "+err.Error())
+		return
 	}
+	h.publishSiteWorkspaceBuild(c.Request.Context(), tenant.ID, "localization_update", rev)
 
 	loc, err := h.service.GetLocalization(c.Request.Context(), updated.ID)
 	if err != nil {
@@ -1102,25 +1208,175 @@ func (h *Handler) getCreatorThemeDir(c *gin.Context) (layoutsDir string, ok bool
 	return layoutsDir, true
 }
 
+type creatorWorkspaceTemplateContext struct {
+	tenantID            uint64
+	slug                string
+	themeName           string
+	revisionID          uint64
+	overlayLayoutsDir   string
+	fallbackLayoutsDirs []string
+}
+
+func (h *Handler) getCreatorWorkspaceTemplateContext(c *gin.Context) (*creatorWorkspaceTemplateContext, bool) {
+	tenant, ok := h.getTenant(c)
+	if !ok {
+		return nil, false
+	}
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return nil, false
+	}
+	if h.workspaceSvc == nil || h.tenantFS == nil {
+		response.InternalError(c, "workspace 模板编辑不可用")
+		return nil, false
+	}
+	profile, err := h.workspaceSvc.LoadWorkspaceCapabilityProfile(c.Request.Context(), tenant.ID)
+	if err != nil {
+		response.InternalError(c, "读取 workspace 能力失败")
+		return nil, false
+	}
+	if profile != nil && !profile.AllowsPlatformContentEditing() {
+		response.Forbidden(c, "当前导入站点为 site-locked workspace，仅允许预览、构建和发布")
+		return nil, false
+	}
+	_, rev, err := h.workspaceSvc.CreateDraftRevisionForTenant(c.Request.Context(), tenant.ID, workspace.RevisionSourceEditor, &userID)
+	if err != nil || rev == nil {
+		response.InternalError(c, "创建 workspace draft revision 失败")
+		return nil, false
+	}
+	if _, err := h.tenantFS.EnsureWorkspaceRevisionDirs(tenant.Slug, rev.ID); err != nil {
+		response.InternalError(c, "初始化 workspace revision 目录失败")
+		return nil, false
+	}
+	themeName := tenant.ThemeName
+	if themeName == "" {
+		themeName = "default"
+	}
+	ctx := &creatorWorkspaceTemplateContext{
+		tenantID:          tenant.ID,
+		slug:              tenant.Slug,
+		themeName:         themeName,
+		revisionID:        rev.ID,
+		overlayLayoutsDir: filepath.Join(h.tenantFS.WorkspaceSourceDir(tenant.Slug, rev.ID), "overlay", "layouts"),
+	}
+	fallbacks := []string{}
+	if rev.ParentRevisionID != nil && *rev.ParentRevisionID > 0 {
+		parentRoot := h.tenantFS.WorkspaceSourceDir(tenant.Slug, *rev.ParentRevisionID)
+		fallbacks = append(fallbacks,
+			filepath.Join(parentRoot, "overlay", "layouts"),
+			filepath.Join(parentRoot, "base", "layouts"),
+		)
+	}
+	fallbacks = append(fallbacks, h.tenantFS.LayoutsPath(tenant.Slug, themeName))
+	ctx.fallbackLayoutsDirs = uniqueTemplateDirs(fallbacks)
+	return ctx, true
+}
+
+func collectWorkspaceTemplateFiles(overlayDir string, fallbacks ...string) ([]string, error) {
+	seen := map[string]struct{}{}
+	files := []string{}
+	for _, root := range append([]string{overlayDir}, fallbacks...) {
+		root = strings.TrimSpace(root)
+		if root == "" {
+			continue
+		}
+		info, err := os.Stat(root)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		if err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+			if err != nil {
+				return err
+			}
+			if info.IsDir() {
+				return nil
+			}
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			rel = filepath.ToSlash(rel)
+			if _, ok := seen[rel]; ok {
+				return nil
+			}
+			seen[rel] = struct{}{}
+			files = append(files, rel)
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
+	sort.Strings(files)
+	return files, nil
+}
+
+func readWorkspaceTemplateFile(relPath, overlayDir string, fallbacks ...string) ([]byte, error) {
+	relPath = filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(relPath), "/"))
+	if relPath == "" {
+		return nil, os.ErrNotExist
+	}
+	for _, root := range append([]string{overlayDir}, fallbacks...) {
+		root = strings.TrimSpace(root)
+		if root == "" {
+			continue
+		}
+		absPath := filepath.Join(root, filepath.FromSlash(relPath))
+		if !strings.HasPrefix(filepath.Clean(absPath), filepath.Clean(root)) {
+			return nil, os.ErrPermission
+		}
+		data, err := os.ReadFile(absPath)
+		if err == nil {
+			return data, nil
+		}
+		if !os.IsNotExist(err) {
+			return nil, err
+		}
+	}
+	return nil, os.ErrNotExist
+}
+
+func writeWorkspaceTemplateFile(overlayLayoutsDir, relPath, content string) error {
+	overlayLayoutsDir = strings.TrimSpace(overlayLayoutsDir)
+	relPath = filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(relPath), "/"))
+	if overlayLayoutsDir == "" || relPath == "" {
+		return os.ErrInvalid
+	}
+	absPath := filepath.Join(overlayLayoutsDir, filepath.FromSlash(relPath))
+	if !strings.HasPrefix(filepath.Clean(absPath), filepath.Clean(overlayLayoutsDir)) {
+		return os.ErrPermission
+	}
+	if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(absPath, []byte(content), 0o644)
+}
+
+func uniqueTemplateDirs(paths []string) []string {
+	seen := map[string]struct{}{}
+	out := make([]string, 0, len(paths))
+	for _, root := range paths {
+		root = strings.TrimSpace(root)
+		if root == "" {
+			continue
+		}
+		if _, ok := seen[root]; ok {
+			continue
+		}
+		seen[root] = struct{}{}
+		out = append(out, root)
+	}
+	return out
+}
+
 // ListTemplateFiles handles GET /creator/templates/tree
 func (h *Handler) ListTemplateFiles(c *gin.Context) {
-	layoutsDir, ok := h.getCreatorThemeDir(c)
+	ctx, ok := h.getCreatorWorkspaceTemplateContext(c)
 	if !ok {
 		return
 	}
 
-	var files []string
-	err := filepath.Walk(layoutsDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		if info.IsDir() {
-			return nil
-		}
-		rel, _ := filepath.Rel(layoutsDir, path)
-		files = append(files, rel)
-		return nil
-	})
+	files, err := collectWorkspaceTemplateFiles(ctx.overlayLayoutsDir, ctx.fallbackLayoutsDirs...)
 	if err != nil {
 		response.InternalError(c, "遍历模板目录失败")
 		return
@@ -1130,7 +1386,7 @@ func (h *Handler) ListTemplateFiles(c *gin.Context) {
 
 // ReadCreatorTemplate handles GET /creator/templates/*path
 func (h *Handler) ReadCreatorTemplate(c *gin.Context) {
-	layoutsDir, ok := h.getCreatorThemeDir(c)
+	ctx, ok := h.getCreatorWorkspaceTemplateContext(c)
 	if !ok {
 		return
 	}
@@ -1141,13 +1397,7 @@ func (h *Handler) ReadCreatorTemplate(c *gin.Context) {
 		return
 	}
 
-	absPath := filepath.Join(layoutsDir, relPath)
-	if !strings.HasPrefix(filepath.Clean(absPath), filepath.Clean(layoutsDir)) {
-		response.Forbidden(c, "非法路径")
-		return
-	}
-
-	data, err := os.ReadFile(absPath)
+	data, err := readWorkspaceTemplateFile(relPath, ctx.overlayLayoutsDir, ctx.fallbackLayoutsDirs...)
 	if err != nil {
 		response.NotFound(c, "模板文件不存在: "+relPath)
 		return
@@ -1167,40 +1417,9 @@ func (h *Handler) WriteCreatorTemplate(c *gin.Context) {
 		return
 	}
 
-	themeName := tenant.ThemeName
-	if themeName == "" {
-		themeName = "default"
-	}
-
-	// Ensure tenant has their own copy of the theme before writing (CoW).
-	// Source is always the platform themes directory.
-	if h.tenantFS != nil {
-		if !h.tenantFS.HasTenantTheme(tenant.Slug, themeName) {
-			srcDir := h.tenantFS.PlatformThemeDir(themeName)
-			if err := h.tenantFS.InstallTheme(tenant.Slug, themeName, srcDir, false); err != nil {
-				response.InternalError(c, "初始化租户主题目录失败: "+err.Error())
-				return
-			}
-		}
-		// Write target is always tenant's own dir
-	}
-
-	var layoutsDir string
-	if h.tenantFS != nil {
-		layoutsDir = filepath.Join(h.tenantFS.TenantThemeDir(tenant.Slug, themeName), "layouts")
-	} else {
-		layoutsDir = filepath.Join(h.themesDir, themeName, "layouts")
-	}
-
 	relPath := strings.TrimPrefix(c.Param("path"), "/")
 	if relPath == "" {
 		response.BadRequest(c, "模板路径不能为空")
-		return
-	}
-
-	absPath := filepath.Join(layoutsDir, relPath)
-	if !strings.HasPrefix(filepath.Clean(absPath), filepath.Clean(layoutsDir)) {
-		response.Forbidden(c, "非法路径")
 		return
 	}
 
@@ -1212,12 +1431,11 @@ func (h *Handler) WriteCreatorTemplate(c *gin.Context) {
 		return
 	}
 
-	if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
-		response.InternalError(c, "创建目录失败")
+	ctx, ok := h.getCreatorWorkspaceTemplateContext(c)
+	if !ok {
 		return
 	}
-
-	if err := os.WriteFile(absPath, []byte(body.Content), 0o644); err != nil {
+	if err := writeWorkspaceTemplateFile(ctx.overlayLayoutsDir, relPath, body.Content); err != nil {
 		response.InternalError(c, "保存模板失败")
 		return
 	}
@@ -1226,6 +1444,8 @@ func (h *Handler) WriteCreatorTemplate(c *gin.Context) {
 	// page picks up the change, not just recently-modified content.
 	if h.buildPublisher != nil {
 		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "template_edit",
+			build.WithWorkspaceRevision(ctx.revisionID),
+			build.WithBuildInputMode(build.BuildInputModeOverlay),
 			build.WithFullRebuild())
 	}
 

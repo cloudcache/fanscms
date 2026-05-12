@@ -80,10 +80,10 @@ type PostProcessOptions struct {
 
 // PostProcessReport summarises what was modified.
 type PostProcessReport struct {
-	FilesScanned      int `json:"files_scanned"`
-	CreditsInjected   int `json:"credits_injected"`
-	NoticesInjected   int `json:"notices_injected"`
-	AuthBarsInjected  int `json:"auth_bars_injected"`
+	FilesScanned         int `json:"files_scanned"`
+	CreditsInjected      int `json:"credits_injected"`
+	NoticesInjected      int `json:"notices_injected"`
+	AuthBarsInjected     int `json:"auth_bars_injected"`
 	CSSFrameworkInjected int `json:"css_framework_injected"`
 }
 
@@ -458,14 +458,14 @@ func DefaultAuthBarHTML(platformURL string) string {
 @media(prefers-color-scheme:dark){.cms-ab-dd a,.cms-ab-dd button{color:#999}.cms-ab-dd a:hover,.cms-ab-dd button:hover{color:#e0e0e0;background:#333}}
 .cms-ab-dd hr{border:none;border-top:1px solid #e6e6e6;margin:4px 0}
 </style>
-<a href="/subscribe" class="cms-ab-subscribe cms-ab-guest" data-i18n="subscribe"></a>
-<a href="/login" class="cms-ab-guest" data-i18n="login"></a>
-<a href="/register" class="cms-ab-guest" data-i18n="register"></a>
+<a href="/_cms/subscribe" class="cms-ab-subscribe cms-ab-guest" data-i18n="subscribe"></a>
+<a href="/_cms/login" class="cms-ab-guest" data-i18n="login"></a>
+<a href="/_cms/register" class="cms-ab-guest" data-i18n="register"></a>
 <span class="cms-ab-menu cms-ab-authed" style="display:none">
 <span class="cms-ab-name" id="cms-ab-name"></span>
 <span class="cms-ab-dd">
 <a href="` + safeURL + `/creator" data-i18n="creator_center"></a>
-<a href="/subscribe" data-i18n="topup"></a>
+<a href="/_cms/subscribe" data-i18n="topup"></a>
 <hr>
 <button data-i18n="logout" id="cms-ab-logout"></button>
 </span>

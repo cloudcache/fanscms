@@ -1,0 +1,160 @@
+package build
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"cms/internal/render"
+)
+
+func TestExportContentPrefersLogicalPathAndBundleKind(t *testing.T) {
+	t.Parallel()
+
+	wd := t.TempDir()
+	contentBase := t.TempDir()
+	blockPath := filepath.Join(contentBase, "blocks", "post.md")
+	if err := os.MkdirAll(filepath.Dir(blockPath), 0o755); err != nil {
+		t.Fatalf("mkdir block dir: %v", err)
+	}
+	if err := os.WriteFile(blockPath, []byte("hello world"), 0o644); err != nil {
+		t.Fatalf("write block: %v", err)
+	}
+
+	record := render.ContentRecord{
+		ID:            42,
+		Title:         "Hello",
+		Slug:          "hello",
+		Type:          "post",
+		Status:        "published",
+		Language:      "en",
+		BlockFilePath: filepath.Join("blocks", "post.md"),
+		LogicalPath:   "posts/hello.md",
+		BundleKind:    "regular",
+		SectionPath:   "posts",
+	}
+
+	if err := exportContent(wd, contentBase, record); err != nil {
+		t.Fatalf("exportContent: %v", err)
+	}
+
+	target := filepath.Join(wd, "content", "posts", "hello.md")
+	body, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("read exported file: %v", err)
+	}
+	text := string(body)
+	if !strings.Contains(text, "title: Hello") || !strings.Contains(text, "slug: hello") || !strings.Contains(text, "hello world") {
+		t.Fatalf("unexpected exported markdown:\n%s", text)
+	}
+}
+
+func TestExportToHugoSkipsDuplicatingBaseContentDuringImportExecute(t *testing.T) {
+	t.Parallel()
+
+	wd := t.TempDir()
+	contentBase := t.TempDir()
+	baseContentDir := t.TempDir()
+	blockPath := filepath.Join(contentBase, "blocks", "post.md")
+	if err := os.MkdirAll(filepath.Dir(blockPath), 0o755); err != nil {
+		t.Fatalf("mkdir block dir: %v", err)
+	}
+	if err := os.WriteFile(blockPath, []byte("hello world"), 0o644); err != nil {
+		t.Fatalf("write block: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(baseContentDir, "posts"), 0o755); err != nil {
+		t.Fatalf("mkdir base content dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(baseContentDir, "posts", "hello.md"), []byte("---\ntitle: Hello\n---\nbase\n"), 0o644); err != nil {
+		t.Fatalf("write base content: %v", err)
+	}
+
+	revisionID := uint64(88)
+	record := render.ContentRecord{
+		ID:                  42,
+		Title:               "Hello",
+		Slug:                "hello",
+		Type:                "post",
+		Status:              "published",
+		Language:            "en",
+		BlockFilePath:       filepath.Join("blocks", "post.md"),
+		LogicalPath:         "posts/hello.md",
+		BundleKind:          "regular",
+		SectionPath:         "posts",
+		WorkspaceRevisionID: &revisionID,
+	}
+
+	if err := ExportToHugo(ExportOptions{
+		WorkDir:                    wd,
+		ContentBase:                contentBase,
+		Contents:                   []render.ContentRecord{record},
+		BuildReason:                "import_execute",
+		CurrentWorkspaceRevisionID: &revisionID,
+		BaseContentDir:             baseContentDir,
+	}); err != nil {
+		t.Fatalf("ExportToHugo: %v", err)
+	}
+
+	target := filepath.Join(wd, "content", "posts", "hello.md")
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatalf("expected overlay export to skip duplicate base content, stat err=%v", err)
+	}
+}
+
+func TestExportToHugoSkipsConfigAndHomeDuringImportExecuteWhenBaseExists(t *testing.T) {
+	t.Parallel()
+
+	wd := t.TempDir()
+	baseContentDir := t.TempDir()
+	baseConfigDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(baseConfigDir, "hugo.yaml"), []byte("baseURL: https://example.com/\n"), 0o644); err != nil {
+		t.Fatalf("write base config: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(baseContentDir, "_index.md"), []byte("---\ntitle: Base Home\n---\n"), 0o644); err != nil {
+		t.Fatalf("write base home: %v", err)
+	}
+
+	if err := ExportToHugo(ExportOptions{
+		WorkDir:        wd,
+		BuildReason:    "import_execute",
+		BaseContentDir: baseContentDir,
+		BaseConfigDir:  baseConfigDir,
+	}); err != nil {
+		t.Fatalf("ExportToHugo: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(wd, "config.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("expected generated config to be skipped when base config exists, stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wd, "content", "_index.md")); !os.IsNotExist(err) {
+		t.Fatalf("expected synthetic home to be skipped when base home exists, stat err=%v", err)
+	}
+}
+
+func TestExportToHugoSkipsConfigSynthesisWhenBaseRootConfigExists(t *testing.T) {
+	t.Parallel()
+
+	wd := t.TempDir()
+	baseRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(baseRoot, "config.toml"), []byte("baseURL = \"https://imported.example.com/\"\n"), 0o644); err != nil {
+		t.Fatalf("write root config: %v", err)
+	}
+
+	if err := ExportToHugo(ExportOptions{
+		WorkDir:        wd,
+		BuildReason:    "import_execute",
+		BaseSourceDir:  baseRoot,
+		BaseContentDir: filepath.Join(baseRoot, "content"),
+		BaseConfigDir:  filepath.Join(baseRoot, "config"),
+	}); err != nil {
+		t.Fatalf("ExportToHugo: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(wd, "config.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("expected generated root config to be skipped when base root config exists, stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wd, "config", "_default", "hugo.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("expected config/_default synthesis to be skipped when base root config exists, stat err=%v", err)
+	}
+}

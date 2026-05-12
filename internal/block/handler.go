@@ -1,11 +1,13 @@
 package block
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"cms/internal/workspace"
 	"cms/pkg/middleware"
 	"cms/pkg/response"
 
@@ -20,12 +22,14 @@ type SaveMarkdownRequest struct {
 
 // MarkdownHandler holds HTTP handlers for markdown endpoints.
 type MarkdownHandler struct {
-	svc *MarkdownService
+	svc          *MarkdownService
+	publishBuild func(ctx context.Context, tenantID uint64, reason string, contentIDs []uint64, revisionID *uint64)
+	workspaceSvc *workspace.Service
 }
 
 // NewMarkdownHandler creates a new MarkdownHandler.
-func NewMarkdownHandler(svc *MarkdownService) *MarkdownHandler {
-	return &MarkdownHandler{svc: svc}
+func NewMarkdownHandler(svc *MarkdownService, publishBuild func(context.Context, uint64, string, []uint64, *uint64), workspaceSvc *workspace.Service) *MarkdownHandler {
+	return &MarkdownHandler{svc: svc, publishBuild: publishBuild, workspaceSvc: workspaceSvc}
 }
 
 // resolveContentID converts an ID string (numeric or UUID) to numeric content ID.
@@ -98,6 +102,9 @@ func (h *MarkdownHandler) SaveMarkdown(c *gin.Context) {
 		response.Unauthorized(c, "user not authenticated")
 		return
 	}
+	if !h.ensureWorkspaceEditable(c, contentID) {
+		return
+	}
 
 	if err := h.svc.SaveMarkdown(c.Request.Context(), contentID, editorID, req.Content, req.AutoSave); err != nil {
 		if err.Error() == "content not found" {
@@ -106,6 +113,33 @@ func (h *MarkdownHandler) SaveMarkdown(c *gin.Context) {
 		}
 		response.InternalError(c, "failed to save markdown")
 		return
+	}
+	rev, err := h.bindContentWorkspaceRevision(c, contentID, editorID)
+	if err != nil {
+		response.InternalError(c, "failed to bind workspace revision")
+		return
+	}
+	if rev != nil && h.workspaceSvc != nil {
+		if syncErr := h.workspaceSvc.SyncOverlayContent(c.Request.Context(), rev.ID, contentID, req.Content); syncErr != nil {
+			response.InternalError(c, "failed to sync workspace overlay")
+			return
+		}
+	}
+
+	if !req.AutoSave && h.publishBuild != nil {
+		var row struct {
+			TenantID uint64 `gorm:"column:tenant_id"`
+			Status   string `gorm:"column:status"`
+		}
+		if err := h.svc.db.Table("contents").Select("tenant_id, status").Where("id = ?", contentID).Scan(&row).Error; err == nil {
+			if row.TenantID > 0 && row.Status == "published" {
+				var revisionID *uint64
+				if rev != nil {
+					revisionID = &rev.ID
+				}
+				h.publishBuild(c.Request.Context(), row.TenantID, "markdown_save", []uint64{contentID}, revisionID)
+			}
+		}
 	}
 
 	response.Success(c, nil)
@@ -126,6 +160,9 @@ func (h *MarkdownHandler) UploadImage(c *gin.Context) {
 		return
 	}
 	defer file.Close()
+	if !h.ensureWorkspaceEditable(c, contentID) {
+		return
+	}
 
 	url, err := h.svc.UploadImage(c.Request.Context(), contentID, file, header)
 	if err != nil {
@@ -192,4 +229,58 @@ func (h *MarkdownHandler) GetPublicMarkdown(c *gin.Context) {
 	}
 
 	response.Success(c, gin.H{"content": filtered})
+}
+
+func (h *MarkdownHandler) bindContentWorkspaceRevision(c *gin.Context, contentID, editorID uint64) (*workspace.WorkspaceRevision, error) {
+	if h.workspaceSvc == nil || h.svc == nil || h.svc.db == nil || contentID == 0 {
+		return nil, nil
+	}
+	var row struct {
+		TenantID uint64 `gorm:"column:tenant_id"`
+	}
+	if err := h.svc.db.Table("contents").Select("tenant_id").Where("id = ?", contentID).Scan(&row).Error; err != nil {
+		return nil, err
+	}
+	if row.TenantID == 0 {
+		return nil, nil
+	}
+	_, rev, err := h.workspaceSvc.CreateDraftRevisionForTenant(
+		c.Request.Context(),
+		row.TenantID,
+		workspace.RevisionSourceEditor,
+		&editorID,
+	)
+	if err != nil || rev == nil {
+		return nil, err
+	}
+	if err := h.svc.db.Table("contents").Where("id = ?", contentID).Update("workspace_revision_id", rev.ID).Error; err != nil {
+		return nil, err
+	}
+	return rev, nil
+}
+
+func (h *MarkdownHandler) ensureWorkspaceEditable(c *gin.Context, contentID uint64) bool {
+	if h.workspaceSvc == nil || h.svc == nil || h.svc.db == nil || contentID == 0 {
+		return true
+	}
+	var row struct {
+		TenantID uint64 `gorm:"column:tenant_id"`
+	}
+	if err := h.svc.db.Table("contents").Select("tenant_id").Where("id = ?", contentID).Scan(&row).Error; err != nil {
+		response.InternalError(c, "读取 workspace 能力失败")
+		return false
+	}
+	if row.TenantID == 0 {
+		return true
+	}
+	profile, err := h.workspaceSvc.LoadWorkspaceCapabilityProfile(c.Request.Context(), row.TenantID)
+	if err != nil {
+		response.InternalError(c, "读取 workspace 能力失败")
+		return false
+	}
+	if profile != nil && !profile.AllowsPlatformContentEditing() {
+		response.Forbidden(c, "当前导入站点为 site-locked workspace，仅允许预览、构建和发布")
+		return false
+	}
+	return true
 }

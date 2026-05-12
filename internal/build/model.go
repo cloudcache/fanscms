@@ -9,47 +9,52 @@ import (
 
 // BuildJob is the GORM model for the build_jobs table.
 type BuildJob struct {
-	ID           uint64     `gorm:"primaryKey;autoIncrement" json:"id"`
-	TenantID     uint64     `gorm:"not null" json:"tenant_id"`
-	Status       string     `gorm:"type:varchar(20);default:'queued'" json:"status"`
-	Priority     uint8      `gorm:"not null;default:5" json:"priority"`
-	Reason       string     `gorm:"type:varchar(64);not null" json:"reason"`
-	GitMode      string     `gorm:"type:varchar(10);default:'local'" json:"git_mode"`
-	CommitHash   *string    `gorm:"type:varchar(40)" json:"commit_hash,omitempty"`
-	GitRepoURL   *string    `gorm:"type:varchar(512)" json:"git_repo_url,omitempty"`
-	GitBranch    *string    `gorm:"type:varchar(128)" json:"git_branch,omitempty"`
-	ContentIDs   UintSlice  `gorm:"type:json" json:"content_ids"`
-	FullRebuild  bool       `gorm:"default:false" json:"full_rebuild"`
-	WorkerID     *string    `gorm:"type:varchar(128)" json:"worker_id,omitempty"`
-	StartedAt    *time.Time `json:"started_at,omitempty"`
-	FinishedAt   *time.Time `json:"finished_at,omitempty"`
-	DurationMs   *uint      `json:"duration_ms,omitempty"`
-	PagesBuilt   uint       `gorm:"default:0" json:"pages_built"`
-	OutputCommit *string    `gorm:"type:varchar(40)" json:"output_commit,omitempty"`
-	ErrorLog     *string    `gorm:"type:text" json:"error_log,omitempty"`
+	ID                  uint64     `gorm:"primaryKey;autoIncrement" json:"id"`
+	TenantID            uint64     `gorm:"not null" json:"tenant_id"`
+	Status              string     `gorm:"type:varchar(20);default:'queued'" json:"status"`
+	Priority            uint8      `gorm:"not null;default:5" json:"priority"`
+	Reason              string     `gorm:"type:varchar(64);not null" json:"reason"`
+	GitMode             string     `gorm:"type:varchar(10);default:'local'" json:"git_mode"`
+	CommitHash          *string    `gorm:"type:varchar(40)" json:"commit_hash,omitempty"`
+	GitRepoURL          *string    `gorm:"type:varchar(512)" json:"git_repo_url,omitempty"`
+	GitBranch           *string    `gorm:"type:varchar(128)" json:"git_branch,omitempty"`
+	WorkspaceRevisionID *uint64    `json:"workspace_revision_id,omitempty"`
+	BuildInputMode      *string    `gorm:"type:varchar(32)" json:"build_input_mode,omitempty"`
+	ManifestVersion     *int       `json:"manifest_version,omitempty"`
+	WorkspaceHash       *string    `gorm:"type:varchar(128)" json:"workspace_hash,omitempty"`
+	ContentIDs          UintSlice  `gorm:"type:json" json:"content_ids"`
+	FullRebuild         bool       `gorm:"default:false" json:"full_rebuild"`
+	WorkerID            *string    `gorm:"type:varchar(128)" json:"worker_id,omitempty"`
+	StartedAt           *time.Time `json:"started_at,omitempty"`
+	FinishedAt          *time.Time `json:"finished_at,omitempty"`
+	DurationMs          *uint      `json:"duration_ms,omitempty"`
+	PagesBuilt          uint       `gorm:"default:0" json:"pages_built"`
+	OutputCommit        *string    `gorm:"type:varchar(40)" json:"output_commit,omitempty"`
+	ErrorLog            *string    `gorm:"type:text" json:"error_log,omitempty"`
 	// DiagnosticsJSON — pre/post-build diagnostic report (JSON).
 	// Captures: which fallback layers fired, empty pages detected,
 	// missing translations, unreachable menu items, etc.
 	// See docs/theme-fallback-architecture.md §4–§7.
-	DiagnosticsJSON *string `gorm:"type:text;column:diagnostics_json" json:"diagnostics_json,omitempty"`
-	ErrorFile    *string    `gorm:"type:varchar(255)" json:"error_file,omitempty"`
-	ErrorLine    *uint      `json:"error_line,omitempty"`
-	RetryCount   uint8      `gorm:"default:0" json:"retry_count"`
-	MaxRetry     uint8      `gorm:"default:3" json:"max_retry"`
-	CreatedAt    time.Time  `json:"created_at"`
-	UpdatedAt    time.Time  `json:"updated_at"`
+	DiagnosticsJSON   *string   `gorm:"type:text;column:diagnostics_json" json:"diagnostics_json,omitempty"`
+	RenderSummaryJSON *string   `gorm:"type:json;column:render_summary_json" json:"render_summary_json,omitempty"`
+	ErrorFile         *string   `gorm:"type:varchar(255)" json:"error_file,omitempty"`
+	ErrorLine         *uint     `json:"error_line,omitempty"`
+	RetryCount        uint8     `gorm:"default:0" json:"retry_count"`
+	MaxRetry          uint8     `gorm:"default:3" json:"max_retry"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
 }
 
 func (BuildJob) TableName() string { return "build_jobs" }
 
 // BuildNotification is the GORM model for the build_notifications table.
 type BuildNotification struct {
-	ID        uint64             `gorm:"primaryKey;autoIncrement" json:"id"`
-	TenantID  uint64             `gorm:"not null" json:"tenant_id"`
-	BuildID   uint64             `gorm:"not null" json:"build_id"`
-	Type      string             `gorm:"type:varchar(20)" json:"type"`
-	Title     string             `gorm:"type:varchar(255);not null" json:"title"`
-	Detail    *string            `gorm:"type:text" json:"detail,omitempty"`
+	ID       uint64  `gorm:"primaryKey;autoIncrement" json:"id"`
+	TenantID uint64  `gorm:"not null" json:"tenant_id"`
+	BuildID  uint64  `gorm:"not null" json:"build_id"`
+	Type     string  `gorm:"type:varchar(20)" json:"type"`
+	Title    string  `gorm:"type:varchar(255);not null" json:"title"`
+	Detail   *string `gorm:"type:text" json:"detail,omitempty"`
 	// ErrorDetail holds structured error information for failure notifications.
 	// Stored as JSON in the DB; the frontend uses it to render actionable error
 	// cards with file:line links into the template editor.
@@ -123,4 +128,7 @@ const (
 	StatusFailed    = "failed"
 	StatusCancelled = "cancelled"
 	StatusMQFailed  = "mq_failed"
+
+	BuildInputModeLegacy  = "db_export_legacy"
+	BuildInputModeOverlay = "workspace_overlay"
 )

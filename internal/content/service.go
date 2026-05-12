@@ -112,6 +112,10 @@ func (s *ContentService) Create(req CreateContentRequest, authorID uint64, tenan
 		raw := string(req.AccessPolicy)
 		content.AccessPolicy = &raw
 	}
+	if len(req.PricingRule) > 0 {
+		raw := string(req.PricingRule)
+		content.PricingRule = &raw
+	}
 
 	if err := s.repo.Create(content); err != nil {
 		return nil, fmt.Errorf("failed to create content: %w", err)
@@ -220,6 +224,10 @@ func (s *ContentService) Update(content *Content, req UpdateContentRequest, edit
 	if len(req.AccessPolicy) > 0 {
 		raw := string(req.AccessPolicy)
 		content.AccessPolicy = &raw
+	}
+	if len(req.PricingRule) > 0 {
+		raw := string(req.PricingRule)
+		content.PricingRule = &raw
 	}
 
 	// Bump version.

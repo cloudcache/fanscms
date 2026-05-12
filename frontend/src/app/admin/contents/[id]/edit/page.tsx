@@ -3,10 +3,11 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
-import ReactMarkdown from 'react-markdown';
 import { api } from '@/lib/api';
 import type { Content, Category, Tag, ContentVersion, VisitorPlan, ApiResponse } from '@/types';
 import MarkdownEditor from './MarkdownEditor';
+import VisualEditorPanel from '@/components/VisualEditorPanel';
+import ContentPreviewCanvas from '@/components/ContentPreviewCanvas';
 import {
   ArrowLeft,
   Save,
@@ -18,6 +19,15 @@ import {
   RotateCcw,
   DollarSign,
 } from 'lucide-react';
+
+function parseJSONValue<T>(raw?: string, fallback?: T): T | undefined {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
 
 const STATUS_LABELS: Record<string, string> = {
   draft: '草稿',
@@ -127,6 +137,7 @@ export default function EditContentPage() {
 
   // Visitor plans for paid content tags
   const [visitorPlans, setVisitorPlans] = useState<VisitorPlan[]>([]);
+  const [showTOCEnabled, setShowTOCEnabled] = useState(false);
 
   // Single-content pricing state
   const [singlePrice, setSinglePrice] = useState<string>('');
@@ -139,6 +150,13 @@ export default function EditContentPage() {
   const [metaSaving, setMetaSaving] = useState(false);
   const autoSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastSavedMarkdown = useRef('');
+  const [locatePattern, setLocatePattern] = useState('');
+  const heroRef = useRef<HTMLDivElement | null>(null);
+  const tocRef = useRef<HTMLDivElement | null>(null);
+  const gateRef = useRef<HTMLDivElement | null>(null);
+  const pricingRef = useRef<HTMLDivElement | null>(null);
+  const markdownRef = useRef<HTMLDivElement | null>(null);
+  const [focusedSurface, setFocusedSurface] = useState<string>('');
 
   // Load content
   useEffect(() => {
@@ -162,6 +180,8 @@ export default function EditContentPage() {
         setCoverImageUrl(c.cover_image_url || '');
         setVisibility(c.visibility || 'public');
         setLanguage(c.language || 'zh-CN');
+        const meta = parseJSONValue<Record<string, unknown>>(c.meta_json, {});
+        setShowTOCEnabled(Boolean(meta?.show_toc));
         setLayout(c.layout || '');
         setCategoryIds(c.categories?.map((cat) => cat.id) || []);
         setTagIds(c.tags?.map((tag) => tag.id) || []);
@@ -319,6 +339,101 @@ export default function EditContentPage() {
     );
   };
 
+  const refreshContentSnapshot = useCallback(async () => {
+    const res = (await api.adminGetContent(id)) as ApiResponse<Content>;
+    const next = res.data;
+    setContent(next);
+    setVisibility(next.visibility || 'public');
+    setCoverImageUrl(next.cover_image_url || '');
+    const meta = parseJSONValue<Record<string, unknown>>(next.meta_json, {});
+    setShowTOCEnabled(Boolean(meta?.show_toc));
+  }, [id]);
+
+  const togglePreviewTOC = useCallback(async () => {
+    const res = await api.adminPatchVisualEditorComponent(id, 'toc', {
+      show_toc: !showTOCEnabled,
+    }, false) as ApiResponse<unknown>;
+    if (res) {
+      setShowTOCEnabled((current) => !current);
+      await refreshContentSnapshot();
+    }
+  }, [id, refreshContentSnapshot, showTOCEnabled]);
+
+  const focusSurface = useCallback((surface: 'hero' | 'toc' | 'gate' | 'pricing' | 'markdown') => {
+    const map = {
+      hero: heroRef,
+      toc: tocRef,
+      gate: gateRef,
+      pricing: pricingRef,
+      markdown: markdownRef,
+    };
+    setFocusedSurface(surface);
+    map[surface]?.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    window.setTimeout(() => setFocusedSurface((current) => (current === surface ? '' : current)), 1800);
+  }, []);
+
+  const locateMarkdownBlock = useCallback((pattern: string) => {
+    setLocatePattern(pattern);
+    window.setTimeout(() => setLocatePattern(''), 0);
+  }, []);
+
+  const handleUpdateShortcodeBlock = useCallback(async (blockId: string, fields: Record<string, unknown>) => {
+    await api.adminPatchVisualEditorComponent(
+      id,
+      'article_blocks',
+      {
+        block_operation: { action: 'update', block_id: blockId, fields },
+      },
+      false
+    );
+    const mdRes = (await api.adminGetMarkdown(id)) as ApiResponse<{ content: string }>;
+    const nextMarkdown = mdRes.data?.content || '';
+    setMarkdown(nextMarkdown);
+    setOriginalMarkdown(nextMarkdown);
+    lastSavedMarkdown.current = nextMarkdown;
+    setSaveStatus('saved');
+    await refreshContentSnapshot();
+  }, [id, refreshContentSnapshot]);
+
+  const handleUpdateBlockFields = useCallback(async (blockId: string, fields: Record<string, unknown>) => {
+    await api.adminPatchVisualEditorComponent(
+      id,
+      'article_blocks',
+      {
+        block_operation: { action: 'update', block_id: blockId, fields },
+      },
+      false
+    );
+    const mdRes = (await api.adminGetMarkdown(id)) as ApiResponse<{ content: string }>;
+    const nextMarkdown = mdRes.data?.content || '';
+    setMarkdown(nextMarkdown);
+    setOriginalMarkdown(nextMarkdown);
+    lastSavedMarkdown.current = nextMarkdown;
+    setSaveStatus('saved');
+    await refreshContentSnapshot();
+  }, [id, refreshContentSnapshot]);
+
+  const handleOperateBlock = useCallback(
+    async (blockId: string, action: 'move' | 'remove', direction?: 'up' | 'down') => {
+      await api.adminPatchVisualEditorComponent(
+        id,
+        'article_blocks',
+        {
+          block_operation: { action, block_id: blockId, direction },
+        },
+        false
+      );
+      const mdRes = (await api.adminGetMarkdown(id)) as ApiResponse<{ content: string }>;
+      const nextMarkdown = mdRes.data?.content || '';
+      setMarkdown(nextMarkdown);
+      setOriginalMarkdown(nextMarkdown);
+      lastSavedMarkdown.current = nextMarkdown;
+      setSaveStatus('saved');
+      await refreshContentSnapshot();
+    },
+    [id, refreshContentSnapshot]
+  );
+
   if (loading) {
     return (
       <div className="flex items-center justify-center py-20">
@@ -375,10 +490,13 @@ export default function EditContentPage() {
       <div className="flex gap-4" style={{ height: 'calc(100vh - 180px)' }}>
         {/* Left panel: Metadata */}
         <div className="w-80 shrink-0 overflow-y-auto">
-          <div className="bg-white rounded-xl border border-border p-4 space-y-4">
+          <div
+            ref={tocRef}
+            className={`bg-white rounded-xl border border-border p-4 space-y-4 ${focusedSurface === 'toc' ? 'ring-2 ring-primary/40' : ''}`}
+          >
             <h2 className="text-sm font-semibold text-text">内容属性</h2>
 
-            <div>
+            <div ref={heroRef} className={focusedSurface === 'hero' ? 'rounded-lg ring-2 ring-primary/40 p-2 -m-2' : ''}>
               <label className="block text-xs font-medium text-text-secondary mb-1">标题</label>
               <input
                 type="text"
@@ -413,7 +531,7 @@ export default function EditContentPage() {
               </div>
             </div>
 
-            <div>
+            <div ref={gateRef} className={focusedSurface === 'gate' ? 'rounded-lg ring-2 ring-primary/40 p-2 -m-2' : ''}>
               <label className="block text-xs font-medium text-text-secondary mb-1">可见性</label>
               <select
                 value={visibility}
@@ -525,9 +643,28 @@ export default function EditContentPage() {
             </button>
           </div>
 
+          <VisualEditorPanel
+            mode="admin"
+            contentId={id}
+            content={content}
+            markdown={markdown}
+            coverImageUrl={coverImageUrl}
+            visibility={visibility}
+            onMarkdownChange={setMarkdown}
+            onVisibilityChange={setVisibility}
+            onCoverImageChange={setCoverImageUrl}
+            onContentRefresh={refreshContentSnapshot}
+            onFocusSurface={focusSurface}
+            onLocateMarkdownBlock={locateMarkdownBlock}
+            visitorPlans={visitorPlans}
+          />
+
           {/* Single-content pricing (show when markdown has <!-- paid_once -->) */}
           {markdown.includes('<!-- paid_once -->') && (
-            <div className="bg-white rounded-xl border border-amber-200 mt-4 p-4 space-y-3">
+            <div
+              ref={pricingRef}
+              className={`bg-white rounded-xl border border-amber-200 mt-4 p-4 space-y-3 ${focusedSurface === 'pricing' ? 'ring-2 ring-amber-400' : ''}`}
+            >
               <div className="flex items-center gap-2">
                 <DollarSign size={14} className="text-amber-600" />
                 <h2 className="text-sm font-semibold text-text">单篇定价</h2>
@@ -625,7 +762,7 @@ export default function EditContentPage() {
         <div className="flex-1 flex flex-col min-w-0">
           {/* Editor toolbar */}
           <div className="flex items-center justify-between mb-2">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-3">
               <button
                 onClick={() => setPreviewMode(false)}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors ${
@@ -635,7 +772,7 @@ export default function EditContentPage() {
                 }`}
               >
                 <Pencil size={13} />
-                编辑
+                Markdown
               </button>
               <button
                 onClick={() => setPreviewMode(true)}
@@ -646,8 +783,11 @@ export default function EditContentPage() {
                 }`}
               >
                 <Eye size={13} />
-                预览
+                结构编辑层
               </button>
+              <span className="text-[11px] text-text-muted">
+                页面 title 仍由左侧字段维护；正文 heading 的可视化结构编辑范围为 H2~H6。
+              </span>
             </div>
 
             <div className="flex items-center gap-3">
@@ -676,19 +816,47 @@ export default function EditContentPage() {
 
           {/* Editor / Preview */}
           {previewMode ? (
-            <div className="flex-1 bg-white rounded-xl border border-border p-8 overflow-y-auto">
-              <div className="article-content max-w-3xl mx-auto">
-                <ReactMarkdown>{markdown}</ReactMarkdown>
-              </div>
-            </div>
+            <ContentPreviewCanvas
+              title={title}
+              excerpt={excerpt}
+              coverImageUrl={coverImageUrl}
+              visibility={visibility}
+              markdown={markdown}
+              singlePrice={singlePrice}
+              singleCurrency={singleCurrency}
+              showTOC={showTOCEnabled}
+              visitorPlans={visitorPlans}
+              onMarkdownChange={setMarkdown}
+              onTitleChange={setTitle}
+              onExcerptChange={setExcerpt}
+              onCoverImageChange={setCoverImageUrl}
+              onVisibilityChange={setVisibility}
+              onSinglePriceChange={setSinglePrice}
+              onSingleCurrencyChange={setSingleCurrency}
+              onToggleTOC={togglePreviewTOC}
+              onSaveMeta={handleSaveMeta}
+              onSavePricing={handleSavePricing}
+              metaSaving={metaSaving}
+              priceSaving={priceSaving}
+              priceSaved={priceSaved}
+              onFocusSurface={focusSurface}
+              onLocateMarkdownBlock={locateMarkdownBlock}
+              onOperateBlock={handleOperateBlock}
+              onUpdateBlockFields={handleUpdateBlockFields}
+              onUpdateShortcodeBlock={handleUpdateShortcodeBlock}
+            />
           ) : (
-            <div className="flex-1">
+            <div
+              ref={markdownRef}
+              className={`flex-1 ${focusedSurface === 'markdown' ? 'rounded-xl ring-2 ring-primary/40' : ''}`}
+            >
               <MarkdownEditor
                 value={markdown}
                 onChange={setMarkdown}
                 onSave={handleManualSave}
                 contentId={id}
                 visitorPlans={visitorPlans}
+                locatePattern={locatePattern}
               />
             </div>
           )}

@@ -9,7 +9,8 @@ import (
 	"cms/pkg/manifest"
 )
 
-// manifestCache loads and caches manifest.json per tenant slug.
+// manifestCache loads and caches build manifest data per tenant slug.
+// It prefers manifest.v2.json and falls back to legacy manifest.json.
 type manifestCache struct {
 	mu         sync.RWMutex
 	entries    map[string]*manifestCacheEntry
@@ -44,10 +45,10 @@ func (c *manifestCache) get(slug string) *manifest.Manifest {
 	return c.reload(slug)
 }
 
-// reload reads manifest.json from disk and updates the cache.
+// reload reads the current build manifest from disk and updates the cache.
 func (c *manifestCache) reload(slug string) *manifest.Manifest {
-	path := filepath.Join(c.publicRoot, "@"+slug, "manifest.json")
-	m, err := manifest.Load(path)
+	dir := filepath.Join(c.publicRoot, "@"+slug)
+	m, err := manifest.LoadFromDir(dir)
 	if err != nil {
 		log.Printf("[router] manifest load failed for %q: %v", slug, err)
 		// Cache the nil result briefly to avoid disk hammering

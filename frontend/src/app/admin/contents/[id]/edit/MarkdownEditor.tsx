@@ -32,6 +32,7 @@ interface MarkdownEditorProps {
   onSave: () => void;
   contentId?: string;
   visitorPlans?: VisitorPlan[];
+  locatePattern?: string;
 }
 
 interface ToolbarAction {
@@ -166,7 +167,7 @@ function buildPaidMenuOptions(plans?: VisitorPlan[]): PaidMenuOption[] {
   return options;
 }
 
-export default function MarkdownEditor({ value, onChange, onSave, contentId, visitorPlans }: MarkdownEditorProps) {
+export default function MarkdownEditor({ value, onChange, onSave, contentId, visitorPlans, locatePattern }: MarkdownEditorProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const dragOverRef = useRef(false);
   const [uploading, setUploading] = useState(false);
@@ -476,6 +477,22 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
   }, [onSave]);
+
+  useEffect(() => {
+    if (!locatePattern) return;
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    const index = value.indexOf(locatePattern);
+    if (index < 0) return;
+    requestAnimationFrame(() => {
+      textarea.focus();
+      textarea.setSelectionRange(index, index + locatePattern.length);
+      const before = value.slice(0, index);
+      const line = before.split('\n').length;
+      const lineHeight = 24;
+      textarea.scrollTop = Math.max(0, (line - 3) * lineHeight);
+    });
+  }, [locatePattern, value]);
 
   const handlePaste = useCallback(
     (e: React.ClipboardEvent<HTMLTextAreaElement>) => {

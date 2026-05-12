@@ -3,10 +3,14 @@ package build
 import (
 	"cms/internal/render"
 	tmpl "cms/internal/template"
+	"cms/internal/workspace"
 	"cms/pkg/gitrepo"
 	"cms/pkg/mq"
 	"cms/pkg/tenantfs"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,27 +20,28 @@ import (
 	"strings"
 	"time"
 
-	gittransport "github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/go-git/go-git/v5/plumbing"
+	gittransport "github.com/go-git/go-git/v5/plumbing/transport"
 	"gorm.io/gorm"
 )
 
 // Executor handles a single build job.
 type Executor struct {
-	db           *gorm.DB
-	repoBasePath string
-	outputBase   string
-	contentBase  string
-	themesDir    string
+	db             *gorm.DB
+	repoBasePath   string
+	outputBase     string
+	contentBase    string
+	themesDir      string
 	baseURL        string // platform site root URL (e.g. "https://example.com")
 	siteScheme     string // "https" or "http" — derived from baseURL
 	platformURL    string // platform frontend URL (e.g. "https://app.example.com")
 	platformDomain string // raw root domain, e.g. "263x.com"
 	cookieDomain   string // cookie Domain attr for cross-subdomain auth (e.g. ".263x.com")
-	buildTimeout time.Duration
-	workerID     string
-	notifier     *Notifier
-	tenantFS     *tenantfs.Manager
+	buildTimeout   time.Duration
+	workerID       string
+	notifier       *Notifier
+	tenantFS       *tenantfs.Manager
+	workspaceSvc   *workspace.Service
 	// framework is the plugin-based build pipeline used when ThemeEngine == "hugo".
 	// It is lazily created on first use so the Hugo binary check happens at build
 	// time, not at startup.
@@ -56,6 +61,7 @@ type ExecutorConfig struct {
 	BuildTimeout   time.Duration
 	WorkerID       string
 	TenantFS       *tenantfs.Manager
+	WorkspaceSvc   *workspace.Service
 	// Hugo holds configuration for the Hugo build plugin.
 	// Zero value uses defaults (hugo resolved via $PATH, no extra args).
 	Hugo HugoConfig
@@ -103,10 +109,11 @@ func NewExecutor(cfg ExecutorConfig) *Executor {
 		platformDomain: rawPlatformDomain,
 		cookieDomain:   cookieDomain,
 		buildTimeout:   cfg.BuildTimeout,
-		workerID:     cfg.WorkerID,
-		notifier:     NewNotifier(cfg.DB),
-		tenantFS:     cfg.TenantFS,
-		framework:    framework,
+		workerID:       cfg.WorkerID,
+		notifier:       NewNotifier(cfg.DB),
+		tenantFS:       cfg.TenantFS,
+		workspaceSvc:   cfg.WorkspaceSvc,
+		framework:      framework,
 	}
 }
 
@@ -114,6 +121,7 @@ func NewExecutor(cfg ExecutorConfig) *Executor {
 func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 	start := time.Now()
 	buildLogs := make([]string, 0, 24)
+	previewBuild := strings.EqualFold(strings.TrimSpace(msg.Reason), "preview")
 	addLog := func(format string, args ...interface{}) {
 		line := fmt.Sprintf(format, args...)
 		ts := time.Now().Format("2006-01-02 15:04:05")
@@ -135,6 +143,13 @@ func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 		log.Printf("[build] WARNING: job %d not found in DB (0 rows updated for running status)", msg.BuildJobID)
 	}
 	addLog("build started: tenant=%d reason=%s full_rebuild=%v content_ids=%d", msg.TenantID, msg.Reason, msg.FullRebuild, len(msg.ContentIDs))
+	if err := e.hydrateBuildMessage(&msg); err != nil {
+		addLog("build context hydrate failed: %v", err)
+		return e.fail(msg, start, fmt.Errorf("加载构建上下文失败: %w", err), buildLogs)
+	}
+	if err := e.updateWorkspaceRevisionStatus(ctx, msg.WorkspaceRevisionID, workspace.RevisionStatusBuilding); err != nil {
+		addLog("workspace revision status update failed: %v", err)
+	}
 
 	// Load tenant config — prefer pre-fetched payload (no DB query needed).
 	var tenantCfg *render.TenantBuildConfig
@@ -202,10 +217,26 @@ func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 	addLog("ssg build finished")
 
 	// Atomic swap output directory
-	if err := e.atomicSwap(tenantCfg.Slug, workDir); err != nil {
-		return e.fail(msg, start, fmt.Errorf("输出目录替换失败: %w", err), buildLogs)
+	buildOutputRoot := workDir
+	if result != nil && strings.TrimSpace(result.OutputDir) != "" {
+		buildOutputRoot = result.OutputDir
 	}
-	addLog("output swap completed")
+	buildArtifacts, artifactsErr := e.readBuildArtifacts(buildOutputRoot)
+	if artifactsErr != nil {
+		addLog("build artifacts read failed: %v", artifactsErr)
+	}
+	if !previewBuild {
+		if err := e.atomicSwap(tenantCfg.Slug, buildOutputRoot); err != nil {
+			return e.fail(msg, start, fmt.Errorf("输出目录替换失败: %w", err), buildLogs)
+		}
+		addLog("output swap completed")
+	} else {
+		if err := e.persistPreviewOutput(tenantCfg.Slug, buildOutputRoot, msg.WorkspaceRevisionID); err != nil {
+			addLog("preview output persist failed: %v", err)
+			return e.fail(msg, start, fmt.Errorf("预览输出持久化失败: %w", err), buildLogs)
+		}
+		addLog("preview build: skipped live output swap")
+	}
 
 	// Mark success
 	duration := time.Since(start)
@@ -217,18 +248,41 @@ func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 		pagesBuilt = result.PagesBuilt
 	}
 	addLog("build success: pages=%d duration_ms=%d", pagesBuilt, durationMs)
-	dbRes2 := e.db.Model(&BuildJob{}).Where("id = ?", msg.BuildJobID).Updates(map[string]interface{}{
-		"status":        StatusSuccess,
-		"pages_built":   pagesBuilt,
-		"output_commit": commitHash,
-		"duration_ms":   durationMs,
-		"finished_at":   now,
-		"error_log":     strings.Join(buildLogs, "\n"),
-	})
+	updates := map[string]interface{}{
+		"status":           StatusSuccess,
+		"manifest_version": 2,
+		"pages_built":      pagesBuilt,
+		"output_commit":    commitHash,
+		"duration_ms":      durationMs,
+		"finished_at":      now,
+		"error_log":        strings.Join(buildLogs, "\n"),
+	}
+	if buildArtifacts != nil {
+		if buildArtifacts.SummaryJSON != nil {
+			updates["render_summary_json"] = *buildArtifacts.SummaryJSON
+		}
+		if buildArtifacts.WorkspaceHash != nil {
+			updates["workspace_hash"] = *buildArtifacts.WorkspaceHash
+		}
+	}
+	dbRes2 := e.db.Model(&BuildJob{}).Where("id = ?", msg.BuildJobID).Updates(updates)
 	if dbRes2.Error != nil {
 		log.Printf("[build] WARNING: failed to mark job %d as success: %v", msg.BuildJobID, dbRes2.Error)
 	} else if dbRes2.RowsAffected == 0 {
 		log.Printf("[build] WARNING: job %d not found in DB (0 rows updated for success status)", msg.BuildJobID)
+	}
+	if err := e.updateWorkspaceRevisionArtifacts(ctx, msg.WorkspaceRevisionID, buildArtifacts); err != nil {
+		addLog("workspace revision artifact update failed: %v", err)
+	}
+	finalRevisionStatus := workspace.RevisionStatusPublished
+	if previewBuild {
+		finalRevisionStatus = workspace.RevisionStatusPreviewed
+	}
+	if err := e.updateWorkspaceRevisionStatus(ctx, msg.WorkspaceRevisionID, finalRevisionStatus); err != nil {
+		addLog("workspace revision final status update failed (%s): %v", finalRevisionStatus, err)
+	}
+	if err := e.syncImportExecutionSuccess(ctx, msg, buildArtifacts); err != nil {
+		addLog("import execution success sync failed: %v", err)
 	}
 
 	e.notifier.NotifySuccess(msg.TenantID, msg.BuildJobID, uint(pagesBuilt), durationMs)
@@ -325,9 +379,9 @@ func (e *Executor) runBuildFramework(ctx context.Context, workDir string, msg mq
 
 	platformData := PlatformData{
 		PlatformURL:  e.platformURL,
-		LoginURL:     "/login",    // relative — router serves auth pages on every tenant domain
-		RegisterURL:  "/register", // relative — same; keeps cookie on the correct domain
-		SubscribeURL: "/subscribe",
+		LoginURL:     "/_cms/login",
+		RegisterURL:  "/_cms/register",
+		SubscribeURL: "/_cms/subscribe",
 		CookieDomain: e.cookieDomain,
 		TenantSlug:   tenantCfg.Slug,
 	}
@@ -336,17 +390,34 @@ func (e *Executor) runBuildFramework(ctx context.Context, workDir string, msg mq
 	logSink := LogSink(func(line string) {
 		addLog("%s", line)
 	})
+	phaseSink := BuildPhaseSink(func(phase string) {
+		if err := e.updateWorkspaceRevisionStatus(ctx, msg.WorkspaceRevisionID, phase); err != nil {
+			addLog("workspace revision phase update failed (%s): %v", phase, err)
+			return
+		}
+		addLog("workspace revision phase -> %s", phase)
+	})
+	workspaceMode, workspaceSourceType, workspaceErr := e.lookupWorkspaceBuildContext(ctx, msg.TenantID, msg.WorkspaceRevisionID)
+	if workspaceErr != nil {
+		addLog("workspace build context lookup failed: %v", workspaceErr)
+	}
 
 	fwReq := FrameworkBuildRequest{
-		WorkDir:      workDir,
-		TenantCfg:    tenantCfg,
-		PreFetched:   preFetched,
-		TenantID:     msg.TenantID,
-		TenantSlug:   tenantCfg.Slug,
-		PlatformData: platformData,
-		Timeout:      e.buildTimeout,
-		Ctx:          ctx,
-		Log:          logSink,
+		WorkDir:             workDir,
+		TenantCfg:           tenantCfg,
+		PreFetched:          preFetched,
+		TenantID:            msg.TenantID,
+		TenantSlug:          tenantCfg.Slug,
+		WorkspaceRevisionID: msg.WorkspaceRevisionID,
+		BuildInputMode:      msg.BuildInputMode,
+		BuildReason:         msg.Reason,
+		WorkspaceMode:       workspaceMode,
+		WorkspaceSourceType: workspaceSourceType,
+		PlatformData:        platformData,
+		Timeout:             e.buildTimeout,
+		Ctx:                 ctx,
+		Log:                 logSink,
+		Phase:               phaseSink,
 	}
 
 	type buildOut struct {
@@ -380,6 +451,41 @@ func (e *Executor) runBuildFramework(ctx context.Context, workDir string, msg mq
 			Errors:     out.result.Warnings,
 		}, nil
 	}
+}
+
+func (e *Executor) lookupWorkspaceBuildContext(ctx context.Context, tenantID uint64, revisionID *uint64) (string, string, error) {
+	if e.db == nil || tenantID == 0 {
+		return "", "", nil
+	}
+	type workspaceBuildContext struct {
+		Mode       string `gorm:"column:mode"`
+		SourceType string `gorm:"column:source_type"`
+	}
+	var row workspaceBuildContext
+	var err error
+	if revisionID != nil && *revisionID > 0 {
+		err = e.db.WithContext(ctx).Raw(`
+			SELECT w.mode, w.source_type
+			FROM tenant_site_workspaces w
+			JOIN tenant_workspace_revisions r ON r.workspace_id = w.id
+			WHERE r.id = ?
+			LIMIT 1
+		`, *revisionID).Scan(&row).Error
+	} else {
+		err = e.db.WithContext(ctx).Raw(`
+			SELECT mode, source_type
+			FROM tenant_site_workspaces
+			WHERE tenant_id = ?
+			LIMIT 1
+		`, tenantID).Scan(&row).Error
+	}
+	if err != nil {
+		if isMissingWorkspaceTableErrForExecutor(err) {
+			return "", "", nil
+		}
+		return "", "", err
+	}
+	return strings.TrimSpace(row.Mode), strings.TrimSpace(row.SourceType), nil
 }
 
 func (e *Executor) prepareWorkDir(msg mq.BuildMessage, addLog func(format string, args ...interface{})) (string, func(), error) {
@@ -442,7 +548,7 @@ func newEphemeralWorkDir(tenantID uint64) (string, func(), error) {
 	return tmpDir, func() { os.RemoveAll(tmpDir) }, nil
 }
 
-func (e *Executor) atomicSwap(slug string, workDir string) error {
+func (e *Executor) atomicSwap(slug string, buildOutputRoot string) error {
 	liveDir := filepath.Join(e.outputBase, "@"+slug)
 	stagingDir := liveDir + ".staging"
 	oldDir := liveDir + ".old"
@@ -458,7 +564,7 @@ func (e *Executor) atomicSwap(slug string, workDir string) error {
 	// Move build output to staging.
 	// Some build paths already include tenant slug (e.g. _output/@platform),
 	// so we normalize it here to avoid public/@slug/@slug nesting.
-	buildOutput, err := e.resolveBuildOutputDir(workDir, slug)
+	buildOutput, err := e.resolveBuildOutputDir(buildOutputRoot, slug)
 	if err != nil {
 		return fmt.Errorf("build output not found: %w", err)
 	}
@@ -493,8 +599,11 @@ func (e *Executor) atomicSwap(slug string, workDir string) error {
 	return nil
 }
 
-func (e *Executor) resolveBuildOutputDir(workDir, slug string) (string, error) {
-	baseOutput := filepath.Join(workDir, "_output")
+func (e *Executor) resolveBuildOutputDir(buildOutputRoot, slug string) (string, error) {
+	baseOutput := buildOutputRoot
+	if filepath.Base(buildOutputRoot) != "_output" {
+		baseOutput = filepath.Join(buildOutputRoot, "_output")
+	}
 	slugOutput := filepath.Join(baseOutput, "@"+slug)
 
 	// Prefer tenant-scoped output when it exists.
@@ -510,6 +619,54 @@ func (e *Executor) resolveBuildOutputDir(workDir, slug string) (string, error) {
 		return "", fmt.Errorf("%s is not a directory", baseOutput)
 	}
 	return baseOutput, nil
+}
+
+func (e *Executor) persistPreviewOutput(slug string, buildOutputRoot string, revisionID *uint64) error {
+	if e.tenantFS == nil || strings.TrimSpace(slug) == "" || revisionID == nil || *revisionID == 0 {
+		return nil
+	}
+	root, err := e.resolveBuildOutputDir(buildOutputRoot, slug)
+	if err != nil {
+		return err
+	}
+	previewDir := e.tenantFS.WorkspacePreviewDir(slug, *revisionID)
+	if err := os.RemoveAll(previewDir); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(previewDir, 0o755); err != nil {
+		return err
+	}
+	return copyDir(root, previewDir)
+}
+
+func (e *Executor) hydrateBuildMessage(msg *mq.BuildMessage) error {
+	if msg == nil || msg.BuildJobID == 0 {
+		return nil
+	}
+
+	if msg.WorkspaceRevisionID != nil && strings.TrimSpace(msg.BuildInputMode) != "" {
+		return nil
+	}
+
+	var job BuildJob
+	if err := e.db.
+		Select("workspace_revision_id", "build_input_mode").
+		Where("id = ?", msg.BuildJobID).
+		First(&job).Error; err != nil {
+		return err
+	}
+
+	if msg.WorkspaceRevisionID == nil && job.WorkspaceRevisionID != nil {
+		msg.WorkspaceRevisionID = job.WorkspaceRevisionID
+	}
+	if strings.TrimSpace(msg.BuildInputMode) == "" && job.BuildInputMode != nil {
+		msg.BuildInputMode = strings.TrimSpace(*job.BuildInputMode)
+	}
+	if strings.TrimSpace(msg.BuildInputMode) == "" {
+		msg.BuildInputMode = BuildInputModeLegacy
+	}
+
+	return nil
 }
 
 func (e *Executor) fail(msg mq.BuildMessage, start time.Time, buildErr error, logs []string) error {
@@ -536,10 +693,255 @@ func (e *Executor) fail(msg mq.BuildMessage, start time.Time, buildErr error, lo
 	}
 
 	e.db.Model(&BuildJob{}).Where("id = ?", msg.BuildJobID).Updates(updates)
+	_ = e.updateWorkspaceRevisionStatus(context.Background(), msg.WorkspaceRevisionID, workspace.RevisionStatusFailed)
+	_ = e.syncImportExecutionFailure(context.Background(), msg, buildErr)
 	e.notifier.NotifyFailure(msg.TenantID, msg.BuildJobID, buildErr)
 
 	log.Printf("[build] job %d tenant %d failed: %s", msg.BuildJobID, msg.TenantID, errLog)
 	return buildErr
+}
+
+func (e *Executor) updateWorkspaceRevisionStatus(ctx context.Context, revisionID *uint64, status string) error {
+	if e.workspaceSvc != nil {
+		switch status {
+		case workspace.RevisionStatusBuilding:
+			return e.workspaceSvc.MarkRevisionBuilding(ctx, revisionID)
+		case workspace.RevisionStatusMaterialized:
+			return e.workspaceSvc.MarkRevisionMaterialized(ctx, revisionID)
+		case workspace.RevisionStatusBuilt:
+			return e.workspaceSvc.MarkRevisionBuilt(ctx, revisionID)
+		case workspace.RevisionStatusVerified:
+			return e.workspaceSvc.MarkRevisionVerified(ctx, revisionID)
+		case workspace.RevisionStatusPreviewed:
+			return e.workspaceSvc.MarkRevisionPreviewed(ctx, revisionID)
+		case workspace.RevisionStatusFailed:
+			return e.workspaceSvc.MarkRevisionFailed(ctx, revisionID)
+		case workspace.RevisionStatusPublished:
+			return e.workspaceSvc.PublishRevision(ctx, revisionID, nil)
+		}
+	}
+	if revisionID == nil || *revisionID == 0 || strings.TrimSpace(status) == "" {
+		return nil
+	}
+	err := e.db.Table("tenant_workspace_revisions").
+		Where("id = ?", *revisionID).
+		Update("status", status).Error
+	if isMissingWorkspaceRevisionTableErr(err) {
+		return nil
+	}
+	return err
+}
+
+type buildArtifacts struct {
+	SummaryJSON   *string
+	ManifestJSON  *string
+	WorkspaceHash *string
+}
+
+func (e *Executor) readBuildArtifacts(buildOutputRoot string) (*buildArtifacts, error) {
+	root := buildOutputRoot
+	if filepath.Base(buildOutputRoot) != "_output" {
+		root = filepath.Join(buildOutputRoot, "_output")
+	}
+	artifacts := &buildArtifacts{}
+
+	if summary, err := os.ReadFile(filepath.Join(root, "build-summary.json")); err == nil {
+		value := string(summary)
+		artifacts.SummaryJSON = &value
+		hash := sha256.Sum256(summary)
+		hashValue := hex.EncodeToString(hash[:])
+		artifacts.WorkspaceHash = &hashValue
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+
+	if manifestV2, err := os.ReadFile(filepath.Join(root, "manifest.v2.json")); err == nil {
+		value := string(manifestV2)
+		artifacts.ManifestJSON = &value
+		if artifacts.WorkspaceHash == nil {
+			hash := sha256.Sum256(manifestV2)
+			hashValue := hex.EncodeToString(hash[:])
+			artifacts.WorkspaceHash = &hashValue
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+
+	if artifacts.SummaryJSON == nil && artifacts.ManifestJSON == nil {
+		return nil, nil
+	}
+	return artifacts, nil
+}
+
+func (e *Executor) updateWorkspaceRevisionArtifacts(ctx context.Context, revisionID *uint64, artifacts *buildArtifacts) error {
+	if revisionID == nil || *revisionID == 0 || artifacts == nil {
+		return nil
+	}
+	if e.workspaceSvc != nil {
+		return e.workspaceSvc.UpdateRevisionArtifacts(ctx, revisionID, &workspace.RevisionArtifacts{
+			SummaryJSON:   artifacts.SummaryJSON,
+			ManifestJSON:  artifacts.ManifestJSON,
+			WorkspaceHash: artifacts.WorkspaceHash,
+		})
+	}
+	updates := map[string]interface{}{}
+	if artifacts.SummaryJSON != nil {
+		updates["summary_json"] = *artifacts.SummaryJSON
+	}
+	if artifacts.ManifestJSON != nil {
+		updates["manifest_json"] = *artifacts.ManifestJSON
+	}
+	if artifacts.WorkspaceHash != nil {
+		updates["workspace_hash"] = *artifacts.WorkspaceHash
+	}
+	if len(updates) == 0 {
+		return nil
+	}
+	err := e.db.Table("tenant_workspace_revisions").
+		Where("id = ?", *revisionID).
+		Updates(updates).Error
+	if isMissingWorkspaceRevisionTableErr(err) {
+		return nil
+	}
+	return err
+}
+
+func isMissingWorkspaceRevisionTableErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "tenant_workspace_revisions") &&
+		(strings.Contains(msg, "no such table") || strings.Contains(msg, "doesn't exist"))
+}
+
+func (e *Executor) syncImportExecutionSuccess(ctx context.Context, msg mq.BuildMessage, artifacts *buildArtifacts) error {
+	if e.db == nil || !strings.EqualFold(strings.TrimSpace(msg.Reason), "import_execute") || msg.WorkspaceRevisionID == nil || *msg.WorkspaceRevisionID == 0 {
+		return nil
+	}
+	return e.syncImportExecutionState(ctx, msg, "completed", "published", artifacts, nil)
+}
+
+func (e *Executor) syncImportExecutionFailure(ctx context.Context, msg mq.BuildMessage, buildErr error) error {
+	if e.db == nil || !strings.EqualFold(strings.TrimSpace(msg.Reason), "import_execute") || msg.WorkspaceRevisionID == nil || *msg.WorkspaceRevisionID == 0 {
+		return nil
+	}
+	return e.syncImportExecutionState(ctx, msg, "failed", "build_failed", nil, buildErr)
+}
+
+func (e *Executor) syncImportExecutionState(ctx context.Context, msg mq.BuildMessage, importStatus string, buildStage string, artifacts *buildArtifacts, buildErr error) error {
+	type importJobRow struct {
+		ID          uint64  `gorm:"column:id"`
+		SummaryJSON *string `gorm:"column:summary_json"`
+	}
+	var job importJobRow
+	err := e.db.WithContext(ctx).
+		Raw(`SELECT id, summary_json
+		     FROM import_jobs
+		     WHERE tenant_id = ? AND workspace_revision_id = ?
+		     ORDER BY id DESC
+		     LIMIT 1`, msg.TenantID, *msg.WorkspaceRevisionID).
+		Scan(&job).Error
+	if err != nil {
+		if isMissingImportJobTableErr(err) {
+			return nil
+		}
+		return err
+	}
+	if job.ID == 0 {
+		return nil
+	}
+
+	summary := map[string]interface{}{}
+	if job.SummaryJSON != nil && strings.TrimSpace(*job.SummaryJSON) != "" {
+		_ = json.Unmarshal([]byte(*job.SummaryJSON), &summary)
+	}
+	buildSummary := map[string]interface{}{}
+	if raw, ok := summary["build"].(map[string]interface{}); ok {
+		buildSummary = raw
+	}
+	buildSummary["stage"] = buildStage
+	buildSummary["status"] = importStatus
+	buildSummary["build_job_id"] = msg.BuildJobID
+	buildSummary["workspace_revision_id"] = *msg.WorkspaceRevisionID
+	buildSummary["finished_at"] = time.Now().UTC().Format(time.RFC3339)
+	if artifacts != nil && artifacts.WorkspaceHash != nil {
+		buildSummary["workspace_hash"] = *artifacts.WorkspaceHash
+	}
+	if buildErr != nil {
+		buildSummary["error"] = buildErr.Error()
+	}
+	if importStatus == "completed" {
+		if activeRevisionID, err := e.lookupActiveWorkspaceRevision(ctx, msg.TenantID); err == nil && activeRevisionID != nil {
+			buildSummary["active_revision_id"] = *activeRevisionID
+		}
+	}
+	summary["build"] = buildSummary
+	summaryBytes, _ := json.Marshal(summary)
+	updates := map[string]interface{}{
+		"status":       importStatus,
+		"summary_json": string(summaryBytes),
+		"finished_at":  time.Now(),
+	}
+	if buildErr == nil {
+		updates["error_message"] = nil
+	} else {
+		updates["error_message"] = buildErr.Error()
+	}
+	if err := e.db.WithContext(ctx).Table("import_jobs").Where("id = ?", job.ID).Updates(updates).Error; err != nil {
+		if isMissingImportJobTableErr(err) {
+			return nil
+		}
+		return err
+	}
+
+	workspaceStatus := workspace.WorkspaceStatusActive
+	if importStatus != "completed" {
+		workspaceStatus = workspace.WorkspaceStatusBroken
+	}
+	if err := e.db.WithContext(ctx).Exec(`
+		UPDATE tenant_site_workspaces
+		SET workspace_status = ?
+		WHERE tenant_id = ? AND active_revision_id IS NOT NULL
+	`, workspaceStatus, msg.TenantID).Error; err != nil && !isMissingWorkspaceTableErrForExecutor(err) {
+		return err
+	}
+	return nil
+}
+
+func (e *Executor) lookupActiveWorkspaceRevision(ctx context.Context, tenantID uint64) (*uint64, error) {
+	if e.db == nil || tenantID == 0 {
+		return nil, nil
+	}
+	var revisionID *uint64
+	err := e.db.WithContext(ctx).
+		Raw(`SELECT active_revision_id FROM tenant_site_workspaces WHERE tenant_id = ? LIMIT 1`, tenantID).
+		Scan(&revisionID).Error
+	if err != nil {
+		if isMissingWorkspaceTableErrForExecutor(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return revisionID, nil
+}
+
+func isMissingImportJobTableErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "import_jobs") &&
+		(strings.Contains(msg, "no such table") || strings.Contains(msg, "doesn't exist"))
+}
+
+func isMissingWorkspaceTableErrForExecutor(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "tenant_site_workspaces") &&
+		(strings.Contains(msg, "no such table") || strings.Contains(msg, "doesn't exist"))
 }
 
 // loadTenantConfig delegates to render.LoadTenantBuildConfig which queries
@@ -561,26 +963,32 @@ func mqPayloadToPreFetched(p *mq.BuildPayload) *render.PreFetchedData {
 	contents := make([]render.ContentRecord, 0, len(p.Contents))
 	for _, c := range p.Contents {
 		cr := render.ContentRecord{
-			ID:            c.ID,
-			Title:         c.Title,
-			Slug:          c.Slug,
-			Type:          c.Type,
-			Excerpt:       c.Excerpt,
-			CoverImage:    c.CoverImage,
-			AuthorID:      c.AuthorID,
-			AuthorName:    c.AuthorName,
-			AuthorAvatar:  c.AuthorAvatar,
-			Status:        c.Status,
-			Visibility:    c.Visibility,
-			RequiredTier:  c.RequiredTier,
-			Language:      c.Language,
-			Layout:        c.Layout,
-			MetaJSON:      c.MetaJSON,
-			Version:       c.Version,
-			PublishedAt:   c.PublishedAt,
-			UpdatedAt:     c.UpdatedAt,
-			BlockFilePath: c.BlockFilePath,
-			CommentCount:  c.CommentCount,
+			ID:                  c.ID,
+			Title:               c.Title,
+			Slug:                c.Slug,
+			Type:                c.Type,
+			Excerpt:             c.Excerpt,
+			CoverImage:          c.CoverImage,
+			AuthorID:            c.AuthorID,
+			AuthorName:          c.AuthorName,
+			AuthorAvatar:        c.AuthorAvatar,
+			Status:              c.Status,
+			Visibility:          c.Visibility,
+			RequiredTier:        c.RequiredTier,
+			Language:            c.Language,
+			Layout:              c.Layout,
+			MetaJSON:            c.MetaJSON,
+			SourcePath:          c.SourcePath,
+			LogicalPath:         c.LogicalPath,
+			BundleKind:          c.BundleKind,
+			SectionPath:         c.SectionPath,
+			SourceFormat:        c.SourceFormat,
+			WorkspaceRevisionID: c.WorkspaceRevisionID,
+			Version:             c.Version,
+			PublishedAt:         c.PublishedAt,
+			UpdatedAt:           c.UpdatedAt,
+			BlockFilePath:       c.BlockFilePath,
+			CommentCount:        c.CommentCount,
 			Reactions: tmpl.ReactionCounts{
 				Like:    c.LikeCount,
 				Dislike: c.DislikeCount,
@@ -630,6 +1038,17 @@ func mqPayloadToPreFetched(p *mq.BuildPayload) *render.PreFetchedData {
 		Categories: categories,
 		Tags:       tags,
 		TierLevels: p.TierLevels,
+		VisitorPlans: func() []render.VisitorPlanRecord {
+			plans := make([]render.VisitorPlanRecord, 0, len(p.VisitorPlans))
+			for _, vp := range p.VisitorPlans {
+				plans = append(plans, render.VisitorPlanRecord{
+					ID:        vp.ID,
+					Slug:      vp.Slug,
+					TierLevel: vp.TierLevel,
+				})
+			}
+			return plans
+		}(),
 	}
 }
 

@@ -49,13 +49,25 @@ type HugoConfig struct {
 	// ExtraArgs are appended verbatim to every `hugo` invocation.
 	// Useful for flags like ["--minify"] or ["--gc"].
 	ExtraArgs []string `yaml:"extra_args"`
+
+	// GoProxy configures GOPROXY for Hugo module resolution.
+	GoProxy string `yaml:"go_proxy"`
+
+	// GoNoSumDB configures GONOSUMDB for private module mirrors.
+	GoNoSumDB string `yaml:"go_nosumdb"`
+
+	// GoPrivate configures GOPRIVATE for private Hugo modules.
+	GoPrivate string `yaml:"go_private"`
+
+	// NPMRegistry configures npm-compatible registry access for frontend dependency installs.
+	NPMRegistry string `yaml:"npm_registry"`
 }
 
 type TemplateSection struct {
 	ThemesDir      string `yaml:"themes_dir"`
 	TenantDataRoot string `yaml:"tenant_data_root"`
-	BaseURL        string `yaml:"base_url"`      // site root URL, e.g. "https://example.com"
-	PlatformURL    string `yaml:"platform_url"`  // platform frontend URL, e.g. "https://app.example.com"
+	BaseURL        string `yaml:"base_url"`        // site root URL, e.g. "https://example.com"
+	PlatformURL    string `yaml:"platform_url"`    // platform frontend URL, e.g. "https://app.example.com"
 	PlatformDomain string `yaml:"platform_domain"` // root domain for cross-subdomain cookies, e.g. "example.com"
 }
 

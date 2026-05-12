@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
+	"cms/internal/payment"
 	"cms/internal/plangate"
 	"cms/internal/wallet"
 	"cms/pkg/middleware"
@@ -576,7 +579,8 @@ func (h *Handler) VisitorSubscribe(c *gin.Context) {
 	}
 
 	var req struct {
-		PlanID uint `json:"plan_id" binding:"required"`
+		PlanID   uint   `json:"plan_id" binding:"required"`
+		ReturnTo string `json:"return_to"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "请求参数无效: "+err.Error())
@@ -709,13 +713,61 @@ func (h *Handler) VisitorSubscribe(c *gin.Context) {
 		"plan_name": vp.Name,
 	})
 	extraStr := string(extraJSON)
+	channel := ""
+	if h.paymentReg != nil {
+		if gw, err := h.paymentReg.GetCreatorGateway(t.ID, ""); err == nil {
+			channel = gw.Name()
+		}
+	}
 
 	// Insert order via raw SQL to match existing orders table
 	h.db.Exec(
-		`INSERT INTO orders (order_no, user_id, product_id, tenant_id, amount, currency, status, source, extra, created_at, updated_at)
-		 VALUES (?, ?, 0, ?, ?, ?, 'pending', 'creator', ?, NOW(), NOW())`,
-		orderNo, userID, t.ID, vp.Price, vp.Currency, extraStr,
+		`INSERT INTO orders (order_no, user_id, product_id, tenant_id, amount, currency, status, payment_channel, source, extra, created_at, updated_at)
+		 VALUES (?, ?, 0, ?, ?, ?, 'pending', NULLIF(?, ''), 'creator', ?, NOW(), NOW())`,
+		orderNo, userID, t.ID, vp.Price, vp.Currency, channel, extraStr,
 	)
+
+	if h.paymentReg != nil {
+		if gw, err := h.paymentReg.GetCreatorGateway(t.ID, ""); err == nil {
+			successURL := visitorSubscribeReturnURL(c, orderNo, req.ReturnTo)
+			checkout, checkoutErr := gw.CreateCheckoutSession(&payment.CheckoutParams{
+				OrderNo:       orderNo,
+				Amount:        int64(math.Round(vp.Price * 100)),
+				Currency:      vp.Currency,
+				ProductName:   vp.Name,
+				SuccessURL:    successURL,
+				CancelURL:     successURL,
+				CustomerEmail: "",
+				Metadata: map[string]string{
+					"source":    "visitor_plan",
+					"tenant_id": fmt.Sprintf("%d", t.ID),
+					"plan_id":   fmt.Sprintf("%d", vp.ID),
+				},
+			})
+			if checkoutErr == nil && checkout != nil {
+				if checkout.ProviderRef != "" {
+					var extra map[string]interface{}
+					if err := json.Unmarshal([]byte(extraStr), &extra); err == nil {
+						extra["provider_ref"] = checkout.ProviderRef
+						if raw, mErr := json.Marshal(extra); mErr == nil {
+							extraStr = string(raw)
+							h.db.Exec(`UPDATE orders SET extra = ? WHERE order_no = ?`, extraStr, orderNo)
+						}
+					}
+				}
+				response.Success(c, gin.H{
+					"order_no":        orderNo,
+					"amount":          vp.Price,
+					"currency":        vp.Currency,
+					"plan":            vp,
+					"message":         "订单已创建，请完成支付",
+					"checkout_url":    checkout.RedirectURL,
+					"payment_channel": channel,
+				})
+				return
+			}
+		}
+	}
 
 	response.Success(c, gin.H{
 		"order_no": orderNo,
@@ -725,6 +777,28 @@ func (h *Handler) VisitorSubscribe(c *gin.Context) {
 		"message":  "订单已创建，请完成支付",
 		// TODO: return checkout_url when payment gateway is configured
 	})
+}
+
+func visitorSubscribeReturnURL(c *gin.Context, orderNo, rawReturnTo string) string {
+	scheme := "http"
+	if c.Request.TLS != nil {
+		scheme = "https"
+	}
+	if forwarded := strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")); forwarded != "" {
+		scheme = forwarded
+	}
+	u := url.URL{
+		Scheme: scheme,
+		Host:   c.Request.Host,
+		Path:   "/_cms/subscribe",
+	}
+	q := u.Query()
+	q.Set("order_no", orderNo)
+	if strings.TrimSpace(rawReturnTo) != "" {
+		q.Set("return_to", rawReturnTo)
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 // VisitorMySubscriptions handles GET /my-subscriptions
@@ -742,7 +816,54 @@ func (h *Handler) VisitorMySubscriptions(c *gin.Context) {
 		response.InternalError(c, "查询订阅失败")
 		return
 	}
-	response.Success(c, subs)
+
+	type orderSummary struct {
+		ID             uint64     `json:"id"`
+		OrderNo        string     `json:"order_no"`
+		Status         string     `json:"status"`
+		PaymentChannel *string    `json:"payment_channel,omitempty"`
+		Amount         float64    `json:"amount"`
+		Currency       string     `json:"currency"`
+		PaidAt         *time.Time `json:"paid_at,omitempty"`
+		CreatedAt      time.Time  `json:"created_at"`
+		UpdatedAt      time.Time  `json:"updated_at"`
+	}
+	orderByID := map[uint64]orderSummary{}
+	orderIDs := make([]uint64, 0, len(subs))
+	for _, sub := range subs {
+		if sub.OrderID != nil && *sub.OrderID > 0 {
+			orderIDs = append(orderIDs, *sub.OrderID)
+		}
+	}
+	if len(orderIDs) > 0 {
+		var rows []orderSummary
+		if err := h.db.Table("orders").
+			Select("id", "order_no", "status", "payment_channel", "amount", "currency", "paid_at", "created_at", "updated_at").
+			Where("id IN ?", orderIDs).
+			Find(&rows).Error; err == nil {
+			for _, row := range rows {
+				orderByID[row.ID] = row
+			}
+		}
+	}
+
+	type subscriptionResponse struct {
+		plangate.VisitorSubscription
+		Order *orderSummary `json:"order,omitempty"`
+	}
+	resp := make([]subscriptionResponse, 0, len(subs))
+	for _, sub := range subs {
+		item := subscriptionResponse{VisitorSubscription: sub}
+		if sub.OrderID != nil {
+			if order, ok := orderByID[*sub.OrderID]; ok {
+				orderCopy := order
+				item.Order = &orderCopy
+			}
+		}
+		resp = append(resp, item)
+	}
+
+	response.Success(c, resp)
 }
 
 // VisitorCancelSubscription handles POST /my-subscriptions/:id/cancel
