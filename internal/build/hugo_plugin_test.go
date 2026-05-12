@@ -104,6 +104,33 @@ func TestPrepareModuleBuildEnvironmentAllowsLocalThemeImportsWithoutGo(t *testin
 	}
 }
 
+func TestPrepareModuleBuildEnvironmentNormalizesRelativeWorkspacePathToAbsoluteCache(t *testing.T) {
+	root := t.TempDir()
+	workspace := filepath.Join(root, "workspace")
+	if err := os.MkdirAll(workspace, 0o755); err != nil {
+		t.Fatalf("mkdir workspace: %v", err)
+	}
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	if err := os.Chdir(root); err != nil {
+		t.Fatalf("chdir root: %v", err)
+	}
+	defer func() {
+		_ = os.Chdir(cwd)
+	}()
+
+	_, info, err := prepareModuleBuildEnvironment("workspace")
+	if err != nil {
+		t.Fatalf("prepareModuleBuildEnvironment: %v", err)
+	}
+	if !filepath.IsAbs(info.HugoCacheDir) {
+		t.Fatalf("expected absolute hugo cache dir, got %q", info.HugoCacheDir)
+	}
+}
+
 func TestDetectWorkspaceModuleFeaturesFromConfig(t *testing.T) {
 	t.Parallel()
 

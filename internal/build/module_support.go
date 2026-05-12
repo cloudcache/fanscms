@@ -68,6 +68,13 @@ func detectWorkspaceModuleFeatures(root string) workspaceModuleFeatures {
 
 func prepareModuleBuildEnvironment(contentDir string) ([]string, moduleBuildEnvironment, error) {
 	contentDir = strings.TrimSpace(contentDir)
+	if contentDir != "" {
+		absContentDir, err := filepath.Abs(contentDir)
+		if err != nil {
+			return nil, moduleBuildEnvironment{}, err
+		}
+		contentDir = absContentDir
+	}
 	envInfo := moduleBuildEnvironment{
 		workspaceModuleFeatures: detectWorkspaceModuleFeatures(contentDir),
 		HugoCacheDir:            filepath.Join(contentDir, ".hugo-cache"),
