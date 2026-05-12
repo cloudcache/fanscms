@@ -192,6 +192,7 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 
 	// 7b. Protected page → access decision
+	applyProtectedPageCacheHeaders(w.Header())
 	rule := r.accessRules.getRule(tenant.Slug, p)
 	if r.checkAccess(req, accessCheckParams{
 		TenantID:  tenant.ID,
@@ -210,6 +211,32 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			}
 		}
 	}
+}
+
+func applyProtectedPageCacheHeaders(h http.Header) {
+	if h == nil {
+		return
+	}
+	h.Set("Cache-Control", "private, no-store, max-age=0")
+	h.Set("Pragma", "no-cache")
+	appendVaryHeader(h, "Cookie")
+	appendVaryHeader(h, "Authorization")
+}
+
+func appendVaryHeader(h http.Header, value string) {
+	value = strings.TrimSpace(value)
+	if h == nil || value == "" {
+		return
+	}
+	existing := h.Values("Vary")
+	for _, headerValue := range existing {
+		for _, item := range strings.Split(headerValue, ",") {
+			if strings.EqualFold(strings.TrimSpace(item), value) {
+				return
+			}
+		}
+	}
+	h.Add("Vary", value)
 }
 
 // ---------------------------------------------------------------------------

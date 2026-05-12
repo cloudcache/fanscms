@@ -45,8 +45,52 @@ func TestExportContentPrefersLogicalPathAndBundleKind(t *testing.T) {
 		t.Fatalf("read exported file: %v", err)
 	}
 	text := string(body)
-	if !strings.Contains(text, "title: Hello") || !strings.Contains(text, "slug: hello") || !strings.Contains(text, "hello world") {
+	if !strings.Contains(text, "title: Hello") || !strings.Contains(text, "hello world") {
 		t.Fatalf("unexpected exported markdown:\n%s", text)
+	}
+	if strings.Contains(text, "slug: hello") {
+		t.Fatalf("unexpected exported markdown:\n%s", text)
+	}
+}
+
+func TestExportContentOmitsFrontMatterSlugWhenLogicalPathDiffers(t *testing.T) {
+	t.Parallel()
+
+	wd := t.TempDir()
+	contentBase := t.TempDir()
+	blockPath := filepath.Join(contentBase, "blocks", "paid.md")
+	if err := os.MkdirAll(filepath.Dir(blockPath), 0o755); err != nil {
+		t.Fatalf("mkdir block dir: %v", err)
+	}
+	if err := os.WriteFile(blockPath, []byte("paid body"), 0o644); err != nil {
+		t.Fatalf("write block: %v", err)
+	}
+
+	record := render.ContentRecord{
+		ID:            129,
+		Title:         "Paid status",
+		Slug:          "untitled-2",
+		Type:          "post",
+		Status:        "published",
+		Language:      "zh",
+		BlockFilePath: filepath.Join("blocks", "paid.md"),
+		LogicalPath:   "status/untitled-13/index.md",
+		BundleKind:    "leaf",
+		SectionPath:   "status",
+	}
+
+	if err := exportContent(wd, contentBase, record); err != nil {
+		t.Fatalf("exportContent: %v", err)
+	}
+
+	target := filepath.Join(wd, "content", "status", "untitled-13", "index.md")
+	body, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("read exported file: %v", err)
+	}
+	text := string(body)
+	if strings.Contains(text, "slug: untitled-2") {
+		t.Fatalf("logical-path export should not retain legacy slug override:\n%s", text)
 	}
 }
 

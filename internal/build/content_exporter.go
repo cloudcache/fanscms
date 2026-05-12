@@ -726,9 +726,11 @@ func exportContentWithBody(wd string, c render.ContentRecord, body string) error
 	// Build front matter.
 	fm := map[string]interface{}{
 		"title":      c.Title,
-		"slug":       frontMatterSlug,
 		"draft":      c.Status != "published",
 		"content_id": c.ID,
+	}
+	if normalizedContentRelativePath(c) == "" && strings.TrimSpace(frontMatterSlug) != "" {
+		fm["slug"] = frontMatterSlug
 	}
 	if c.Language != "" {
 		fm["language"] = c.Language
