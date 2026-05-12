@@ -355,6 +355,16 @@ func main() {
 			build.WithFullRebuild(),
 		)
 	})
+	workspaceHandler.SetPublishBuildTrigger(func(ctx context.Context, tenantID uint64, revisionID uint64) (uint64, error) {
+		return buildPublisher.PublishBuild(
+			ctx,
+			tenantID,
+			"workspace_publish",
+			build.WithWorkspaceRevision(revisionID),
+			build.WithBuildInputMode(build.BuildInputModeOverlay),
+			build.WithFullRebuild(),
+		)
+	})
 	workspaceHandler.SetPreviewJWTSecret(cfg.JWT.Secret)
 
 	// Wallet (灵 / Ling) system

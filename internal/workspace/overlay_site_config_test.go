@@ -106,6 +106,19 @@ func TestSyncOverlaySiteConfigWritesWorkspaceOverlayConfig(t *testing.T) {
 	assertContainsFile(t, filepath.Join(overlayRoot, "static", "css", "custom.css"),
 		"body { color: #111; }",
 	)
+	assertContainsFile(t, filepath.Join(overlayRoot, "data", "site.json"),
+		`"title": "Alice Site"`,
+		`"slug": "alice"`,
+		`"theme": {`,
+		`"name": "default"`,
+		`"per_page": 12`,
+	)
+	assertContainsFile(t, filepath.Join(overlayRoot, "data", "platform.json"),
+		`"tenant_slug": "alice"`,
+		`"default_language": "zh"`,
+		`"theme_engine": "go"`,
+		`"navigation": {`,
+	)
 }
 
 func assertContainsFile(t *testing.T, path string, parts ...string) {

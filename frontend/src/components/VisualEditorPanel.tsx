@@ -208,6 +208,8 @@ export default function VisualEditorPanel({
   const [editingPaidBlockContent, setEditingPaidBlockContent] = useState('');
   const [draggingBlockID, setDraggingBlockID] = useState('');
   const [dropTargetBlockID, setDropTargetBlockID] = useState('');
+  const [publishingRevision, setPublishingRevision] = useState(false);
+  const [publishFeedback, setPublishFeedback] = useState('');
 
   const metaJSON = useMemo(
     () => parseJSONString<Record<string, unknown>>(content?.meta_json, {}),
@@ -309,6 +311,28 @@ export default function VisualEditorPanel({
       pricing_rule: nextPricingRule,
     });
     onVisibilityChange?.(gateVisibility);
+  };
+
+  const handlePublishWorkspaceRevision = async () => {
+    const revisionID = workspaceProfile?.workspace_revision_id;
+    if (!revisionID || publishingRevision) return;
+    setPublishingRevision(true);
+    setPublishFeedback('');
+    try {
+      const res =
+        mode === 'creator'
+          ? ((await api.creatorPublishWorkspaceRevision(revisionID)) as ApiResponse<{ workspace_revision_id: number; tenant_id: number; build_job_id?: number }>)
+          : ((await api.adminPublishWorkspaceRevision(revisionID)) as ApiResponse<{ workspace_revision_id: number; tenant_id: number; build_job_id?: number }>);
+      const buildJobID = res.data?.build_job_id;
+      setPublishFeedback(buildJobID ? `已开始发布，构建任务 #${buildJobID} 正在处理。` : '当前工作区版本已发布。');
+      await loadProfiles();
+      await onContentRefresh?.();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '发布失败';
+      setPublishFeedback(message || '发布失败');
+    } finally {
+      setPublishingRevision(false);
+    }
   };
 
   const paidBlocks = useMemo(() => {
@@ -492,22 +516,39 @@ export default function VisualEditorPanel({
             基于当前 shared draft revision 的 Markdown/Hugo 结构编辑入口。
           </p>
         </div>
-        {workspaceProfile?.preview_url && (
-          <a
-            href={workspaceProfile.preview_url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-xs font-medium text-primary hover:underline"
-          >
-            打开预览
-          </a>
-        )}
+        <div className="flex items-center gap-2">
+          {workspaceProfile?.workspace_revision_id && (
+            <button
+              type="button"
+              onClick={handlePublishWorkspaceRevision}
+              disabled={publishingRevision}
+              className="rounded-lg border border-primary/30 bg-primary/5 px-3 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {publishingRevision ? '发布中...' : `发布 revision #${workspaceProfile.workspace_revision_id}`}
+            </button>
+          )}
+          {workspaceProfile?.preview_url && (
+            <a
+              href={workspaceProfile.preview_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-xs font-medium text-primary hover:underline"
+            >
+              打开预览
+            </a>
+          )}
+        </div>
       </div>
 
       {loading ? (
         <p className="text-xs text-text-muted">加载中...</p>
       ) : (
         <>
+          {publishFeedback && (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+              {publishFeedback}
+            </div>
+          )}
           <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
             页面 <code className="rounded bg-white px-1 py-0.5">title</code> 仍由页面字段维护；正文 heading 只做
             <code className="rounded bg-white px-1 py-0.5 ml-1">H2~H6</code>

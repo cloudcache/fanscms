@@ -101,6 +101,9 @@ func materializeWorkspaceFromSources(plan *BuildWorkspacePlan) error {
 			return err
 		}
 	}
+	if err := applyOverlayContentDeletions(plan); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -225,4 +228,71 @@ func workspaceOwnsThemeResolution(plan *BuildWorkspacePlan) bool {
 		}
 	}
 	return false
+}
+
+func applyOverlayContentDeletions(plan *BuildWorkspacePlan) error {
+	if plan == nil {
+		return nil
+	}
+	manifestPath := filepath.Join(plan.OverlaySourceDir, workspaceOverlayContentDeletionManifestName)
+	body, err := os.ReadFile(manifestPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var manifest workspaceOverlayContentDeletionManifest
+	if err := json.Unmarshal(body, &manifest); err != nil {
+		return err
+	}
+	contentRoot := filepath.Join(plan.MaterializedDir, "content")
+	for _, rel := range manifest.Paths {
+		normalized := normalizeWorkspaceOverlayDeletionPath(rel)
+		if normalized == "" {
+			continue
+		}
+		targetPath := filepath.Join(contentRoot, filepath.FromSlash(normalized))
+		if err := os.Remove(targetPath); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		pruneMaterializedEmptyDirs(filepath.Dir(targetPath), contentRoot)
+	}
+	return nil
+}
+
+func pruneMaterializedEmptyDirs(dir, stop string) {
+	stop = filepath.Clean(stop)
+	for dir != "" {
+		cleaned := filepath.Clean(dir)
+		if cleaned == stop || len(cleaned) < len(stop) || !strings.HasPrefix(cleaned, stop) {
+			return
+		}
+		entries, err := os.ReadDir(cleaned)
+		if err != nil || len(entries) > 0 {
+			return
+		}
+		_ = os.Remove(cleaned)
+		parent := filepath.Dir(cleaned)
+		if parent == cleaned {
+			return
+		}
+		dir = parent
+	}
+}
+
+type workspaceOverlayContentDeletionManifest struct {
+	Paths []string `json:"paths"`
+}
+
+const workspaceOverlayContentDeletionManifestName = ".cms-content-deletions.json"
+
+func normalizeWorkspaceOverlayDeletionPath(path string) string {
+	path = filepath.ToSlash(strings.TrimSpace(path))
+	path = strings.TrimPrefix(path, "content/")
+	path = strings.TrimPrefix(path, "/")
+	if path == "" || strings.HasPrefix(path, "../") {
+		return ""
+	}
+	return path
 }

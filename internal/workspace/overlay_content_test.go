@@ -117,10 +117,13 @@ func TestDeleteOverlayContentRemovesWorkspaceOverlayFile(t *testing.T) {
 			id INTEGER PRIMARY KEY,
 			tenant_id INTEGER,
 			slug TEXT,
+			type TEXT,
 			logical_path TEXT,
 			bundle_kind TEXT,
 			section_path TEXT
 		);`,
+		`CREATE TABLE categories (id INTEGER PRIMARY KEY, name TEXT, slug TEXT);`,
+		`CREATE TABLE content_categories (content_id INTEGER, category_id INTEGER);`,
 	} {
 		if err := db.Exec(ddl).Error; err != nil {
 			t.Fatalf("create table: %v", err)
@@ -129,7 +132,7 @@ func TestDeleteOverlayContentRemovesWorkspaceOverlayFile(t *testing.T) {
 	if err := db.Exec(`INSERT INTO tenants (id, slug) VALUES (1, 'alice')`).Error; err != nil {
 		t.Fatalf("seed tenant: %v", err)
 	}
-	if err := db.Exec(`INSERT INTO contents (id, tenant_id, slug, logical_path, bundle_kind, section_path) VALUES (11, 1, 'guide', 'docs/guide/index.md', 'leaf', 'docs')`).Error; err != nil {
+	if err := db.Exec(`INSERT INTO contents (id, tenant_id, slug, type, logical_path, bundle_kind, section_path) VALUES (11, 1, 'guide', 'page', 'docs/guide/index.md', 'leaf', 'docs')`).Error; err != nil {
 		t.Fatalf("seed content: %v", err)
 	}
 
@@ -152,5 +155,33 @@ func TestDeleteOverlayContentRemovesWorkspaceOverlayFile(t *testing.T) {
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
 		t.Fatalf("expected %s to be removed, got err=%v", target, err)
+	}
+}
+
+func TestResolveOverlayRelativePathFallsBackToSectionFromType(t *testing.T) {
+	t.Parallel()
+
+	row := overlayContentRow{
+		Slug: "untitled-2",
+		Type: "post",
+	}
+	got := resolveOverlayRelativePath(row)
+	if got != "posts/untitled-2/index.md" {
+		t.Fatalf("resolveOverlayRelativePath() = %q, want %q", got, "posts/untitled-2/index.md")
+	}
+}
+
+func TestResolveOverlayRelativePathPrefersCategorySlug(t *testing.T) {
+	t.Parallel()
+
+	category := "status"
+	row := overlayContentRow{
+		Slug:         "untitled-13",
+		Type:         "post",
+		CategorySlug: &category,
+	}
+	got := resolveOverlayRelativePath(row)
+	if got != "status/untitled-13/index.md" {
+		t.Fatalf("resolveOverlayRelativePath() = %q, want %q", got, "status/untitled-13/index.md")
 	}
 }

@@ -289,6 +289,46 @@ func TestMaterializeWorkspaceFromSourcesCopiesOverlayAndRuntimeRootFiles(t *test
 	}
 }
 
+func TestMaterializeWorkspaceFromSourcesAppliesOverlayContentDeletions(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	plan := &BuildWorkspacePlan{
+		BuildInputMode:   BuildInputModeOverlay,
+		BaseSourceDir:    filepath.Join(root, "source", "base"),
+		OverlaySourceDir: filepath.Join(root, "source", "overlay"),
+		RuntimeSourceDir: filepath.Join(root, "source", "runtime"),
+		MaterializedDir:  filepath.Join(root, "materialized"),
+	}
+	for _, dir := range []string{
+		filepath.Join(plan.BaseSourceDir, "content", "posts", "hello"),
+		plan.OverlaySourceDir,
+		plan.RuntimeSourceDir,
+		plan.MaterializedDir,
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+	baseFile := filepath.Join(plan.BaseSourceDir, "content", "posts", "hello", "index.md")
+	if err := os.WriteFile(baseFile, []byte("base-content"), 0o644); err != nil {
+		t.Fatalf("write base content: %v", err)
+	}
+	manifestBody := `{"paths":["posts/hello/index.md"]}`
+	if err := os.WriteFile(filepath.Join(plan.OverlaySourceDir, workspaceOverlayContentDeletionManifestName), []byte(manifestBody), 0o644); err != nil {
+		t.Fatalf("write deletion manifest: %v", err)
+	}
+
+	if err := materializeWorkspaceFromSources(plan); err != nil {
+		t.Fatalf("materializeWorkspaceFromSources: %v", err)
+	}
+
+	target := filepath.Join(plan.MaterializedDir, "content", "posts", "hello", "index.md")
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatalf("deleted inherited content should be absent, stat err=%v", err)
+	}
+}
+
 func TestWorkspaceOwnsThemeResolutionForImportedSiteBaseConfig(t *testing.T) {
 	t.Parallel()
 

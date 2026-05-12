@@ -139,7 +139,7 @@ func prefetchBuildPayload(db *gorm.DB, tenantID uint64, workspaceRevisionID *uin
 		    c.workspace_revision_id
 		FROM contents c
 		LEFT JOIN users u ON u.id = c.author_id
-		WHERE c.status = 'published' AND c.tenant_id = ?`
+		WHERE c.status = 'published' AND c.tenant_id = ? AND c.deleted_at IS NULL`
 	var queryArgs []interface{}
 	queryArgs = append(queryArgs, tenantID)
 	if len(scope.RevisionIDs) > 0 {
@@ -270,9 +270,10 @@ func prefetchBuildPayload(db *gorm.DB, tenantID uint64, workspaceRevisionID *uin
 	}
 	var siteCatRows []siteCatRow
 	db.Raw(`SELECT c.id, c.name, c.slug, COALESCE(c.parent_id,0) AS parent_id,
-	    COUNT(cc.content_id) AS count
+	    COUNT(p.id) AS count
 	    FROM categories c
 	    LEFT JOIN content_categories cc ON cc.category_id = c.id
+	    LEFT JOIN contents p ON p.id = cc.content_id AND p.status = 'published' AND p.deleted_at IS NULL
 	    WHERE c.tenant_id = ? GROUP BY c.id ORDER BY c.name`, tenantID).Scan(&siteCatRows)
 	for _, r := range siteCatRows {
 		payload.Categories = append(payload.Categories,
@@ -287,9 +288,10 @@ func prefetchBuildPayload(db *gorm.DB, tenantID uint64, workspaceRevisionID *uin
 		Count int    `gorm:"column:count"`
 	}
 	var siteTagRows []siteTagRow
-	db.Raw(`SELECT t.id, t.name, t.slug, COUNT(ct.content_id) AS count
+	db.Raw(`SELECT t.id, t.name, t.slug, COUNT(p.id) AS count
 	    FROM tags t
 	    LEFT JOIN content_tags ct ON ct.tag_id = t.id
+	    LEFT JOIN contents p ON p.id = ct.content_id AND p.status = 'published' AND p.deleted_at IS NULL
 	    WHERE t.tenant_id = ? GROUP BY t.id ORDER BY t.name`, tenantID).Scan(&siteTagRows)
 	for _, r := range siteTagRows {
 		payload.Tags = append(payload.Tags,

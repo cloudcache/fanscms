@@ -88,10 +88,14 @@ func (s *Service) SyncOverlaySiteConfig(ctx context.Context, revisionID, tenantI
 	overlayRoot := filepath.Join(s.fs.WorkspaceSourceDir(row.TenantSlug, revisionID), "overlay")
 	configDir := filepath.Join(overlayRoot, "config", "_default")
 	staticCSSDir := filepath.Join(overlayRoot, "static", "css")
+	dataDir := filepath.Join(overlayRoot, "data")
 	if err := os.MkdirAll(configDir, 0o755); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(staticCSSDir, 0o755); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return err
 	}
 
@@ -161,6 +165,9 @@ func (s *Service) SyncOverlaySiteConfig(ctx context.Context, revisionID, tenantI
 			return err
 		}
 	}
+	if err := syncOverlaySiteDataFiles(dataDir, row, settings, siteLangs, localization, menusByLang, params); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -169,6 +176,70 @@ func writeOverlayYAML(path string, doc map[string]interface{}) error {
 	if err != nil {
 		return err
 	}
+	return os.WriteFile(path, data, 0o644)
+}
+
+func syncOverlaySiteDataFiles(
+	dataDir string,
+	row overlaySiteConfigRow,
+	settings map[string]interface{},
+	siteLangs []string,
+	localization overlayLocalization,
+	menusByLang map[string]map[string][]map[string]interface{},
+	params map[string]interface{},
+) error {
+	siteData := map[string]interface{}{
+		"title":        firstNonEmptyOverlay(row.Name, row.TenantSlug),
+		"slug":         row.TenantSlug,
+		"description":  row.Description,
+		"tagline":      row.Tagline,
+		"logo":         row.LogoURL,
+		"favicon":      row.FaviconURL,
+		"cover":        row.CoverURL,
+		"accent_color": row.AccentColor,
+		"language":     normalizeOverlayLanguage(row.Language),
+		"locale":       firstNonEmptyOverlay(row.Locale, localization.DefaultLanguage),
+		"timezone":     firstNonEmptyOverlay(row.Timezone, "Asia/Shanghai"),
+		"per_page":     overlayPerPage(row.PerPage),
+		"theme": map[string]interface{}{
+			"mode":   row.ThemeMode,
+			"engine": row.ThemeEngine,
+			"name":   row.ThemeName,
+		},
+		"params":       params,
+		"localization": localization,
+	}
+	if err := writeOverlayJSON(filepath.Join(dataDir, "site.json"), siteData); err != nil {
+		return err
+	}
+
+	platformData := map[string]interface{}{
+		"tenant_slug":         row.TenantSlug,
+		"default_language":    localization.DefaultLanguage,
+		"supported_languages": siteLangs,
+		"workspace_mode":      row.ThemeMode,
+		"theme_engine":        row.ThemeEngine,
+		"theme_name":          row.ThemeName,
+		"menus":               menusByLang,
+	}
+	if seo, ok := settings["seo"]; ok {
+		platformData["seo"] = seo
+	}
+	if nav, ok := settings["navigation"]; ok {
+		platformData["navigation"] = nav
+	}
+	if err := writeOverlayJSON(filepath.Join(dataDir, "platform.json"), platformData); err != nil {
+		return err
+	}
+	return nil
+}
+
+func writeOverlayJSON(path string, doc interface{}) error {
+	data, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
 	return os.WriteFile(path, data, 0o644)
 }
 

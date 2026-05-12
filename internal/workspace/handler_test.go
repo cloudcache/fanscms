@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -61,6 +62,51 @@ func TestRollbackRevisionHandlerReactivatesTarget(t *testing.T) {
 	}
 	if workspace.ActiveRevisionID == nil || *workspace.ActiveRevisionID != 90 {
 		t.Fatalf("active revision = %v, want 90", workspace.ActiveRevisionID)
+	}
+}
+
+func TestPublishRevisionHandlerQueuesWorkspaceBuild(t *testing.T) {
+	t.Parallel()
+
+	gin.SetMode(gin.TestMode)
+	db := openWorkspaceHandlerTestDB(t)
+	svc := NewService(db, nil)
+	h := NewHandler(db, svc, nil)
+
+	var queuedTenantID uint64
+	var queuedRevisionID uint64
+	h.SetPublishBuildTrigger(func(_ context.Context, tenantID uint64, revisionID uint64) (uint64, error) {
+		queuedTenantID = tenantID
+		queuedRevisionID = revisionID
+		return 702, nil
+	})
+
+	mustWorkspaceHandlerExec(t, db, `INSERT INTO tenants (id, creator_id, slug) VALUES (9, 1001, 'alice')`)
+	mustWorkspaceHandlerExec(t, db, `INSERT INTO tenant_site_workspaces (id, tenant_id, active_revision_id, mode, source_type, workspace_status) VALUES (1, 9, 90, 'managed_theme', 'platform_theme', 'active')`)
+	mustWorkspaceHandlerExec(t, db, `INSERT INTO tenant_workspace_revisions (id, workspace_id, tenant_id, revision_no, source, storage_path, status) VALUES (90, 1, 9, 1, 'bootstrap', '/tmp/rev90', 'published')`)
+	mustWorkspaceHandlerExec(t, db, `INSERT INTO tenant_workspace_revisions (id, workspace_id, tenant_id, revision_no, parent_revision_id, source, storage_path, status) VALUES (91, 1, 9, 2, 90, 'editor', '/tmp/rev91', 'draft')`)
+
+	r := gin.New()
+	group := r.Group("/api/v1/creator")
+	group.Use(func(c *gin.Context) {
+		c.Set("user_id", uint64(1001))
+		c.Next()
+	})
+	h.RegisterRoutes(group)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/creator/workspace/revisions/91/publish", strings.NewReader("{}"))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	if queuedTenantID != 9 || queuedRevisionID != 91 {
+		t.Fatalf("queued tenant/revision = %d/%d, want 9/91", queuedTenantID, queuedRevisionID)
+	}
+	if !strings.Contains(w.Body.String(), `"build_job_id":702`) {
+		t.Fatalf("expected build_job_id in body: %s", w.Body.String())
 	}
 }
 

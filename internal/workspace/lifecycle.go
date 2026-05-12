@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 )
@@ -68,10 +69,46 @@ func (s *Service) PublishRevision(ctx context.Context, revisionID *uint64, artif
 			return err
 		}
 
-		return tx.Model(&SiteWorkspace{}).
+		if err := tx.Model(&SiteWorkspace{}).
 			Where("id = ?", rev.WorkspaceID).
-			Update("active_revision_id", rev.ID).Error
+			Update("active_revision_id", rev.ID).Error; err != nil {
+			return err
+		}
+
+		return s.archiveShadowedLegacyPublishedContentsTx(ctx, tx, &rev)
 	})
+}
+
+func (s *Service) archiveShadowedLegacyPublishedContentsTx(ctx context.Context, tx *gorm.DB, rev *WorkspaceRevision) error {
+	if tx == nil || rev == nil || rev.ID == 0 || rev.TenantID == 0 {
+		return nil
+	}
+
+	revisionIDs, err := collectRevisionChainIDsTx(ctx, tx, rev.ID)
+	if err != nil {
+		return err
+	}
+	if len(revisionIDs) == 0 {
+		return nil
+	}
+	matches, err := findShadowedLegacyPublishedContentsTx(ctx, tx, rev.TenantID, rev.ID, revisionIDs)
+	if err != nil {
+		return err
+	}
+	archiveIDs := make([]uint64, 0, len(matches))
+	for _, match := range matches {
+		archiveIDs = append(archiveIDs, match.LegacyContentID)
+	}
+	if len(archiveIDs) == 0 {
+		return nil
+	}
+
+	return tx.WithContext(ctx).Table("contents").
+		Where("id IN ?", archiveIDs).
+		Updates(map[string]interface{}{
+			"status":     RevisionStatusArchived,
+			"updated_at": time.Now(),
+		}).Error
 }
 
 func (s *Service) UpdateRevisionArtifacts(ctx context.Context, revisionID *uint64, artifacts *RevisionArtifacts) error {

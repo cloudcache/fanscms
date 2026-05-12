@@ -21,6 +21,7 @@ type overlayContentRow struct {
 	Title         string     `gorm:"column:title"`
 	Slug          string     `gorm:"column:slug"`
 	Type          string     `gorm:"column:type"`
+	CategorySlug  *string    `gorm:"column:category_slug"`
 	Excerpt       *string    `gorm:"column:excerpt"`
 	CoverImageURL *string    `gorm:"column:cover_image_url"`
 	AuthorName    string     `gorm:"column:author_name"`
@@ -48,6 +49,12 @@ var (
 	overlayPaidCloseRE = regexp.MustCompile(`(?i)<!--\s*/(paid(?:_once)?)\s*-->`)
 )
 
+const overlayContentDeletionManifestName = ".cms-content-deletions.json"
+
+type overlayContentDeletionManifest struct {
+	Paths []string `json:"paths"`
+}
+
 // SyncOverlayContent writes one content item into source/overlay/content for
 // the given workspace revision, making editor saves part of the workspace file
 // tree instead of only existing in DB state.
@@ -59,6 +66,14 @@ func (s *Service) SyncOverlayContent(ctx context.Context, revisionID, contentID 
 	var row overlayContentRow
 	if err := s.db.WithContext(ctx).Raw(`
 		SELECT c.id, c.tenant_id, t.slug AS tenant_slug, c.uuid, c.title, c.slug, c.type,
+		       (
+		           SELECT LOWER(TRIM(cat.slug))
+		           FROM content_categories cc
+		           JOIN categories cat ON cat.id = cc.category_id
+		           WHERE cc.content_id = c.id
+		           ORDER BY cc.category_id ASC
+		           LIMIT 1
+		       ) AS category_slug,
 		       c.excerpt, c.cover_image_url,
 		       COALESCE(u.display_name, '') AS author_name,
 		       COALESCE(u.avatar_url, '') AS author_avatar,
@@ -99,8 +114,12 @@ func (s *Service) SyncOverlayContent(ctx context.Context, revisionID, contentID 
 		return err
 	}
 	overlayRoot := filepath.Join(s.fs.WorkspaceSourceDir(row.TenantSlug, revisionID), "overlay")
-	targetPath := filepath.Join(overlayRoot, "content", filepath.FromSlash(resolveOverlayRelativePath(row)))
+	relativePath := resolveOverlayRelativePath(row)
+	targetPath := filepath.Join(overlayRoot, "content", filepath.FromSlash(relativePath))
 	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
+		return err
+	}
+	if err := removeOverlayContentDeletion(overlayRoot, relativePath); err != nil {
 		return err
 	}
 
@@ -186,7 +205,16 @@ func (s *Service) DeleteOverlayContent(ctx context.Context, revisionID, contentI
 
 	var row overlayContentRow
 	if err := s.db.WithContext(ctx).Raw(`
-		SELECT c.id, c.tenant_id, t.slug AS tenant_slug, c.slug, c.logical_path, c.bundle_kind, c.section_path
+		SELECT c.id, c.tenant_id, t.slug AS tenant_slug, c.slug, c.type,
+		       (
+		           SELECT LOWER(TRIM(cat.slug))
+		           FROM content_categories cc
+		           JOIN categories cat ON cat.id = cc.category_id
+		           WHERE cc.content_id = c.id
+		           ORDER BY cc.category_id ASC
+		           LIMIT 1
+		       ) AS category_slug,
+		       c.logical_path, c.bundle_kind, c.section_path
 		  FROM contents c
 		  JOIN tenants t ON t.id = c.tenant_id
 		 WHERE c.id = ?
@@ -197,17 +225,18 @@ func (s *Service) DeleteOverlayContent(ctx context.Context, revisionID, contentI
 		return nil
 	}
 
+	overlayRoot := filepath.Join(s.fs.WorkspaceSourceDir(row.TenantSlug, revisionID), "overlay")
+	relativePath := resolveOverlayRelativePath(row)
 	targetPath := filepath.Join(
-		s.fs.WorkspaceSourceDir(row.TenantSlug, revisionID),
-		"overlay",
+		overlayRoot,
 		"content",
-		filepath.FromSlash(resolveOverlayRelativePath(row)),
+		filepath.FromSlash(relativePath),
 	)
 	if err := os.Remove(targetPath); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	pruneOverlayEmptyDirs(filepath.Dir(targetPath), filepath.Join(s.fs.WorkspaceSourceDir(row.TenantSlug, revisionID), "overlay", "content"))
-	return nil
+	pruneOverlayEmptyDirs(filepath.Dir(targetPath), filepath.Join(overlayRoot, "content"))
+	return addOverlayContentDeletion(overlayRoot, relativePath)
 }
 
 func resolveOverlayRelativePath(row overlayContentRow) string {
@@ -222,6 +251,15 @@ func resolveOverlayRelativePath(row overlayContentRow) string {
 	section := ""
 	if row.SectionPath != nil {
 		section = strings.Trim(filepath.ToSlash(strings.TrimSpace(*row.SectionPath)), "/")
+	}
+	if section == "" && row.CategorySlug != nil {
+		section = strings.Trim(filepath.ToSlash(strings.TrimSpace(*row.CategorySlug)), "/")
+	}
+	if section == "" {
+		switch strings.ToLower(strings.TrimSpace(row.Type)) {
+		case "post", "posts", "article", "articles":
+			section = "posts"
+		}
 	}
 	if section != "" {
 		return filepath.ToSlash(filepath.Join(section, slug, "index.md"))
@@ -377,4 +415,104 @@ func extractOverlayRequiredTier(accessPolicy, pricingRule *string) string {
 		}
 	}
 	return ""
+}
+
+func overlayContentDeletionManifestPath(overlayRoot string) string {
+	return filepath.Join(strings.TrimSpace(overlayRoot), overlayContentDeletionManifestName)
+}
+
+func loadOverlayContentDeletionManifest(overlayRoot string) ([]string, error) {
+	path := overlayContentDeletionManifestPath(overlayRoot)
+	body, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var manifest overlayContentDeletionManifest
+	if err := json.Unmarshal(body, &manifest); err != nil {
+		return nil, err
+	}
+	return manifest.Paths, nil
+}
+
+func saveOverlayContentDeletionManifest(overlayRoot string, paths []string) error {
+	path := overlayContentDeletionManifestPath(overlayRoot)
+	if len(paths) == 0 {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	manifest := overlayContentDeletionManifest{Paths: paths}
+	body, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, body, 0o644)
+}
+
+func addOverlayContentDeletion(overlayRoot, relativePath string) error {
+	normalized := normalizeOverlayDeletionPath(relativePath)
+	if normalized == "" {
+		return nil
+	}
+	paths, err := loadOverlayContentDeletionManifest(overlayRoot)
+	if err != nil {
+		return err
+	}
+	seen := map[string]struct{}{}
+	out := make([]string, 0, len(paths)+1)
+	for _, path := range paths {
+		path = normalizeOverlayDeletionPath(path)
+		if path == "" {
+			continue
+		}
+		if _, ok := seen[path]; ok {
+			continue
+		}
+		seen[path] = struct{}{}
+		out = append(out, path)
+	}
+	if _, ok := seen[normalized]; !ok {
+		out = append(out, normalized)
+	}
+	return saveOverlayContentDeletionManifest(overlayRoot, out)
+}
+
+func removeOverlayContentDeletion(overlayRoot, relativePath string) error {
+	normalized := normalizeOverlayDeletionPath(relativePath)
+	if normalized == "" {
+		return nil
+	}
+	paths, err := loadOverlayContentDeletionManifest(overlayRoot)
+	if err != nil {
+		return err
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(paths))
+	for _, path := range paths {
+		path = normalizeOverlayDeletionPath(path)
+		if path == "" || path == normalized {
+			continue
+		}
+		out = append(out, path)
+	}
+	return saveOverlayContentDeletionManifest(overlayRoot, out)
+}
+
+func normalizeOverlayDeletionPath(path string) string {
+	path = filepath.ToSlash(strings.TrimSpace(path))
+	path = strings.TrimPrefix(path, "content/")
+	path = strings.TrimPrefix(path, "/")
+	if path == "" || strings.HasPrefix(path, "../") {
+		return ""
+	}
+	return path
 }

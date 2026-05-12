@@ -1081,6 +1081,12 @@ class ApiClient {
     return this.request<ApiResponse<WorkspaceVisualEditorProfile>>('/creator/workspace/visual-editor');
   }
 
+  async creatorPublishWorkspaceRevision(revisionID: number) {
+    return this.request<ApiResponse<{ workspace_revision_id: number; tenant_id: number; build_job_id?: number }>>(`/creator/workspace/revisions/${revisionID}/publish`, {
+      method: 'POST',
+    });
+  }
+
   async creatorGetContentVisualEditorProfile(id: string) {
     return this.request<ApiResponse<VisualEditorContentProfile>>(`/creator/contents/${id}/visual-editor`);
   }
@@ -1352,6 +1358,12 @@ class ApiClient {
 
   async adminGetWorkspaceVisualEditorProfile() {
     return this.request<ApiResponse<WorkspaceVisualEditorProfile>>('/admin/workspace/visual-editor');
+  }
+
+  async adminPublishWorkspaceRevision(revisionID: number) {
+    return this.request<ApiResponse<{ workspace_revision_id: number; tenant_id: number; build_job_id?: number }>>(`/admin/workspace/revisions/${revisionID}/publish`, {
+      method: 'POST',
+    });
   }
 
   async adminGetContentVisualEditorProfile(id: string) {

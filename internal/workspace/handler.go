@@ -19,10 +19,11 @@ import (
 )
 
 type Handler struct {
-	db           *gorm.DB
-	svc          *Service
-	triggerBuild func(ctx context.Context, tenantID uint64, revisionID uint64) (uint64, error)
-	jwtSecret    string
+	db                  *gorm.DB
+	svc                 *Service
+	triggerBuild        func(ctx context.Context, tenantID uint64, revisionID uint64) (uint64, error)
+	triggerPublishBuild func(ctx context.Context, tenantID uint64, revisionID uint64) (uint64, error)
+	jwtSecret           string
 }
 
 func NewHandler(
@@ -37,12 +38,17 @@ func (h *Handler) SetPreviewJWTSecret(secret string) {
 	h.jwtSecret = strings.TrimSpace(secret)
 }
 
+func (h *Handler) SetPublishBuildTrigger(fn func(ctx context.Context, tenantID uint64, revisionID uint64) (uint64, error)) {
+	h.triggerPublishBuild = fn
+}
+
 func (h *Handler) RegisterRoutes(creatorGroup *gin.RouterGroup, adminGroup ...*gin.RouterGroup) {
 	if creatorGroup != nil {
 		creatorGroup.GET("/workspace/revisions/current", h.GetCurrentRevision)
 		creatorGroup.GET("/workspace/visual-editor", h.GetVisualEditorProfile)
 		creatorGroup.GET("/workspace/revisions/:id", h.GetRevision)
 		creatorGroup.GET("/workspace/revisions/:id/preview/*path", h.ServePreview)
+		creatorGroup.POST("/workspace/revisions/:id/publish", h.PublishRevision)
 		creatorGroup.POST("/workspace/revisions/:id/rollback", h.RollbackRevision)
 	}
 	if len(adminGroup) > 0 && adminGroup[0] != nil {
@@ -50,6 +56,7 @@ func (h *Handler) RegisterRoutes(creatorGroup *gin.RouterGroup, adminGroup ...*g
 		adminGroup[0].GET("/workspace/visual-editor", h.GetVisualEditorProfile)
 		adminGroup[0].GET("/workspace/revisions/:id", h.GetRevision)
 		adminGroup[0].GET("/workspace/revisions/:id/preview/*path", h.ServePreview)
+		adminGroup[0].POST("/workspace/revisions/:id/publish", h.PublishRevision)
 		adminGroup[0].POST("/workspace/revisions/:id/rollback", h.RollbackRevision)
 	}
 }
@@ -195,6 +202,50 @@ func (h *Handler) RollbackRevision(c *gin.Context) {
 			response.InternalError(c, "触发回退构建失败: "+err.Error())
 			return
 		}
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"code":    0,
+		"message": "success",
+		"data": gin.H{
+			"workspace_revision_id": revision.ID,
+			"tenant_id":             revision.TenantID,
+			"build_job_id":          jobID,
+		},
+	})
+}
+
+func (h *Handler) PublishRevision(c *gin.Context) {
+	if h.svc == nil {
+		response.InternalError(c, "workspace service unavailable")
+		return
+	}
+	revisionID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || revisionID == 0 {
+		response.BadRequest(c, "无效的 revision id")
+		return
+	}
+
+	revision, _, err := h.loadRevisionWithBuild(c, revisionID)
+	if err != nil {
+		h.handleRevisionLoadError(c, err)
+		return
+	}
+	if revision == nil {
+		response.NotFound(c, "workspace revision 不存在")
+		return
+	}
+
+	var jobID uint64
+	if h.triggerPublishBuild != nil {
+		jobID, err = h.triggerPublishBuild(c.Request.Context(), revision.TenantID, revision.ID)
+		if err != nil {
+			response.InternalError(c, "触发发布构建失败: "+err.Error())
+			return
+		}
+	} else if err := h.svc.PublishRevision(c.Request.Context(), &revisionID, nil); err != nil {
+		response.InternalError(c, "发布 workspace revision 失败: "+err.Error())
+		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{

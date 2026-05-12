@@ -66,6 +66,64 @@ func TestPublishRevisionActivatesAndArchivesOlderRevision(t *testing.T) {
 	}
 }
 
+func TestPublishRevisionArchivesShadowedLegacyPublishedContents(t *testing.T) {
+	t.Parallel()
+
+	db := openLifecycleTestDB(t)
+	svc := NewService(db, nil)
+
+	mustLifecycleExec(t, db, `INSERT INTO tenant_site_workspaces (id, tenant_id, active_revision_id, mode, source_type, workspace_status) VALUES (1, 1, 10, 'managed_theme', 'platform_theme', 'active')`)
+	mustLifecycleExec(t, db, `INSERT INTO tenant_workspace_revisions (id, workspace_id, tenant_id, revision_no, source, storage_path, status) VALUES (10, 1, 1, 1, 'bootstrap', '/tmp/rev10', 'published')`)
+	mustLifecycleExec(t, db, `INSERT INTO tenant_workspace_revisions (id, workspace_id, tenant_id, revision_no, parent_revision_id, source, storage_path, status) VALUES (11, 1, 1, 2, 10, 'editor', '/tmp/rev11', 'draft')`)
+	mustLifecycleExec(t, db, `INSERT INTO contents (id, tenant_id, title, slug, type, language, author_id, status, excerpt, content_hash, workspace_revision_id, updated_at)
+		VALUES (33, 1, '东晓南奇观之烧烤摊', 'untitled-2', 'post', 'zh', 7, 'published', '', '', NULL, '2026-05-08 00:39:18')`)
+	mustLifecycleExec(t, db, `INSERT INTO contents (id, tenant_id, title, slug, type, language, author_id, status, excerpt, content_hash, workspace_revision_id, updated_at)
+		VALUES (129, 1, '东晓南奇观之烧烤摊', 'untitled-13', 'post', 'zh', 7, 'published', '', '', 11, '2026-05-12 02:11:24')`)
+
+	if err := svc.PublishRevision(context.Background(), ptrUint64(11), nil); err != nil {
+		t.Fatalf("PublishRevision: %v", err)
+	}
+
+	var legacy struct {
+		Status string `gorm:"column:status"`
+	}
+	if err := db.Raw(`SELECT status FROM contents WHERE id = 33`).Scan(&legacy).Error; err != nil {
+		t.Fatalf("load legacy content: %v", err)
+	}
+	if legacy.Status != "archived" {
+		t.Fatalf("legacy content status = %q, want archived", legacy.Status)
+	}
+}
+
+func TestScanResidualLegacyContentsReturnsActiveRevisionShadowMatches(t *testing.T) {
+	t.Parallel()
+
+	db := openLifecycleTestDB(t)
+	svc := NewService(db, nil)
+
+	mustLifecycleExec(t, db, `INSERT INTO tenant_site_workspaces (id, tenant_id, active_revision_id, mode, source_type, workspace_status) VALUES (1, 1, 11, 'managed_theme', 'platform_theme', 'active')`)
+	mustLifecycleExec(t, db, `INSERT INTO tenant_workspace_revisions (id, workspace_id, tenant_id, revision_no, source, storage_path, status) VALUES (10, 1, 1, 1, 'bootstrap', '/tmp/rev10', 'archived')`)
+	mustLifecycleExec(t, db, `INSERT INTO tenant_workspace_revisions (id, workspace_id, tenant_id, revision_no, parent_revision_id, source, storage_path, status) VALUES (11, 1, 1, 2, 10, 'editor', '/tmp/rev11', 'published')`)
+	mustLifecycleExec(t, db, `INSERT INTO contents (id, tenant_id, title, slug, type, language, author_id, status, excerpt, content_hash, workspace_revision_id, updated_at)
+		VALUES (33, 1, '东晓南奇观之烧烤摊', 'untitled-2', 'post', 'zh', 7, 'published', '', '', NULL, '2026-05-08 00:39:18')`)
+	mustLifecycleExec(t, db, `INSERT INTO contents (id, tenant_id, title, slug, type, language, author_id, status, excerpt, content_hash, logical_path, workspace_revision_id, updated_at)
+		VALUES (129, 1, '东晓南奇观之烧烤摊', 'untitled-13', 'post', 'zh', 7, 'published', '', '', 'status/untitled-13/index.md', 11, '2026-05-12 02:11:24')`)
+
+	rows, err := svc.ScanResidualLegacyContents(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("ScanResidualLegacyContents: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1", len(rows))
+	}
+	if rows[0].LegacyContentID != 33 || rows[0].WorkspaceContentID != 129 {
+		t.Fatalf("unexpected row: %#v", rows[0])
+	}
+	if rows[0].ActiveRevisionID != 11 {
+		t.Fatalf("active revision = %d, want 11", rows[0].ActiveRevisionID)
+	}
+}
+
 func TestMarkRevisionBuildingAndFailed(t *testing.T) {
 	t.Parallel()
 
@@ -327,6 +385,23 @@ func openLifecycleTestDB(t *testing.T) *gorm.DB {
 		`CREATE TABLE tenants (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			slug TEXT NOT NULL,
+			deleted_at DATETIME NULL
+		);`,
+		`CREATE TABLE contents (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			tenant_id INTEGER NOT NULL,
+			title TEXT,
+			slug TEXT,
+			type TEXT,
+			language TEXT,
+			author_id INTEGER,
+			status TEXT,
+			excerpt TEXT NULL,
+			content_hash TEXT NULL,
+			source_path TEXT NULL,
+			logical_path TEXT NULL,
+			workspace_revision_id INTEGER NULL,
+			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 			deleted_at DATETIME NULL
 		);`,
 		`CREATE TABLE tenant_theme_config (
