@@ -41,8 +41,11 @@ type testTenantDomain struct {
 	ID          uint64 `gorm:"primaryKey;autoIncrement"`
 	TenantID    uint64 `gorm:"index"`
 	Domain      string `gorm:"type:varchar(255)"`
+	IsPrimary   bool
 	VerifyToken string `gorm:"type:varchar(64)"`
 	SSLStatus   string `gorm:"type:varchar(32)"`
+	VerifiedAt  *time.Time
+	LastCheckAt *time.Time
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 	DeletedAt   gorm.DeletedAt `gorm:"index"`
@@ -293,6 +296,32 @@ func TestRequireCapability_DomainFallsThroughToQuotaGate(t *testing.T) {
 	data := resp["data"].(map[string]any)
 	if data["feature"] != "custom_domains" {
 		t.Fatalf("expected feature custom_domains, got %v", data["feature"])
+	}
+}
+
+func TestRequireCapability_DomainAllowedByPlanIDDespiteLegacyPlanString(t *testing.T) {
+	env := setupCapabilityTestEnv(t, capabilityTestOptions{
+		role:         "creator",
+		tenantPlan:   "free",
+		tenantPlanID: 2,
+		roleEffects:  map[string]string{},
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/creator/domains", bytes.NewBufferString(`{"domain":"a.example.com"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	env.router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	resp := parseResp(t, rec)
+	if int(resp["code"].(float64)) != 0 {
+		t.Fatalf("expected success code 0, got %v", resp["code"])
+	}
+	data := resp["data"].(map[string]any)
+	if data["domain"] != "a.example.com" {
+		t.Fatalf("expected normalized domain a.example.com, got %v", data["domain"])
 	}
 }
 

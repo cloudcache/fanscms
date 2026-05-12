@@ -639,26 +639,13 @@ func (s *Service) AddDomain(ctx context.Context, tenantID uint64, domain string)
 		return nil, fmt.Errorf("域名不能为空")
 	}
 
-	// Check domain limit by plan
-	t, err := s.GetByID(ctx, tenantID)
-	if err != nil {
-		return nil, err
-	}
-
-	var count int64
-	s.db.WithContext(ctx).Model(&TenantDomain{}).Where("tenant_id = ?", tenantID).Count(&count)
-	maxDomains := s.maxDomainsForPlan(t.Plan)
-	if count >= int64(maxDomains) {
-		return nil, fmt.Errorf("当前套餐最多绑定 %d 个自定义域名", maxDomains)
-	}
-
 	td := &TenantDomain{
 		TenantID:    tenantID,
 		Domain:      domain,
 		VerifyToken: uuid.New().String()[:32],
 		SSLStatus:   "pending",
 	}
-	err = s.db.WithContext(ctx).Create(td).Error
+	err := s.db.WithContext(ctx).Create(td).Error
 	s.decorateDomainVerificationRecord(td)
 	return td, err
 }
@@ -711,17 +698,6 @@ func (s *Service) VerifyDomain(ctx context.Context, tenantID uint64, domainID ui
 		return nil, fmt.Errorf("%w: 请为 %s 添加 TXT 记录，值为 %s", ErrDomainTXTRecordNotFound, verifyHost, td.VerifyToken)
 	}
 	return &td, nil
-}
-
-func (s *Service) maxDomainsForPlan(plan string) int {
-	switch plan {
-	case "enterprise":
-		return 5
-	case "creator_pro":
-		return 1
-	default:
-		return 0
-	}
 }
 
 func defaultLookupTXT(ctx context.Context, host string) ([]string, error) {

@@ -40,6 +40,12 @@ func Middleware(svc *Service, platformDomain string) gin.HandlerFunc {
 
 		lookupHost := normalizeLookupHost(host)
 		if lookupHost != "" && !strings.HasPrefix(lookupHost, "localhost") && !strings.HasPrefix(lookupHost, "127.") && !isIPHost(lookupHost) {
+			if isPlatformAppHost(lookupHost, normalizedPlatformDomain) {
+				c.Set(ContextKeyTenantID, uint64(0))
+				c.Next()
+				return
+			}
+
 			// Custom domain (including platform-like host explicitly bound in tenant_domains).
 			if lookupHost != normalizedPlatformDomain {
 				t, err = svc.GetByDomain(ctx, lookupHost)
@@ -96,6 +102,13 @@ func Middleware(svc *Service, platformDomain string) gin.HandlerFunc {
 		}
 		c.Next()
 	}
+}
+
+func isPlatformAppHost(host, platformDomain string) bool {
+	if host == "" || platformDomain == "" {
+		return false
+	}
+	return host == "app."+platformDomain || host == "www."+platformDomain
 }
 
 func normalizeLookupHost(host string) string {

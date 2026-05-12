@@ -255,6 +255,13 @@ func (h *Handler) platformHostForTenant(t *Tenant) string {
 	return subdomain + "." + h.platformDomain
 }
 
+func (h *Handler) defaultSiteURLForTenant(t *Tenant) string {
+	if host := h.platformHostForTenant(t); host != "" {
+		return h.siteScheme() + "://" + host
+	}
+	return ""
+}
+
 func (h *Handler) decorateTenantQuickAccess(t *Tenant) {
 	if t == nil {
 		return
@@ -262,9 +269,10 @@ func (h *Handler) decorateTenantQuickAccess(t *Tenant) {
 	if strings.TrimSpace(t.PlatformSubdomain) == "" {
 		t.PlatformSubdomain = strings.TrimSpace(strings.ToLower(t.Slug))
 	}
-	if host := h.platformHostForTenant(t); host != "" {
+	if siteURL := h.defaultSiteURLForTenant(t); siteURL != "" {
+		host := strings.TrimPrefix(strings.TrimPrefix(siteURL, "https://"), "http://")
 		t.DefaultDomain = host
-		t.DefaultSiteURL = h.siteScheme() + "://" + host
+		t.DefaultSiteURL = siteURL
 	}
 	if strings.TrimSpace(h.platformDomain) != "" {
 		t.CreatorProfileURL = h.siteScheme() + "://" + h.platformDomain + "/u/" + t.Slug
@@ -1650,19 +1658,20 @@ func (h *Handler) PublicGetSite(c *gin.Context) {
 
 	// Return safe public fields only
 	response.Success(c, gin.H{
-		"id":           t.ID,
-		"slug":         t.Slug,
-		"name":         t.Name,
-		"tagline":      t.Tagline,
-		"description":  t.Description,
-		"logo_url":     t.LogoURL,
-		"favicon_url":  t.FaviconURL,
-		"cover_url":    t.CoverURL,
-		"accent_color": t.AccentColor,
-		"language":     t.Language,
-		"theme_name":   t.ThemeName,
-		"creator_id":   t.CreatorID,
-		"settings":     t.Settings,
+		"id":               t.ID,
+		"slug":             t.Slug,
+		"name":             t.Name,
+		"tagline":          t.Tagline,
+		"description":      t.Description,
+		"logo_url":         t.LogoURL,
+		"favicon_url":      t.FaviconURL,
+		"cover_url":        t.CoverURL,
+		"accent_color":     t.AccentColor,
+		"language":         t.Language,
+		"theme_name":       t.ThemeName,
+		"creator_id":       t.CreatorID,
+		"settings":         t.Settings,
+		"default_site_url": h.defaultSiteURLForTenant(t),
 	})
 }
 

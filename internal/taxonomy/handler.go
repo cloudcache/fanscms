@@ -287,8 +287,10 @@ func (h *TaxonomyHandler) DeleteTag(c *gin.Context) {
 }
 
 func (h *TaxonomyHandler) resolveTenantID(c *gin.Context) (uint64, bool) {
-	if tid, ok := tenant.GetTenantID(c); ok && tid > 0 {
-		return tid, true
+	if _, exists := c.Get(tenant.ContextKeyTenantID); exists {
+		if tid, ok := tenant.GetTenantID(c); ok {
+			return tid, true
+		}
 	}
 
 	userID, ok := middleware.GetUserID(c)

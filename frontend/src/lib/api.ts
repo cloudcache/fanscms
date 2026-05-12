@@ -58,6 +58,16 @@ const API_BASE = process.env.NEXT_PUBLIC_API_BASE || '/api/v1';
 class ApiClient {
   private token: string | null = null;
 
+  private getTenantForwardHeaders(): Record<string, string> {
+    if (typeof window === 'undefined') return {};
+    const host = window.location.host;
+    const proto = window.location.protocol.replace(':', '');
+    const headers: Record<string, string> = {};
+    if (host) headers['X-Forwarded-Host'] = host;
+    if (proto) headers['X-Forwarded-Proto'] = proto;
+    return headers;
+  }
+
   // ── Token refresh 三层防御 ──────────────────────────────────
   //
   // 问题场景：用户疯狂 F5 / 多 tab 并行 / 页面内 N 个接口同时 401
@@ -96,6 +106,7 @@ class ApiClient {
   private async request<T>(path: string, options: RequestInit = {}): Promise<T> {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
+      ...this.getTenantForwardHeaders(),
       ...(options.headers as Record<string, string>),
     };
 
@@ -154,7 +165,9 @@ class ApiClient {
 
   /** Upload helper — does NOT set Content-Type (browser adds multipart boundary automatically) */
   private async upload<T>(path: string, formData: FormData): Promise<T> {
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = {
+      ...this.getTenantForwardHeaders(),
+    };
     const token = this.getToken();
     if (token) headers['Authorization'] = `Bearer ${token}`;
 

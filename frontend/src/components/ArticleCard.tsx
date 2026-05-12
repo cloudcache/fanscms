@@ -1,7 +1,6 @@
 'use client';
 
 import Link from 'next/link';
-import Image from 'next/image';
 import { formatDistanceToNow } from 'date-fns';
 import { zhCN } from 'date-fns/locale';
 import { Heart, MessageCircle } from 'lucide-react';
@@ -11,6 +10,36 @@ import type { Content } from '@/types';
 interface ArticleCardProps {
   content: Content;
   linkPrefix?: string; // e.g. "/u/alice/posts" — defaults to ""
+  assetBaseURL?: string;
+}
+
+function resolveContentImageURL(rawURL?: string, assetBaseURL?: string): string | undefined {
+  if (!rawURL) return undefined;
+  const value = rawURL.trim();
+  if (!value) return undefined;
+  if (/^(data:|blob:)/i.test(value)) return value;
+  if (/^https?:\/\//i.test(value)) return value;
+  if (/^\/\//.test(value)) {
+    if (typeof window !== 'undefined' && window.location.protocol) {
+      return `${window.location.protocol}${value}`;
+    }
+    return `https:${value}`;
+  }
+
+  const baseCandidates = [assetBaseURL];
+  if (typeof window !== 'undefined') {
+    baseCandidates.push(window.location.origin);
+  }
+
+  for (const base of baseCandidates) {
+    if (!base) continue;
+    try {
+      return new URL(value, base).toString();
+    } catch {
+      continue;
+    }
+  }
+  return value;
 }
 
 function estimateReadTime(excerpt?: string): number {
@@ -32,7 +61,7 @@ function formatDate(dateStr?: string): string {
   }
 }
 
-export default function ArticleCard({ content, linkPrefix }: ArticleCardProps) {
+export default function ArticleCard({ content, linkPrefix, assetBaseURL }: ArticleCardProps) {
   const {
     title,
     slug,
@@ -50,6 +79,7 @@ export default function ArticleCard({ content, linkPrefix }: ArticleCardProps) {
   const readTime = estimateReadTime(excerpt);
   const likeCount = reaction_counts?.like ?? 0;
   const comments = comment_count ?? 0;
+  const coverImageSrc = resolveContentImageURL(cover_image_url, assetBaseURL);
 
   // Build the article link.
   // Priority: explicit linkPrefix > author-derived /u/{username}/posts/{slug}
@@ -124,11 +154,12 @@ export default function ArticleCard({ content, linkPrefix }: ArticleCardProps) {
         </div>
 
         {/* Cover image */}
-        {cover_image_url && (
+        {coverImageSrc && (
           <div className="hidden sm:block shrink-0">
-            <Image
-              src={cover_image_url}
+            <img
+              src={coverImageSrc}
               alt={title}
+              loading="lazy"
               width={112}
               height={112}
               className="w-28 h-28 object-cover rounded-lg"
