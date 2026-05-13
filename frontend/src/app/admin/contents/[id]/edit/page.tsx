@@ -464,10 +464,10 @@ export default function EditContentPage() {
   const transitions = STATUS_TRANSITIONS[content.status] || [];
 
   return (
-    <div className="max-w-full space-y-2">
+    <div className="max-w-full space-y-1.5">
       <div className="overflow-hidden rounded-xl border border-border bg-white">
-        <div className="flex flex-col gap-1.5 px-3 py-1.5 xl:flex-row xl:items-center xl:justify-between">
-          <div className="flex items-center gap-2.5">
+        <div className="flex flex-col gap-1 px-2.5 py-1.5 xl:flex-row xl:items-center xl:justify-between">
+          <div className="flex items-center gap-2">
             <Link
               href="/admin/contents"
               className="inline-flex items-center gap-1 text-xs text-text-secondary hover:text-text transition-colors"
@@ -480,30 +480,30 @@ export default function EditContentPage() {
             </span>
           </div>
 
-          <div ref={heroRef} className={`flex-1 ${focusedSurface === 'hero' ? 'rounded-lg ring-2 ring-primary/30 px-2 py-1 -mx-2 -my-1' : ''}`}>
+          <div ref={heroRef} className={`flex-1 ${focusedSurface === 'hero' ? 'rounded-lg ring-2 ring-primary/30 px-1.5 py-0.5 -mx-1.5 -my-0.5' : ''}`}>
             <input
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              className="h-8 w-full rounded-lg border-0 bg-transparent px-0 text-lg font-semibold tracking-tight text-text focus:outline-none"
+              className="h-7 w-full rounded-lg border-0 bg-transparent px-0 text-base font-semibold tracking-tight text-text focus:outline-none"
               placeholder="给这篇内容起个清楚的名字"
             />
           </div>
 
-          <div className="flex flex-wrap items-center justify-end gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
             <button
               type="button"
               onClick={() => setInspectorOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1 text-[11px] font-medium text-text-secondary transition hover:bg-bg-secondary"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2 py-1 text-[11px] font-medium text-text-secondary transition hover:bg-bg-secondary"
             >
               <PanelRight size={13} />
-              页面菜单
+              菜单
             </button>
             {transitions.map((t) => (
               <button
                 key={t.status}
                 onClick={() => handleStatusChange(t.status)}
-                className="rounded-lg border border-border px-2.5 py-1 text-[11px] font-medium text-text-secondary transition-colors hover:bg-bg-secondary hover:text-text"
+                className="rounded-lg border border-border px-2 py-1 text-[11px] font-medium text-text-secondary transition-colors hover:bg-bg-secondary hover:text-text"
               >
                 {t.label}
               </button>
@@ -511,7 +511,7 @@ export default function EditContentPage() {
 
             <button
               onClick={handleManualSave}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-primary-hover"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-2 py-1 text-[11px] font-medium text-white transition-colors hover:bg-primary-hover"
             >
               <Save size={13} />
               保存

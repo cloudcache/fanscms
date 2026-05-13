@@ -1,6 +1,7 @@
 'use client';
 
-import ReactMarkdown from 'react-markdown';
+import { Image as ImageIcon, List, Lock, DollarSign } from 'lucide-react';
+import MarkdownRenderer from '@/components/MarkdownRenderer';
 import type { VisitorPlan } from '@/types';
 
 type FocusSurface = 'hero' | 'toc' | 'gate' | 'pricing' | 'markdown';
@@ -67,45 +68,48 @@ export default function ContentPreviewCanvas({
       <div className="mx-auto max-w-5xl p-4 md:p-5">
         <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
-            <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium text-slate-500">
-              <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1">预览</span>
-              <span className="rounded-full border border-slate-200 bg-white px-2.5 py-1">{visibilityCopy.title}</span>
-              <span className="rounded-full border border-slate-200 bg-white px-2.5 py-1">{showTOC ? 'TOC 开启' : 'TOC 关闭'}</span>
-              {hasPricing && (
-                <span className="rounded-full border border-slate-200 bg-white px-2.5 py-1">
-                  {singlePrice ? `${singlePrice} ${singleCurrency || 'CNY'}` : '未定价'}
-                </span>
-              )}
+            <div className="text-xs text-slate-500">
+              {visibilityCopy.title}
+              {showTOC ? ' · TOC 开启' : ' · TOC 关闭'}
+              {hasPricing ? ` · ${singlePrice ? `${singlePrice} ${singleCurrency || 'CNY'}` : '未定价'}` : ''}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => onFocusSurface?.('hero')}
-                className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50"
+                title="编辑封面"
+                aria-label="编辑封面"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 transition hover:bg-slate-50"
               >
-                封面
+                <ImageIcon size={14} />
               </button>
               <button
                 type="button"
                 onClick={() => onFocusSurface?.('toc')}
-                className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50"
+                title="编辑 TOC"
+                aria-label="编辑 TOC"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 transition hover:bg-slate-50"
               >
-                TOC
+                <List size={14} />
               </button>
               <button
                 type="button"
                 onClick={() => onFocusSurface?.(visibility === 'purchased' ? 'pricing' : 'gate')}
-                className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50"
+                title="编辑访问权限"
+                aria-label="编辑访问权限"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 transition hover:bg-slate-50"
               >
-                权限
+                <Lock size={14} />
               </button>
               {hasPricing && (
                 <button
                   type="button"
                   onClick={() => onFocusSurface?.('pricing')}
-                  className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50"
+                  title="编辑定价"
+                  aria-label="编辑定价"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 transition hover:bg-slate-50"
                 >
-                  定价
+                  <DollarSign size={14} />
                 </button>
               )}
             </div>
@@ -123,15 +127,8 @@ export default function ContentPreviewCanvas({
             <p className="text-sm leading-6 text-slate-500">{excerpt || visibilityCopy.body}</p>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 text-xs text-slate-500">
-            <span>右边只看最终效果。正文、表格、会员块和组件统一回左侧编辑器处理。</span>
-            <button
-              type="button"
-              onClick={() => onFocusSurface?.('markdown')}
-              className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50"
-            >
-              编辑正文
-            </button>
+          <div className="border-b border-slate-200 px-4 py-3 text-xs text-slate-500">
+            这里是最终预览。正文、表格、会员块和组件统一回左侧编辑器处理。
           </div>
 
           <button
@@ -139,9 +136,7 @@ export default function ContentPreviewCanvas({
             onClick={() => onFocusSurface?.('markdown')}
             className="block w-full text-left px-5 py-6 transition hover:bg-slate-50/70"
           >
-            <div className="article-content prose prose-slate max-w-none">
-              <ReactMarkdown>{markdown || '点击左侧开始写正文。'}</ReactMarkdown>
-            </div>
+            <MarkdownRenderer content={markdown || '点击左侧开始写正文。'} />
           </button>
         </div>
       </div>

@@ -22,6 +22,9 @@ import {
   Lock,
   FileCode2,
   ExternalLink,
+  List,
+  ListOrdered,
+  Strikethrough,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import type { VisitorPlan } from '@/types';
@@ -34,25 +37,6 @@ interface MarkdownEditorProps {
   visitorPlans?: VisitorPlan[];
   locatePattern?: string;
 }
-
-interface ToolbarAction {
-  icon: React.ComponentType<{ size?: number }>;
-  label: string;
-  prefix: string;
-  suffix: string;
-  block?: boolean;
-}
-
-const TOOLBAR_ACTIONS: ToolbarAction[] = [
-  { icon: Bold, label: '粗体', prefix: '**', suffix: '**' },
-  { icon: Italic, label: '斜体', prefix: '*', suffix: '*' },
-  { icon: LinkIcon, label: '链接', prefix: '[', suffix: '](url)' },
-  { icon: Image, label: '图片', prefix: '![alt](', suffix: ')' },
-  { icon: Code, label: '代码块', prefix: '```\n', suffix: '\n```', block: true },
-  { icon: Heading2, label: 'H2', prefix: '## ', suffix: '', block: true },
-  { icon: Heading3, label: 'H3', prefix: '### ', suffix: '', block: true },
-  { icon: Quote, label: '引用', prefix: '> ', suffix: '', block: true },
-];
 
 interface BlockInsertItem {
   icon: React.ComponentType<{ size?: number; className?: string }>;
@@ -565,6 +549,30 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
     [value, onChange]
   );
 
+  const insertLinePrefix = useCallback(
+    (prefix: string) => {
+      const textarea = textareaRef.current;
+      if (!textarea) return;
+      const start = textarea.selectionStart;
+      const end = textarea.selectionEnd;
+      const lineStart = value.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+      const lineEndCandidate = value.indexOf('\n', end);
+      const lineEnd = lineEndCandidate === -1 ? value.length : lineEndCandidate;
+      const block = value.slice(lineStart, lineEnd);
+      const nextBlock = block
+        .split('\n')
+        .map((line) => `${prefix}${line}`)
+        .join('\n');
+      const nextValue = value.slice(0, lineStart) + nextBlock + value.slice(lineEnd);
+      onChange(nextValue);
+      requestAnimationFrame(() => {
+        textarea.focus();
+        textarea.setSelectionRange(lineStart, lineStart + nextBlock.length);
+      });
+    },
+    [onChange, value]
+  );
+
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
       const isCtrlOrCmd = e.ctrlKey || e.metaKey;
@@ -719,6 +727,7 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
   const formatMenuItems = [
     { label: '粗体', description: '强调选中的文字', onSelect: () => insertSyntax('**', '**') },
     { label: '斜体', description: '轻量强调', onSelect: () => insertSyntax('*', '*') },
+    { label: '删除线', description: '标记删除线', onSelect: () => insertSyntax('~~', '~~') },
     { label: '链接', description: '插入链接', onSelect: () => insertSyntax('[', '](url)') },
     { label: '引用', description: '插入引用段落', onSelect: () => insertSyntax('> ', '', true) },
     { label: '代码块', description: '插入 fenced code block', onSelect: () => insertSyntax('```\n', '\n```', true) },
@@ -727,6 +736,9 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
   const structureMenuItems = [
     { label: '二级标题', description: '插入 H2 标题', onSelect: () => insertBlock('## 新章节\n') },
     { label: '三级标题', description: '插入 H3 标题', onSelect: () => insertBlock('### 小节标题\n') },
+    { label: '无序列表', description: '插入项目符号', onSelect: () => insertLinePrefix('- ') },
+    { label: '有序列表', description: '插入编号列表', onSelect: () => insertLinePrefix('1. ') },
+    { label: '任务列表', description: '插入待办列表', onSelect: () => insertLinePrefix('- [ ] ') },
     { label: '折叠面板', description: '插入 details 块', onSelect: () => insertBlock('{{< details summary="点击展开" >}}\n折叠的内容在这里\n{{< /details >}}\n') },
     { label: '分割线', description: '插入分隔块', onSelect: () => insertBlock('{{< divider >}}\n') },
   ];
@@ -738,10 +750,42 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
     { label: '插入付费区块', template: '<!-- paid -->\n此处内容仅订阅者可见\n<!-- /paid -->\n' },
   ];
 
+  const quickTools = [
+    { label: 'B', title: '粗体', onClick: () => insertSyntax('**', '**') },
+    { label: 'I', title: '斜体', onClick: () => insertSyntax('*', '*') },
+    { label: 'S', title: '删除线', onClick: () => insertSyntax('~~', '~~') },
+    { label: '链', title: '链接', onClick: () => insertSyntax('[', '](url)') },
+    { label: '图', title: '图片', onClick: () => insertSyntax('![alt](', ')') },
+    { label: '表', title: '表格', onClick: () => setToolbarMenu('insert') },
+    { label: '</>', title: '代码块', onClick: () => insertSyntax('```\n', '\n```', true) },
+    { label: '"', title: '引用', onClick: () => insertSyntax('> ', '', true) },
+    { label: 'H2', title: '二级标题', onClick: () => insertBlock('## 新章节\n') },
+    { label: 'H3', title: '三级标题', onClick: () => insertBlock('### 小节标题\n') },
+    { label: '•', title: '无序列表', onClick: () => insertLinePrefix('- ') },
+    { label: '1.', title: '有序列表', onClick: () => insertLinePrefix('1. ') },
+    { label: '[]', title: '任务列表', onClick: () => insertLinePrefix('- [ ] ') },
+  ];
+
   return (
     <div className="flex h-full flex-col overflow-hidden bg-white">
       {/* Toolbar */}
       <div className="flex items-center gap-2 border-b border-border bg-white px-3 py-2" ref={toolbarMenuRef}>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {quickTools.map((tool) => (
+            <button
+              key={tool.title}
+              type="button"
+              onClick={tool.onClick}
+              title={tool.title}
+              className="inline-flex min-w-8 items-center justify-center rounded-md border border-transparent px-2 py-1 text-xs font-medium text-text-secondary transition hover:border-border hover:bg-bg-secondary hover:text-text"
+            >
+              {tool.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="h-5 w-px bg-border" />
+
         {[
           {
             key: 'format' as const,
@@ -784,74 +828,105 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
                 <ChevronDownIcon size={13} />
               </button>
               {active && (
-                <div className="absolute left-0 top-full z-50 mt-2 w-72 overflow-hidden rounded-xl border border-border bg-white p-2 shadow-2xl">
-                  <div className="space-y-1">
-                    {group.items.map((item) => (
-                      <button
-                        key={`${group.key}-${item.label}`}
-                        type="button"
-                        onClick={() => {
-                          item.onSelect();
-                          setToolbarMenu(null);
-                        }}
-                        className="w-full rounded-lg px-3 py-2 text-left transition hover:bg-bg-secondary"
-                      >
-                        <div className="text-sm font-medium text-text">{item.label}</div>
-                        <div className="text-xs text-text-muted">{item.description}</div>
-                      </button>
-                    ))}
-                  </div>
-                  {group.key === 'insert' && (
-                    <div className="mt-2 overflow-hidden rounded-lg border border-slate-200 bg-white">
-                      <div className="border-b border-slate-200 px-3 py-2">
-                        <div className="text-lg font-semibold text-slate-900">
-                          {toolbarTableSize ? `${toolbarTableSize.rows}×${toolbarTableSize.cols}` : '2×2'} 表格
+                <div
+                  className={`absolute left-0 top-full z-50 mt-2 overflow-hidden rounded-xl border border-border bg-white p-2 shadow-2xl ${
+                    group.key === 'insert' ? 'w-[26rem]' : 'w-72'
+                  }`}
+                >
+                  {group.key === 'insert' ? (
+                    <div className="space-y-2">
+                      <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+                        <div className="border-b border-slate-200 px-3 py-2">
+                          <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-slate-500">常用区块</div>
+                        </div>
+                        <div className="max-h-72 space-y-1 overflow-y-auto p-2">
+                          {group.items.map((item) => (
+                            <button
+                              key={`${group.key}-${item.label}`}
+                              type="button"
+                              onClick={() => {
+                                item.onSelect();
+                                setToolbarMenu(null);
+                              }}
+                              className="w-full rounded-lg px-3 py-2 text-left transition hover:bg-bg-secondary"
+                            >
+                              <div className="text-sm font-medium text-text">{item.label}</div>
+                              <div className="text-xs text-text-muted">{item.description}</div>
+                            </button>
+                          ))}
                         </div>
                       </div>
-                      <div className="bg-slate-50 px-3 py-3">
-                      <div
-                        className="grid grid-cols-10 gap-1"
-                        onMouseLeave={() => setToolbarTableSize(null)}
-                      >
-                        {Array.from({ length: 100 }).map((_, index) => {
-                          const row = Math.floor(index / 10) + 1;
-                          const col = (index % 10) + 1;
-                          const active =
-                            toolbarTableSize != null &&
-                            row <= toolbarTableSize.rows &&
-                            col <= toolbarTableSize.cols;
-                          return (
-                            <button
-                              key={`table-pick-${row}-${col}`}
-                              type="button"
-                              onClick={() => insertVisualTable(row, col)}
-                              onMouseEnter={() => setToolbarTableSize({ rows: row, cols: col })}
-                              className={`h-7 w-7 rounded-sm border transition ${
-                                active
-                                  ? 'border-primary bg-primary/10'
-                                  : 'border-slate-300 bg-white hover:border-slate-500 hover:bg-slate-100'
-                              }`}
-                              aria-label={`插入 ${row} 行 ${col} 列表格`}
-                              title={`${row} × ${col}`}
-                            />
-                          );
-                        })}
+                      <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+                        <div className="border-b border-slate-200 px-3 py-2">
+                          <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-slate-500">表格</div>
+                        </div>
+                        <div className="border-b border-slate-200 px-3 py-2">
+                          <div className="text-lg font-semibold text-slate-900">
+                            {toolbarTableSize ? `${toolbarTableSize.rows}×${toolbarTableSize.cols}` : '2×2'} 表格
+                          </div>
+                        </div>
+                        <div className="bg-slate-50 px-3 py-3">
+                          <div
+                            className="grid grid-cols-9 gap-1"
+                            onMouseLeave={() => setToolbarTableSize(null)}
+                          >
+                            {Array.from({ length: 81 }).map((_, index) => {
+                              const row = Math.floor(index / 9) + 2;
+                              const col = (index % 9) + 2;
+                              const active =
+                                toolbarTableSize != null &&
+                                row <= toolbarTableSize.rows &&
+                                col <= toolbarTableSize.cols;
+                              return (
+                                <button
+                                  key={`table-pick-${row}-${col}`}
+                                  type="button"
+                                  onClick={() => insertVisualTable(row, col)}
+                                  onMouseEnter={() => setToolbarTableSize({ rows: row, cols: col })}
+                                  className={`h-7 w-7 rounded-sm border transition ${
+                                    active
+                                      ? 'border-primary bg-primary/10'
+                                      : 'border-slate-300 bg-white hover:border-slate-500 hover:bg-slate-100'
+                                  }`}
+                                  aria-label={`插入 ${row} 行 ${col} 列表格`}
+                                  title={`${row} × ${col}`}
+                                />
+                              );
+                            })}
+                          </div>
+                        </div>
+                        <div className="border-t border-slate-200 px-3 py-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              insertVisualTable(
+                                toolbarTableSize?.rows || 4,
+                                toolbarTableSize?.cols || 4
+                              )
+                            }
+                            className="w-full rounded-lg px-2 py-2 text-left text-sm font-medium text-slate-800 transition hover:bg-slate-50"
+                          >
+                            插入表格...
+                          </button>
+                        </div>
                       </div>
-                      </div>
-                      <div className="border-t border-slate-200 px-3 py-2">
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      {group.items.map((item) => (
                         <button
+                          key={`${group.key}-${item.label}`}
                           type="button"
-                          onClick={() =>
-                            insertVisualTable(
-                              toolbarTableSize?.rows || 4,
-                              toolbarTableSize?.cols || 4
-                            )
-                          }
-                          className="w-full rounded-lg px-2 py-2 text-left text-sm font-medium text-slate-800 transition hover:bg-slate-50"
+                          onClick={() => {
+                            item.onSelect();
+                            setToolbarMenu(null);
+                          }}
+                          className="w-full rounded-lg px-3 py-2 text-left transition hover:bg-bg-secondary"
                         >
-                          插入表格...
+                          <div className="text-sm font-medium text-text">{item.label}</div>
+                          <div className="text-xs text-text-muted">{item.description}</div>
                         </button>
-                      </div>
+                      ))}
                     </div>
                   )}
                 </div>
@@ -951,8 +1026,8 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
                 onMouseLeave={() => setCtxTableSize(null)}
               >
                 {Array.from({ length: 64 }).map((_, index) => {
-                  const row = Math.floor(index / 8) + 1;
-                  const col = (index % 8) + 1;
+                  const row = Math.floor(index / 8) + 2;
+                  const col = (index % 8) + 2;
                   const active =
                     ctxTableSize != null &&
                     row <= ctxTableSize.rows &&
