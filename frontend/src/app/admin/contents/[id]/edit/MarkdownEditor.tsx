@@ -908,8 +908,8 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
                         <div className="bg-slate-50 px-3 py-3">
                           <div ref={toolbarTableScrollRef} className="max-h-[24rem] overflow-auto pb-1">
                             <div
-                              className="inline-grid min-w-max gap-1"
-                              style={{ gridTemplateColumns: `repeat(${toolbarTableBounds.cols}, minmax(0, 1fr))` }}
+                              className="grid w-max gap-1"
+                              style={{ gridTemplateColumns: `repeat(${toolbarTableBounds.cols}, 2.25rem)` }}
                               onMouseLeave={() => setToolbarTableSize(null)}
                             >
                               {Array.from({ length: toolbarTableBounds.cols * toolbarTableBounds.rows }).map((_, index) => {
@@ -1068,37 +1068,39 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
               <div className="mb-2 text-base font-semibold text-text">
                 {ctxTableSize ? `${ctxTableSize.rows}×${ctxTableSize.cols}` : '2×2'} 表格
               </div>
-              <div
-                className="grid gap-1"
-                style={{ gridTemplateColumns: `repeat(${ctxTableBounds.cols}, minmax(0, 1fr))` }}
-                onMouseLeave={() => setCtxTableSize(null)}
-              >
-                {Array.from({ length: ctxTableBounds.cols * ctxTableBounds.rows }).map((_, index) => {
-                  const row = Math.floor(index / ctxTableBounds.cols) + 2;
-                  const col = (index % ctxTableBounds.cols) + 2;
-                  const active =
-                    ctxTableSize != null &&
-                    row <= ctxTableSize.rows &&
-                    col <= ctxTableSize.cols;
-                  return (
-                    <button
-                    key={`ctx-table-${row}-${col}`}
-                    type="button"
-                    onClick={() => insertVisualTable(row, col, ctxMenu.start, ctxMenu.end)}
-                    onMouseEnter={() => {
-                      setCtxTableSize({ rows: row, cols: col });
-                      growContextTableBounds(row, col);
-                    }}
-                    className={`h-6 w-6 rounded-sm border transition ${
-                      active
-                        ? 'border-primary bg-primary/10'
-                          : 'border-slate-300 bg-white hover:border-slate-500 hover:bg-slate-100'
-                      }`}
-                      aria-label={`插入 ${row} 行 ${col} 列表格`}
-                      title={`${row} × ${col}`}
-                    />
-                  );
-                })}
+              <div className="max-h-72 overflow-auto pb-1">
+                <div
+                  className="grid w-max gap-1"
+                  style={{ gridTemplateColumns: `repeat(${ctxTableBounds.cols}, 2rem)` }}
+                  onMouseLeave={() => setCtxTableSize(null)}
+                >
+                  {Array.from({ length: ctxTableBounds.cols * ctxTableBounds.rows }).map((_, index) => {
+                    const row = Math.floor(index / ctxTableBounds.cols) + 2;
+                    const col = (index % ctxTableBounds.cols) + 2;
+                    const active =
+                      ctxTableSize != null &&
+                      row <= ctxTableSize.rows &&
+                      col <= ctxTableSize.cols;
+                    return (
+                      <button
+                      key={`ctx-table-${row}-${col}`}
+                      type="button"
+                      onClick={() => insertVisualTable(row, col, ctxMenu.start, ctxMenu.end)}
+                      onMouseEnter={() => {
+                        setCtxTableSize({ rows: row, cols: col });
+                        growContextTableBounds(row, col);
+                      }}
+                      className={`h-6 w-6 rounded-sm border transition ${
+                        active
+                          ? 'border-primary bg-primary/10'
+                            : 'border-slate-300 bg-white hover:border-slate-500 hover:bg-slate-100'
+                        }`}
+                        aria-label={`插入 ${row} 行 ${col} 列表格`}
+                        title={`${row} × ${col}`}
+                      />
+                    );
+                  })}
+                </div>
               </div>
               <button
                 type="button"

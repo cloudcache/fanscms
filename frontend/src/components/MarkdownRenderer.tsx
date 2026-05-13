@@ -12,6 +12,22 @@ interface MarkdownRendererProps {
 
 const PAYWALL_COMMENT = '<!-- 此内容需要订阅后查看 -->';
 
+function normalizePreviewMarkdown(source: string) {
+  return source
+    .split('\n')
+    .map((line) => {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('**|') && trimmed.endsWith('|**')) {
+        return line.replace(/\*\*\s*\|/, '|').replace(/\|\s*\*\*$/, '|');
+      }
+      if (trimmed.startsWith('__|') && trimmed.endsWith('|__')) {
+        return line.replace(/__\s*\|/, '|').replace(/\|\s*__$/, '|');
+      }
+      return line;
+    })
+    .join('\n');
+}
+
 function useRehypeHighlightLite() {
   const [plugin, setPlugin] = useState<any>(null);
   useEffect(() => {
@@ -28,9 +44,10 @@ export default function MarkdownRenderer({ content }: MarkdownRendererProps) {
     () => (rehypeHighlightLite ? [rehypeRaw, rehypeHighlightLite] : [rehypeRaw]),
     [rehypeHighlightLite]
   );
+  const normalizedContent = useMemo(() => normalizePreviewMarkdown(content), [content]);
 
   // Split content around paywall placeholder
-  const paywallIndex = content.indexOf(PAYWALL_COMMENT);
+  const paywallIndex = normalizedContent.indexOf(PAYWALL_COMMENT);
 
   if (paywallIndex === -1) {
     return (
@@ -39,14 +56,14 @@ export default function MarkdownRenderer({ content }: MarkdownRendererProps) {
           remarkPlugins={[remarkGfm]}
           rehypePlugins={rehypePlugins}
         >
-          {content}
+          {normalizedContent}
         </ReactMarkdown>
       </div>
     );
   }
 
-  const before = content.slice(0, paywallIndex);
-  const after = content.slice(paywallIndex + PAYWALL_COMMENT.length);
+  const before = normalizedContent.slice(0, paywallIndex);
+  const after = normalizedContent.slice(paywallIndex + PAYWALL_COMMENT.length);
 
   return (
     <div className="article-content">

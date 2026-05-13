@@ -113,10 +113,8 @@ export default function ContentPreviewCanvas({
           : null;
 
   return (
-    <div className="flex-1 overflow-y-auto bg-white">
-      <div className="mx-auto max-w-5xl p-4 md:p-5">
-        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
+    <div className="flex h-full min-w-0 flex-col overflow-y-auto bg-white">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-white px-5 py-3">
             <div className="text-xs text-slate-500">
               {visibilityCopy.title}
               {showTOC ? ' · TOC 开启' : ' · TOC 关闭'}
@@ -191,33 +189,31 @@ export default function ContentPreviewCanvas({
                 </div>
               )}
             </div>
-          </div>
-
-          {coverImageUrl ? (
-            <div className="border-b border-slate-200 bg-slate-50">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={coverImageUrl} alt={title || 'cover'} className="h-40 w-full object-cover" />
-            </div>
-          ) : null}
-
-          <div className="space-y-2 border-b border-slate-200 px-4 py-4">
-            <h1 className="text-3xl font-semibold tracking-tight text-slate-900">{title || '未命名内容'}</h1>
-            <p className="text-sm leading-6 text-slate-500">{excerpt || visibilityCopy.body}</p>
-          </div>
-
-          <div className="border-b border-slate-200 px-4 py-3 text-xs text-slate-500">
-            这里只看最终效果。点击正文可直接回到左侧继续编辑。
-          </div>
-
-          <button
-            type="button"
-            onClick={() => onFocusSurface?.('markdown')}
-            className="block w-full text-left px-5 py-6 transition hover:bg-slate-50/70"
-          >
-            <MarkdownRenderer content={markdown || '点击左侧开始写正文。'} />
-          </button>
-        </div>
       </div>
+
+      {coverImageUrl ? (
+        <div className="border-b border-border bg-slate-50">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={coverImageUrl} alt={title || 'cover'} className="h-40 w-full object-cover" />
+        </div>
+      ) : null}
+
+      <div className="space-y-2 border-b border-border px-5 py-5">
+        <h1 className="text-3xl font-semibold tracking-tight text-slate-900">{title || '未命名内容'}</h1>
+        <p className="text-sm leading-6 text-slate-500">{excerpt || visibilityCopy.body}</p>
+      </div>
+
+      <div className="border-b border-border px-5 py-3 text-xs text-slate-500">
+        这里只看最终效果。点击正文可直接回到左侧继续编辑。
+      </div>
+
+      <button
+        type="button"
+        onClick={() => onFocusSurface?.('markdown')}
+        className="block w-full flex-1 text-left px-5 py-6 transition hover:bg-slate-50/50"
+      >
+        <MarkdownRenderer content={markdown || '点击左侧开始写正文。'} />
+      </button>
     </div>
   );
 }
