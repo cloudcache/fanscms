@@ -180,7 +180,7 @@ const SLASH_COMMAND_ITEMS: SlashCommandItem[] = [
     icon: FileCode2,
     label: '表格',
     description: '插入一个可继续扩展的 Markdown 表格',
-    template: '| 列 1 | 列 2 | 列 3 |\n| --- | --- | --- |\n| 内容 1-1 | 内容 1-2 | 内容 1-3 |\n| 内容 2-1 | 内容 2-2 | 内容 2-3 |\n',
+    template: '| 列 1 | 列 2 | 列 3 |\n| --- | --- | --- |\n| 内容 1-1 | 内容 1-2 | 内容 1-3 |\n| 内容 2-1 | 内容 2-2 | 内容 2-3 |\n\n',
     keywords: ['table', '表格'],
   },
 ];
@@ -246,7 +246,7 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
     const body = Array.from({ length: safeRows }, (_, rowIndex) =>
       `| ${Array.from({ length: safeCols }, (_, colIndex) => `内容 ${rowIndex + 1}-${colIndex + 1}`).join(' | ')} |`
     );
-    return `${header}\n${divider}\n${body.join('\n')}\n`;
+    return `${header}\n${divider}\n${body.join('\n')}\n\n`;
   }, []);
 
   const insertBlock = useCallback(
@@ -634,6 +634,7 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
       const isCtrlOrCmd = e.ctrlKey || e.metaKey;
+      const textarea = textareaRef.current;
 
       if (slashMenu) {
         if (e.key === 'ArrowDown') {
@@ -660,10 +661,40 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
         }
       }
 
+      if (
+        e.key === 'Enter' &&
+        !e.shiftKey &&
+        !e.altKey &&
+        !isCtrlOrCmd &&
+        textarea &&
+        textarea.selectionStart === textarea.selectionEnd
+      ) {
+        const cursor = textarea.selectionStart;
+        const lineStart = value.lastIndexOf('\n', Math.max(0, cursor - 1)) + 1;
+        const lineEndCandidate = value.indexOf('\n', cursor);
+        const lineEnd = lineEndCandidate === -1 ? value.length : lineEndCandidate;
+        const currentLine = value.slice(lineStart, lineEnd);
+        const trailing = value.slice(lineEnd);
+
+        if (
+          cursor === lineEnd &&
+          isMarkdownTableLine(currentLine) &&
+          /^\s*$/.test(trailing)
+        ) {
+          e.preventDefault();
+          const nextValue = `${value.slice(0, lineEnd)}\n\n`;
+          onChange(nextValue);
+          requestAnimationFrame(() => {
+            textarea.focus();
+            textarea.setSelectionRange(nextValue.length, nextValue.length);
+          });
+          return;
+        }
+      }
+
       // Tab inserts 2 spaces
       if (e.key === 'Tab') {
         e.preventDefault();
-        const textarea = textareaRef.current;
         if (!textarea) return;
         const start = textarea.selectionStart;
         const end = textarea.selectionEnd;
@@ -811,7 +842,7 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
   return (
     <div className="flex h-full min-w-0 flex-col overflow-visible bg-white">
       {/* Toolbar */}
-      <div className="relative z-20 flex items-center gap-2 border-b border-border bg-white px-3 py-2" ref={toolbarMenuRef}>
+      <div className="relative z-20 flex min-h-[56px] items-center gap-2 border-b border-border bg-white px-3 py-2" ref={toolbarMenuRef}>
         {[
           {
             key: 'format' as const,
@@ -1186,6 +1217,11 @@ function mimeToExt(mime: string): string {
     default:
       return '';
   }
+}
+
+function isMarkdownTableLine(line: string): boolean {
+  const trimmed = line.trim();
+  return trimmed.startsWith('|') && trimmed.endsWith('|') && trimmed.split('|').length >= 3;
 }
 
 function isMarkdownTableDividerCell(cell: string): boolean {

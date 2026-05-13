@@ -586,13 +586,13 @@ export default function CreatorEditContentPage() {
       )}
 
       <div
-        className="overflow-visible rounded-2xl border border-border bg-white shadow-sm"
+        className="overflow-visible rounded-2xl border border-border bg-white"
         style={{ minHeight: 'calc(100vh - 220px)' }}
       >
-        <div className="relative grid gap-0 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+        <div className="relative grid gap-0 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] xl:divide-x xl:divide-border">
         <div
           ref={markdownRef}
-          className={`${previewMode ? 'hidden xl:flex' : 'flex'} relative z-20 min-h-[68vh] flex-col overflow-visible xl:border-r xl:border-border ${focusedSurface === 'markdown' ? 'ring-2 ring-inset ring-primary/25' : ''}`}
+          className={`${previewMode ? 'hidden xl:flex' : 'flex'} relative z-20 min-h-[68vh] flex-col overflow-visible ${focusedSurface === 'markdown' ? 'ring-2 ring-inset ring-primary/25' : ''}`}
         >
           <MarkdownEditor
             value={markdown}

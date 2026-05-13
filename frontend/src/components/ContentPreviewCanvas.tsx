@@ -114,81 +114,82 @@ export default function ContentPreviewCanvas({
 
   return (
     <div className="flex h-full min-w-0 flex-col overflow-y-auto bg-white">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-white px-5 py-3">
-            <div className="text-xs text-slate-500">
-              {visibilityCopy.title}
-              {showTOC ? ' · TOC 开启' : ' · TOC 关闭'}
-              {hasPricing ? ` · ${singlePrice ? `${singlePrice} ${singleCurrency || 'CNY'}` : '未定价'}` : ''}
+      <div className="flex min-h-[56px] flex-wrap items-center justify-between gap-2 border-b border-border bg-white px-3 py-2">
+        <div className="text-xs leading-5 text-slate-500">
+          预览
+          <span className="ml-1">{visibilityCopy.title}</span>
+          <span className="ml-1">{showTOC ? '· TOC 开启' : '· TOC 关闭'}</span>
+          {hasPricing ? <span className="ml-1">{singlePrice ? `· ${singlePrice} ${singleCurrency || 'CNY'}` : '· 未定价'}</span> : null}
+        </div>
+        <div ref={quickPanelRef} className="relative flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setQuickPanel((current) => (current === 'hero' ? null : 'hero'))}
+            title="编辑封面"
+            aria-label="编辑封面"
+            className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
+              quickPanel === 'hero'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+            }`}
+          >
+            <ImageIcon size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setQuickPanel((current) => (current === 'toc' ? null : 'toc'))}
+            title="编辑 TOC"
+            aria-label="编辑 TOC"
+            className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
+              quickPanel === 'toc'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+            }`}
+          >
+            <List size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setQuickPanel((current) => (current === (visibility === 'purchased' ? 'pricing' : 'gate') ? null : visibility === 'purchased' ? 'pricing' : 'gate'))}
+            title="编辑访问权限"
+            aria-label="编辑访问权限"
+            className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
+              quickPanel === 'gate' || quickPanel === 'pricing'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+            }`}
+          >
+            <Lock size={14} />
+          </button>
+          {hasPricing && (
+            <button
+              type="button"
+              onClick={() => setQuickPanel((current) => (current === 'pricing' ? null : 'pricing'))}
+              title="编辑定价"
+              aria-label="编辑定价"
+              className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
+                quickPanel === 'pricing'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+              }`}
+            >
+              <DollarSign size={14} />
+            </button>
+          )}
+          {quickPanelCopy && (
+            <div className="absolute right-0 top-full z-20 mt-2 w-64 rounded-xl border border-slate-200 bg-white p-3 shadow-xl">
+              <div className="text-sm font-medium text-slate-900">{quickPanelCopy.title}</div>
+              <div className="mt-1 text-xs leading-5 text-slate-500">{quickPanelCopy.body}</div>
+              <button
+                type="button"
+                onClick={() => openFocusedSurface(quickPanelCopy.surface)}
+                className="mt-3 inline-flex rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+              >
+                {quickPanelCopy.action}
+              </button>
             </div>
-            <div ref={quickPanelRef} className="relative flex flex-wrap items-center gap-1">
-              <button
-                type="button"
-                onClick={() => setQuickPanel((current) => (current === 'hero' ? null : 'hero'))}
-                title="编辑封面"
-                aria-label="编辑封面"
-                className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
-                  quickPanel === 'hero'
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
-                }`}
-              >
-                <ImageIcon size={14} />
-              </button>
-              <button
-                type="button"
-                onClick={() => setQuickPanel((current) => (current === 'toc' ? null : 'toc'))}
-                title="编辑 TOC"
-                aria-label="编辑 TOC"
-                className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
-                  quickPanel === 'toc'
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
-                }`}
-              >
-                <List size={14} />
-              </button>
-              <button
-                type="button"
-                onClick={() => setQuickPanel((current) => (current === (visibility === 'purchased' ? 'pricing' : 'gate') ? null : visibility === 'purchased' ? 'pricing' : 'gate'))}
-                title="编辑访问权限"
-                aria-label="编辑访问权限"
-                className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
-                  quickPanel === 'gate' || quickPanel === 'pricing'
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
-                }`}
-              >
-                <Lock size={14} />
-              </button>
-              {hasPricing && (
-                <button
-                  type="button"
-                  onClick={() => setQuickPanel((current) => (current === 'pricing' ? null : 'pricing'))}
-                  title="编辑定价"
-                  aria-label="编辑定价"
-                  className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
-                    quickPanel === 'pricing'
-                      ? 'bg-slate-900 text-white'
-                      : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
-                  }`}
-                >
-                  <DollarSign size={14} />
-                </button>
-              )}
-              {quickPanelCopy && (
-                <div className="absolute right-0 top-full z-20 mt-2 w-64 rounded-xl border border-slate-200 bg-white p-3 shadow-xl">
-                  <div className="text-sm font-medium text-slate-900">{quickPanelCopy.title}</div>
-                  <div className="mt-1 text-xs leading-5 text-slate-500">{quickPanelCopy.body}</div>
-                  <button
-                    type="button"
-                    onClick={() => openFocusedSurface(quickPanelCopy.surface)}
-                    className="mt-3 inline-flex rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
-                  >
-                    {quickPanelCopy.action}
-                  </button>
-                </div>
-              )}
-            </div>
+          )}
+        </div>
       </div>
 
       {coverImageUrl ? (
@@ -198,19 +199,15 @@ export default function ContentPreviewCanvas({
         </div>
       ) : null}
 
-      <div className="space-y-2 border-b border-border px-5 py-5">
+      <div className="space-y-2 px-5 py-5">
         <h1 className="text-3xl font-semibold tracking-tight text-slate-900">{title || '未命名内容'}</h1>
         <p className="text-sm leading-6 text-slate-500">{excerpt || visibilityCopy.body}</p>
-      </div>
-
-      <div className="border-b border-border px-5 py-3 text-xs text-slate-500">
-        这里只看最终效果。点击正文可直接回到左侧继续编辑。
       </div>
 
       <button
         type="button"
         onClick={() => onFocusSurface?.('markdown')}
-        className="block w-full flex-1 text-left px-5 py-6 transition hover:bg-slate-50/50"
+        className="block w-full flex-1 border-t border-border px-5 py-6 text-left transition hover:bg-slate-50/50"
       >
         <MarkdownRenderer content={markdown || '点击左侧开始写正文。'} />
       </button>
