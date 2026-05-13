@@ -62,6 +62,8 @@ interface BlockInsertItem {
   keywords?: string[];
 }
 
+type ToolbarMenuKey = 'format' | 'insert' | 'structure';
+
 const BLOCK_INSERT_ITEMS: BlockInsertItem[] = [
   {
     icon: Video,
@@ -149,6 +151,10 @@ const BLOCK_INSERT_ITEMS: BlockInsertItem[] = [
   },
 ];
 
+const COMMON_BLOCK_INSERT_ITEMS = BLOCK_INSERT_ITEMS.filter((item) =>
+  ['图片 (带标题)', '图集', '提示框', '按钮', '折叠面板', '付费内容'].includes(item.label)
+);
+
 interface SlashCommandItem {
   icon: React.ComponentType<{ size?: number; className?: string }>;
   label: string;
@@ -230,8 +236,8 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const dragOverRef = useRef(false);
   const [uploading, setUploading] = useState(false);
-  const [blockMenuOpen, setBlockMenuOpen] = useState(false);
-  const blockMenuRef = useRef<HTMLDivElement>(null);
+  const [toolbarMenu, setToolbarMenu] = useState<ToolbarMenuKey | null>(null);
+  const toolbarMenuRef = useRef<HTMLDivElement>(null);
   const [slashMenu, setSlashMenu] = useState<{ query: string; start: number; top: number } | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
 
@@ -242,22 +248,34 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; start: number; end: number } | null>(null);
   const ctxMenuRef = useRef<HTMLDivElement>(null);
 
+  const buildTableTemplate = useCallback((rows: number, cols: number) => {
+    const safeRows = Math.max(1, rows);
+    const safeCols = Math.max(1, cols);
+    const header = `| ${Array.from({ length: safeCols }, (_, index) => `列 ${index + 1}`).join(' | ')} |`;
+    const divider = `| ${Array.from({ length: safeCols }, () => '---').join(' | ')} |`;
+    const body = Array.from({ length: safeRows }, (_, rowIndex) =>
+      `| ${Array.from({ length: safeCols }, (_, colIndex) => `内容 ${rowIndex + 1}-${colIndex + 1}`).join(' | ')} |`
+    );
+    return `${header}\n${divider}\n${body.join('\n')}\n`;
+  }, []);
+
   const insertBlock = useCallback(
-    (template: string) => {
+    (template: string, overrideStart?: number, overrideEnd?: number) => {
       const textarea = textareaRef.current;
       if (!textarea) return;
-      const pos = textarea.selectionStart;
-      const before = value.substring(0, pos);
-      const after = value.substring(pos);
+      const start = overrideStart ?? textarea.selectionStart;
+      const end = overrideEnd ?? textarea.selectionEnd;
+      const before = value.substring(0, start);
+      const after = value.substring(end);
       const needsNewline = before.length > 0 && before[before.length - 1] !== '\n';
       const prefix = needsNewline ? '\n' : '';
       const newValue = before + prefix + template + after;
       onChange(newValue);
-      setBlockMenuOpen(false);
+      setToolbarMenu(null);
       setSlashMenu(null);
       requestAnimationFrame(() => {
         textarea.focus();
-        const newPos = pos + prefix.length + template.length;
+        const newPos = start + prefix.length + template.length;
         textarea.setSelectionRange(newPos, newPos);
       });
     },
@@ -317,18 +335,26 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
     });
   }, [onChange, slashMenu, value]);
 
-  // Close block menu on outside click
+  const insertVisualTable = useCallback(
+    (rows: number, cols: number, start?: number, end?: number) => {
+      insertBlock(buildTableTemplate(rows, cols), start, end);
+      setCtxMenu(null);
+    },
+    [buildTableTemplate, insertBlock]
+  );
+
+  // Close toolbar menu on outside click
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
-      if (blockMenuRef.current && !blockMenuRef.current.contains(e.target as Node)) {
-        setBlockMenuOpen(false);
+      if (toolbarMenuRef.current && !toolbarMenuRef.current.contains(e.target as Node)) {
+        setToolbarMenu(null);
       }
     }
-    if (blockMenuOpen) {
+    if (toolbarMenu) {
       document.addEventListener('mousedown', handleClickOutside);
       return () => document.removeEventListener('mousedown', handleClickOutside);
     }
-  }, [blockMenuOpen]);
+  }, [toolbarMenu]);
 
   // Close context menu on outside click / scroll
   useEffect(() => {
@@ -453,9 +479,6 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
       const openCount = (beforeCursor.match(/<!-- paid(?:_once)?(?:\s+\w+=\S+)* -->/g) || []).length;
       const closeCount = (beforeCursor.match(/<!-- \/paid(?:_once)? -->/g) || []).length;
       const insidePaidBlock = openCount > closeCount;
-
-      // Only show our menu if there's a selection or cursor is in a paid block
-      if (!hasSelection && !insidePaidBlock) return;
 
       e.preventDefault();
 
@@ -689,55 +712,118 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
     }
   };
 
+  const formatMenuItems = [
+    { label: '粗体', description: '强调选中的文字', onSelect: () => insertSyntax('**', '**') },
+    { label: '斜体', description: '轻量强调', onSelect: () => insertSyntax('*', '*') },
+    { label: '链接', description: '插入链接', onSelect: () => insertSyntax('[', '](url)') },
+    { label: '引用', description: '插入引用段落', onSelect: () => insertSyntax('> ', '', true) },
+    { label: '代码块', description: '插入 fenced code block', onSelect: () => insertSyntax('```\n', '\n```', true) },
+  ];
+
+  const structureMenuItems = [
+    { label: '二级标题', description: '插入 H2 标题', onSelect: () => insertBlock('## 新章节\n') },
+    { label: '三级标题', description: '插入 H3 标题', onSelect: () => insertBlock('### 小节标题\n') },
+    { label: '折叠面板', description: '插入 details 块', onSelect: () => insertBlock('{{< details summary="点击展开" >}}\n折叠的内容在这里\n{{< /details >}}\n') },
+    { label: '分割线', description: '插入分隔块', onSelect: () => insertBlock('{{< divider >}}\n') },
+  ];
+
+  const contextInsertItems = [
+    { label: '插入正文', template: '这里是一段新的正文内容。\n' },
+    { label: '插入 H2 标题', template: '## 新章节\n' },
+    { label: '插入提示块', template: '{{< callout type="info" title="提示" >}}\n这里是提示内容\n{{< /callout >}}\n' },
+    { label: '插入付费区块', template: '<!-- paid -->\n此处内容仅订阅者可见\n<!-- /paid -->\n' },
+  ];
+
   return (
     <div className="flex h-full flex-col overflow-hidden bg-white">
       {/* Toolbar */}
-      <div className="flex items-center gap-0.5 px-2 py-1.5 border-b border-border bg-bg-secondary">
-        {TOOLBAR_ACTIONS.map((action) => {
-          const Icon = action.icon;
+      <div className="flex items-center gap-2 border-b border-border bg-white px-3 py-2" ref={toolbarMenuRef}>
+        {[
+          {
+            key: 'format' as const,
+            icon: Bold,
+            label: '格式',
+            items: formatMenuItems,
+          },
+          {
+            key: 'insert' as const,
+            icon: Plus,
+            label: '插入',
+            items: COMMON_BLOCK_INSERT_ITEMS.map((item) => ({
+              label: item.label,
+              description: item.description,
+              onSelect: () => insertBlock(item.template),
+            })),
+          },
+          {
+            key: 'structure' as const,
+            icon: Heading2,
+            label: '结构',
+            items: structureMenuItems,
+          },
+        ].map((group) => {
+          const Icon = group.icon;
+          const active = toolbarMenu === group.key;
           return (
-            <button
-              key={action.label}
-              onClick={() => insertSyntax(action.prefix, action.suffix, action.block)}
-              title={action.label}
-              className="p-1.5 rounded hover:bg-bg-tertiary text-text-secondary hover:text-text transition-colors"
-            >
-              <Icon size={16} />
-            </button>
+            <div key={group.key} className="relative">
+              <button
+                type="button"
+                onClick={() => setToolbarMenu((current) => (current === group.key ? null : group.key))}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                  active
+                    ? 'border-primary/30 bg-primary/5 text-primary'
+                    : 'border-border text-text-secondary hover:bg-bg-secondary'
+                }`}
+              >
+                <Icon size={14} />
+                {group.label}
+                <ChevronDownIcon size={13} />
+              </button>
+              {active && (
+                <div className="absolute left-0 top-full z-50 mt-2 w-72 overflow-hidden rounded-xl border border-border bg-white p-2 shadow-2xl">
+                  <div className="space-y-1">
+                    {group.items.map((item) => (
+                      <button
+                        key={`${group.key}-${item.label}`}
+                        type="button"
+                        onClick={() => {
+                          item.onSelect();
+                          setToolbarMenu(null);
+                        }}
+                        className="w-full rounded-lg px-3 py-2 text-left transition hover:bg-bg-secondary"
+                      >
+                        <div className="text-sm font-medium text-text">{item.label}</div>
+                        <div className="text-xs text-text-muted">{item.description}</div>
+                      </button>
+                    ))}
+                  </div>
+                  {group.key === 'insert' && (
+                    <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3">
+                      <div className="mb-2 text-[11px] font-medium uppercase tracking-[0.14em] text-slate-500">表格</div>
+                      <div className="mb-2 text-xs text-slate-600">点击选择行列，直接插入表格。</div>
+                      <div className="grid grid-cols-6 gap-1">
+                        {Array.from({ length: 12 }).map((_, index) => {
+                          const row = Math.floor(index / 6) + 1;
+                          const col = (index % 6) + 1;
+                          return (
+                            <button
+                              key={`table-pick-${row}-${col}`}
+                              type="button"
+                              onClick={() => insertVisualTable(row, col)}
+                              className="rounded border border-slate-200 bg-white px-1 py-1.5 text-[11px] font-medium text-slate-700 transition hover:border-slate-400 hover:bg-slate-100"
+                            >
+                              {row}×{col}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           );
         })}
-
-        {/* Block insert dropdown */}
-        <div className="relative" ref={blockMenuRef}>
-          <button
-            onClick={() => setBlockMenuOpen(!blockMenuOpen)}
-            title="插入内容块"
-            className="p-1.5 rounded hover:bg-bg-tertiary text-primary hover:text-primary transition-colors flex items-center gap-0.5 ml-1 border border-border-light"
-          >
-            <Plus size={14} />
-            <span className="text-xs font-medium">内容块</span>
-          </button>
-          {blockMenuOpen && (
-            <div className="absolute top-full left-0 mt-1 w-64 bg-white rounded-lg shadow-xl border border-border py-1 z-50 max-h-80 overflow-y-auto">
-              {BLOCK_INSERT_ITEMS.map((item) => {
-                const ItemIcon = item.icon;
-                return (
-                  <button
-                    key={item.label}
-                    onClick={() => insertBlock(item.template)}
-                    className="w-full text-left px-3 py-2 hover:bg-bg-secondary transition-colors flex items-start gap-2.5"
-                  >
-                    <ItemIcon size={16} className="mt-0.5 text-text-muted shrink-0" />
-                    <div className="min-w-0">
-                      <div className="text-sm font-medium text-text">{item.label}</div>
-                      <div className="text-xs text-text-muted">{item.description}</div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
 
         <div className="ml-auto flex items-center gap-1 text-xs text-text-muted px-2">
           {uploading ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} />}
@@ -796,16 +882,53 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
           </div>
         )}
 
-        {/* Right-click context menu for paid blocks */}
+        {/* Right-click context menu */}
         {ctxMenu && (
           <div
             ref={ctxMenuRef}
-            className="absolute bg-white rounded-lg shadow-xl border border-border py-1 z-50 w-56"
+            className="absolute z-50 w-72 overflow-hidden rounded-xl border border-border bg-white py-1 shadow-2xl"
             style={{ left: ctxMenu.x, top: ctxMenu.y }}
           >
+            <div className="border-b border-border px-3 py-2">
+              <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-text-muted">常用插入</div>
+            </div>
+            <div className="grid gap-1 px-2 py-2">
+              {contextInsertItems.map((item) => (
+                <button
+                  key={`ctx-${item.label}`}
+                  type="button"
+                  onClick={() => {
+                    insertBlock(item.template, ctxMenu.start, ctxMenu.end);
+                    setCtxMenu(null);
+                  }}
+                  className="rounded-lg px-3 py-2 text-left text-sm text-text transition hover:bg-bg-secondary"
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            <div className="border-t border-border px-3 py-2">
+              <div className="mb-2 text-[11px] font-medium uppercase tracking-[0.14em] text-text-muted">表格</div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {Array.from({ length: 8 }).map((_, index) => {
+                  const row = Math.floor(index / 4) + 1;
+                  const col = (index % 4) + 2;
+                  return (
+                    <button
+                      key={`ctx-table-${row}-${col}`}
+                      type="button"
+                      onClick={() => insertVisualTable(row, col, ctxMenu.start, ctxMenu.end)}
+                      className="rounded border border-slate-200 bg-white px-1 py-1.5 text-[11px] font-medium text-slate-700 transition hover:border-slate-400 hover:bg-slate-100"
+                    >
+                      {row}×{col}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
             {ctxMenu.start !== ctxMenu.end && (
               <>
-                <div className="px-3 py-1.5 text-xs font-medium text-text-muted border-b border-border">
+                <div className="border-t border-border px-3 py-2 text-[11px] font-medium uppercase tracking-[0.14em] text-text-muted">
                   <Lock size={12} className="inline mr-1.5 -mt-0.5" />
                   设为付费内容
                 </div>
@@ -829,7 +952,7 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
               if (!insidePaid) return null;
               return (
                 <>
-                  {ctxMenu.start !== ctxMenu.end && <div className="border-t border-border my-1" />}
+                  {ctxMenu.start !== ctxMenu.end && <div className="my-1 border-t border-border" />}
                   <button
                     onClick={removePaidTag}
                     className="w-full text-left px-3 py-1.5 text-sm text-red-600 hover:bg-red-50 transition-colors"

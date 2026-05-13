@@ -297,6 +297,62 @@ function parseTableSummaries(markdown: string): TableSummary[] {
   return tables;
 }
 
+type TableModel = {
+  headers: string[];
+  aligns: Array<'left' | 'center' | 'right'>;
+  rows: string[][];
+};
+
+function parseMarkdownTableModel(source: string): TableModel {
+  const lines = source
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const readCells = (line: string) =>
+    line
+      .replace(/^\|/, '')
+      .replace(/\|$/, '')
+      .split('|')
+      .map((cell) => cell.trim());
+  const headers = readCells(lines[0] || '| 列 1 | 列 2 |');
+  const divider = readCells(lines[1] || '| --- | --- |');
+  const aligns = divider.map((cell) => {
+    if (cell.startsWith(':') && cell.endsWith(':')) return 'center';
+    if (cell.endsWith(':')) return 'right';
+    return 'left';
+  });
+  const rows = lines.slice(2).map((line) => readCells(line));
+  if (rows.length === 0) {
+    rows.push(Array.from({ length: headers.length }, () => ''));
+  }
+  return {
+    headers,
+    aligns: aligns.length === headers.length ? aligns : Array.from({ length: headers.length }, () => 'left'),
+    rows: rows.map((row) =>
+      headers.map((_, index) => row[index] || '')
+    ),
+  };
+}
+
+function serializeMarkdownTableModel(model: TableModel) {
+  const divider = model.aligns.map((align) => {
+    switch (align) {
+      case 'center':
+        return ':---:';
+      case 'right':
+        return '---:';
+      default:
+        return '---';
+    }
+  });
+  const bodyRows = model.rows.length > 0 ? model.rows : [Array.from({ length: model.headers.length }, () => '')];
+  return [
+    `| ${model.headers.join(' | ')} |`,
+    `| ${divider.join(' | ')} |`,
+    ...bodyRows.map((row) => `| ${row.join(' | ')} |`),
+  ].join('\n');
+}
+
 function parseParagraphSummaries(markdown: string): ParagraphSummary[] {
   const lines = markdown.split('\n');
   const paragraphs: ParagraphSummary[] = [];
@@ -636,100 +692,9 @@ export default function ContentPreviewCanvas({
       label: string;
       snippet: string;
     }>
-  ) => {
-    if (expandedFlowActionKey !== blockKey) {
-      return (
-        <div className="mt-3 flex">
-          <button
-            type="button"
-            onClick={() => setExpandedFlowActionKey(blockKey)}
-            className={`rounded-full border bg-white px-3 py-1 text-[11px] font-medium transition hover:bg-white/80 ${toneClassName}`}
-          >
-            当前块附近插入
-          </button>
-        </div>
-      );
-    }
-    return (
-      <div className="mt-3 rounded-xl border border-dashed border-slate-200 bg-white/80 px-3 py-3">
-        <div className="mb-2 flex items-center justify-between gap-3">
-          <div className="text-[11px] font-medium text-slate-500">围绕当前块插入内容</div>
-          <button
-            type="button"
-            onClick={() => setExpandedFlowActionKey('')}
-            className="rounded-full border border-slate-200 bg-white px-2 py-1 text-[10px] font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-700"
-          >
-            收起
-          </button>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {options.map((option) => (
-            <button
-              key={`${option.position}-${option.label}`}
-              type="button"
-              onClick={() => {
-                performFlowInsertion(blockIndex, option.position, option.snippet);
-                setExpandedFlowActionKey('');
-              }}
-              className={`rounded-full border bg-white px-2.5 py-1 text-[11px] font-medium transition hover:bg-white/80 ${toneClassName}`}
-            >
-              {option.position === 'before' ? '在前面' : '在后面'}
-              {option.label}
-            </button>
-          ))}
-        </div>
-      </div>
-    );
-  };
+  ) => null;
 
-  const renderFlowInsertionRail = (blockIndex: number, position: 'before' | 'after') => {
-    const options = commonFlowInsertOptions.filter((option) => option.position === position);
-    const railKey = `${position}-${blockIndex}`;
-    if (expandedInsertionRailKey !== railKey) {
-      return (
-        <div className="flex justify-center">
-          <button
-            type="button"
-            onClick={() => setExpandedInsertionRailKey(railKey)}
-            className="group inline-flex items-center gap-2 rounded-full border border-dashed border-slate-300 bg-white/90 px-3 py-1.5 text-[11px] font-medium text-slate-500 transition hover:border-slate-400 hover:bg-slate-50 hover:text-slate-700"
-          >
-            <span className="inline-flex h-5 w-5 items-center justify-center rounded-full border border-slate-300 text-xs transition group-hover:border-slate-400">
-              +
-            </span>
-            {position === 'before' ? '在这里插入内容' : '继续在这里追加内容'}
-          </button>
-        </div>
-      );
-    }
-    return (
-      <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-3 py-2">
-        <div className="mb-2 flex items-center justify-between gap-3">
-          <div className="text-[11px] font-medium text-slate-500">
-            {position === 'before' ? '在这里插入内容' : '继续在这里追加内容'}
-          </div>
-          <button
-            type="button"
-            onClick={() => setExpandedInsertionRailKey('')}
-            className="rounded-full border border-slate-200 bg-white px-2 py-1 text-[10px] font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-700"
-          >
-            收起
-          </button>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {options.map((option) => (
-            <button
-              key={`rail-${position}-${option.label}`}
-              type="button"
-              onClick={() => performFlowInsertion(blockIndex, position, option.snippet)}
-              className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-100"
-            >
-              {option.label}
-            </button>
-          ))}
-        </div>
-      </div>
-    );
-  };
+  const renderFlowInsertionRail = (_blockIndex: number, _position: 'before' | 'after') => null;
 
   const renderFlowWorkspaceBlock = (blockId: string, blockIndex: number, content: ReactNode) => (
     <div key={blockId} className="space-y-3">
@@ -940,153 +905,63 @@ export default function ContentPreviewCanvas({
 
   return (
     <div className="flex-1 overflow-y-auto bg-white">
-      <div className="mx-auto max-w-4xl space-y-5 p-6 md:p-8">
-        <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-5">
-          <div className="mb-3 flex items-center justify-between gap-3">
-            <span className="inline-flex rounded-full bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 ring-1 ring-slate-200">
-              页面头图
-            </span>
-            <div className="flex items-center gap-2">
+      <div className="mx-auto max-w-4xl space-y-4 p-4 md:p-5">
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
+            <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium text-slate-500">
+              <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1">页面预览</span>
+              <span className="rounded-full border border-slate-200 bg-white px-2.5 py-1">{visibilityCopy.title}</span>
+              <span className="rounded-full border border-slate-200 bg-white px-2.5 py-1">{showTOC ? 'TOC 开启' : 'TOC 关闭'}</span>
+              {hasPricing && (
+                <span className="rounded-full border border-slate-200 bg-white px-2.5 py-1">
+                  {singlePrice ? `${singlePrice} ${singleCurrency || 'CNY'}` : '未定价'}
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => onFocusSurface?.('hero')}
-                className="rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+                className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50"
               >
-                编辑封面
+                封面
               </button>
               <button
                 type="button"
-                onClick={() => onFocusSurface?.('markdown')}
-                className="rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+                onClick={() => onFocusSurface?.('toc')}
+                className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50"
               >
-                聚焦编辑区
+                TOC
               </button>
+              <button
+                type="button"
+                onClick={() => onFocusSurface?.(visibility === 'purchased' ? 'pricing' : 'gate')}
+                className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50"
+              >
+                权限
+              </button>
+              {hasPricing && (
+                <button
+                  type="button"
+                  onClick={() => onFocusSurface?.('pricing')}
+                  className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50"
+                >
+                  定价
+                </button>
+              )}
             </div>
           </div>
           {coverImageUrl ? (
-            <div className="mb-4 overflow-hidden rounded-2xl border border-slate-200 bg-slate-100/60">
+            <div className="border-b border-slate-200 bg-slate-50">
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={coverImageUrl} alt={title || 'cover'} className="h-56 w-full object-cover" />
+              <img src={coverImageUrl} alt={title || 'cover'} className="h-48 w-full object-cover" />
             </div>
-          ) : (
-            <div className="mb-4 flex h-40 items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/80 text-sm text-text-muted">
-              暂无封面图
-            </div>
-          )}
-          <div className="space-y-2">
-            <h1 className="text-3xl font-semibold tracking-tight text-slate-900">{title || '未命名内容'}</h1>
-            {excerpt ? (
-              <p className="max-w-3xl text-sm leading-7 text-slate-600">{excerpt}</p>
-            ) : (
-              <p className="text-sm text-slate-400">还没有摘要，读者会先看到正文开头。</p>
-            )}
+          ) : null}
+          <div className="space-y-2 px-4 py-4">
+            <h1 className="text-[2rem] font-semibold tracking-tight text-slate-900">{title || '未命名内容'}</h1>
+            <p className="text-sm leading-6 text-slate-500">{excerpt || visibilityCopy.body}</p>
           </div>
         </div>
-
-        <div className="flex items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white px-4 py-3">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <div className="text-sm font-semibold text-slate-900">{visibilityCopy.title}</div>
-              <div className="mt-1 text-sm text-slate-500">{visibilityCopy.body}</div>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => onFocusSurface?.(visibility === 'purchased' ? 'pricing' : 'gate')}
-            className="inline-flex shrink-0 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
-          >
-            {visibility === 'purchased' ? '编辑权限与定价' : '编辑访问权限'}
-          </button>
-        </div>
-
-        <div className="rounded-2xl border border-slate-200 bg-slate-50/60 p-4">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <div className="text-sm font-semibold text-slate-900">目录组件</div>
-              <div className="mt-1 text-sm text-slate-500">
-                {showTOC ? '当前正文会显示目录导航。' : '当前正文未显示目录导航。'}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => onFocusSurface?.('toc')}
-              className="inline-flex rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50"
-            >
-              TOC
-            </button>
-          </div>
-          <div className="mt-4 flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={onToggleTOC}
-              className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
-            >
-              {showTOC ? '关闭 TOC' : '开启 TOC'}
-            </button>
-          </div>
-        </div>
-
-        {hasPricing && (
-          <div className="rounded-2xl border border-slate-200 bg-slate-50/60 p-4">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <div className="text-sm font-semibold text-slate-900">单篇定价</div>
-                <div className="mt-1 text-sm text-slate-500">
-                  {singlePrice
-                    ? `当前价格 ${singlePrice} ${singleCurrency || 'CNY'}`
-                    : '当前还没有设置单篇购买价格，点击这里去配置。'}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => onFocusSurface?.('pricing')}
-                className="inline-flex rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50"
-              >
-                Pricing
-              </button>
-            </div>
-            <div className="mt-3 grid gap-3 md:grid-cols-5">
-              <div className="md:col-span-3">
-                <label className="mb-1 block text-xs font-medium text-slate-600">价格</label>
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={singlePrice || ''}
-                  onChange={(e) => onSinglePriceChange?.(e.target.value)}
-                  className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-text focus:border-slate-400 focus:outline-none"
-                  placeholder="不设置"
-                />
-              </div>
-              <div className="md:col-span-2">
-                <label className="mb-1 block text-xs font-medium text-slate-600">货币</label>
-                <select
-                  value={singleCurrency || 'CNY'}
-                  onChange={(e) => onSingleCurrencyChange?.(e.target.value)}
-                  className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-text focus:border-slate-400 focus:outline-none"
-                >
-                  <option value="CNY">CNY</option>
-                  <option value="USD">USD</option>
-                  <option value="HKD">HKD</option>
-                </select>
-              </div>
-            </div>
-            <div className="mt-4 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={onSavePricing}
-                disabled={priceSaving}
-                className={`rounded-xl px-4 py-2 text-sm font-medium transition ${
-                  priceSaved
-                    ? 'border border-green-200 bg-green-50 text-green-700'
-                    : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                } disabled:opacity-50`}
-              >
-                {priceSaving ? '保存中...' : priceSaved ? '已保存 ✓' : '保存 Pricing'}
-              </button>
-            </div>
-          </div>
-        )}
 
         <div className="rounded-2xl border border-border bg-white shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-3">
@@ -1347,137 +1222,8 @@ export default function ContentPreviewCanvas({
               </div>
             </div>
           )}
-          <div className="border-b border-border px-5 py-4 space-y-3 bg-slate-50/50">
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => insertMarkdownSnippet('<!-- paid -->\n会员可见内容\n<!-- /paid -->')}
-                className="rounded-full border border-border bg-white px-3 py-1 text-xs font-medium text-text-secondary transition hover:bg-bg-secondary"
-              >
-                插入会员区块
-              </button>
-              <button
-                type="button"
-                onClick={() => insertMarkdownSnippet('<!-- paid tier=pro -->\nPro 可见内容\n<!-- /paid -->')}
-                className="rounded-full border border-border bg-white px-3 py-1 text-xs font-medium text-text-secondary transition hover:bg-bg-secondary"
-              >
-                插入 Tier 区块
-              </button>
-              <button
-                type="button"
-                onClick={() => insertMarkdownSnippet('<!-- paid_once -->\n单篇购买后可见内容\n<!-- /paid_once -->')}
-                className="rounded-full border border-border bg-white px-3 py-1 text-xs font-medium text-text-secondary transition hover:bg-bg-secondary"
-              >
-                插入单篇付费区块
-              </button>
-              <button
-                type="button"
-                onClick={() => insertMarkdownSnippet('## 新章节\n在这里继续写这一节的内容。')}
-                className="rounded-full border border-indigo-200 bg-white px-3 py-1 text-xs font-medium text-indigo-700 transition hover:bg-indigo-50"
-              >
-                插入章节标题
-              </button>
-              <button
-                type="button"
-                onClick={() => insertMarkdownSnippet('这里是一段新的正文内容，可以直接在画布和侧栏中继续编辑。')}
-                className="rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
-              >
-                插入正文块
-              </button>
-              <button
-                type="button"
-                onClick={() => insertMarkdownSnippet('{{< callout type="info" title="提示" >}}\n这里是提示内容。\n{{< /callout >}}')}
-                className="rounded-full border border-cyan-200 bg-white px-3 py-1 text-xs font-medium text-cyan-700 transition hover:bg-cyan-50"
-              >
-                插入提示块
-              </button>
-              <button
-                type="button"
-                onClick={() => insertMarkdownSnippet('{{< embed url="https://example.com" title="嵌入内容" >}}')}
-                className="rounded-full border border-cyan-200 bg-white px-3 py-1 text-xs font-medium text-cyan-700 transition hover:bg-cyan-50"
-              >
-                插入嵌入块
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  insertMarkdownSnippet(
-                    '{{< figure src="/images/example.jpg" caption="图片说明" alt="图片替代文本" >}}'
-                  )
-                }
-                className="rounded-full border border-cyan-200 bg-white px-3 py-1 text-xs font-medium text-cyan-700 transition hover:bg-cyan-50"
-              >
-                插入图片块
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  insertMarkdownSnippet(
-                    '{{< gallery columns="3" >}}\n![图 1](/images/gallery-1.jpg)\n![图 2](/images/gallery-2.jpg)\n{{< /gallery >}}'
-                  )
-                }
-                className="rounded-full border border-cyan-200 bg-white px-3 py-1 text-xs font-medium text-cyan-700 transition hover:bg-cyan-50"
-              >
-                插入画廊块
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  insertMarkdownSnippet(
-                    '{{< codeblock lang="go" title="main.go" >}}\nfmt.Println("hello world")\n{{< /codeblock >}}'
-                  )
-                }
-                className="rounded-full border border-cyan-200 bg-white px-3 py-1 text-xs font-medium text-cyan-700 transition hover:bg-cyan-50"
-              >
-                插入代码块
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  insertMarkdownSnippet('{{< video src="https://example.com/video.mp4" title="演示视频" >}}')
-                }
-                className="rounded-full border border-cyan-200 bg-white px-3 py-1 text-xs font-medium text-cyan-700 transition hover:bg-cyan-50"
-              >
-                插入视频块
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  insertMarkdownSnippet('{{< youtube id="dQw4w9WgXcQ" title="YouTube 视频" >}}')
-                }
-                className="rounded-full border border-cyan-200 bg-white px-3 py-1 text-xs font-medium text-cyan-700 transition hover:bg-cyan-50"
-              >
-                插入 YouTube 块
-              </button>
-              <button
-                type="button"
-                onClick={() => insertMarkdownSnippet('{{< details summary="点击展开" >}}\n这里是折叠内容。\n{{< /details >}}')}
-                className="rounded-full border border-cyan-200 bg-white px-3 py-1 text-xs font-medium text-cyan-700 transition hover:bg-cyan-50"
-              >
-                插入折叠块
-              </button>
-              <button
-                type="button"
-                onClick={() => insertMarkdownSnippet('{{< button url="/pricing" text="立即查看" style="primary" >}}')}
-                className="rounded-full border border-cyan-200 bg-white px-3 py-1 text-xs font-medium text-cyan-700 transition hover:bg-cyan-50"
-              >
-                插入按钮块
-              </button>
-              <button
-                type="button"
-                onClick={() => insertMarkdownSnippet('{{< divider style="dashed" >}}')}
-                className="rounded-full border border-cyan-200 bg-white px-3 py-1 text-xs font-medium text-cyan-700 transition hover:bg-cyan-50"
-              >
-                插入分隔块
-              </button>
-              <button
-                type="button"
-                onClick={() => insertMarkdownSnippet('| 列 1 | 列 2 |\n| --- | --- |\n| 值 A | 值 B |')}
-                className="rounded-full border border-cyan-200 bg-white px-3 py-1 text-xs font-medium text-cyan-700 transition hover:bg-cyan-50"
-              >
-                插入表格块
-              </button>
-            </div>
+          <div className="border-b border-border bg-slate-50/40 px-5 py-3 text-xs text-slate-500">
+            正文、会员块、表格和组件统一通过左侧工具栏、右键菜单或 <code className="rounded bg-white px-1 py-0.5">/</code> 命令插入。
             {paidBlocks.length > 0 && (
               <div className="space-y-2">
                 {paidBlocks.map((block) => (
@@ -1902,8 +1648,8 @@ export default function ContentPreviewCanvas({
           {orderedFlowBlocks.length > 0 && (
             <div className="border-b border-border px-5 py-4 space-y-3 bg-white">
               <div>
-                <div className="text-sm font-medium text-text">正文工作区</div>
-                <div className="text-xs text-text-muted">这里主要改页面结构。标题继续改页面字段，正文小标题目前支持 H2~H6，复杂排版继续在 Markdown 里调整。</div>
+                <div className="text-sm font-medium text-text">正文结构</div>
+                <div className="text-xs text-text-muted">这里看正文结构和块顺序。复杂排版仍然在左侧 Markdown 里调整。</div>
               </div>
               <div className="space-y-3">
                 {orderedFlowBlocks.map((block, blockIndex) => {
@@ -2253,40 +1999,106 @@ export default function ContentPreviewCanvas({
                         </div>
                         {editingShortcodeID === table.id ? (
                           <div className="mt-3 rounded-xl border border-slate-200 bg-white p-3">
-                            <label className="mb-1 block text-xs font-medium text-slate-800">inner</label>
-                            {renderMarkdownToolbar(editingShortcodeInner || table.inner, setEditingShortcodeInner)}
-                            <textarea
-                              autoFocus
-                              ref={activeEditorRef}
-                              value={editingShortcodeInner || table.inner}
-                              onChange={(e) => setEditingShortcodeInner(e.target.value)}
-                              onKeyDown={(e) =>
-                                void handleInlineEditorKeyDown(
-                                  e,
-                                  async () => {
-                                    if (!onUpdateBlockFields) return;
-                                    await onUpdateBlockFields(table.id, { inner: editingShortcodeInner || table.inner });
-                                    onFocusSurface?.('markdown');
-                                    onLocateMarkdownBlock?.(table.marker);
-                                    setEditingShortcodeID('');
-                                    setEditingShortcodeInner('');
-                                  },
-                                  () => {
-                                    setEditingShortcodeID('');
-                                    setEditingShortcodeInner('');
-                                  }
-                                )
-                              }
-                              rows={6}
-                              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-text focus:border-slate-400 focus:outline-none"
-                              placeholder="Markdown 表格正文"
-                            />
-                            <div className="mt-3 rounded-xl border border-slate-100 bg-slate-50/50 px-3 py-3">
-                              <div className="mb-2 text-xs font-medium text-slate-800">实时预览</div>
-                              <div className="article-content prose prose-slate max-w-none">
-                                <ReactMarkdown>{editingShortcodeInner || table.inner}</ReactMarkdown>
-                              </div>
-                            </div>
+                            {(() => {
+                              const model = parseMarkdownTableModel(editingShortcodeInner || table.inner);
+                              const updateModel = (next: TableModel) => setEditingShortcodeInner(serializeMarkdownTableModel(next));
+                              return (
+                                <>
+                                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                                    <div>
+                                      <div className="text-xs font-medium text-slate-800">可视化表格</div>
+                                      <div className="mt-1 text-[11px] text-slate-500">直接改格子，不用手写 Markdown。</div>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          updateModel({
+                                            ...model,
+                                            rows: [...model.rows, Array.from({ length: model.headers.length }, () => '')],
+                                          })
+                                        }
+                                        className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50"
+                                      >
+                                        加一行
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          updateModel({
+                                            headers: [...model.headers, `列 ${model.headers.length + 1}`],
+                                            aligns: [...model.aligns, 'left'],
+                                            rows: model.rows.map((row) => [...row, '']),
+                                          })
+                                        }
+                                        className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50"
+                                      >
+                                        加一列
+                                      </button>
+                                    </div>
+                                  </div>
+                                  <div className="overflow-x-auto rounded-xl border border-slate-200">
+                                    <table className="min-w-full border-collapse text-sm">
+                                      <thead className="bg-slate-50">
+                                        <tr>
+                                          {model.headers.map((header, colIndex) => (
+                                            <th key={`${table.id}-head-${colIndex}`} className="border-b border-r border-slate-200 p-2 last:border-r-0">
+                                              <input
+                                                autoFocus={colIndex === 0}
+                                                type="text"
+                                                value={header}
+                                                onChange={(e) =>
+                                                  updateModel({
+                                                    ...model,
+                                                    headers: model.headers.map((cell, index) =>
+                                                      index === colIndex ? e.target.value : cell
+                                                    ),
+                                                  })
+                                                }
+                                                className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-sm font-medium text-slate-800 focus:border-slate-400 focus:outline-none"
+                                              />
+                                            </th>
+                                          ))}
+                                        </tr>
+                                      </thead>
+                                      <tbody>
+                                        {model.rows.map((row, rowIndex) => (
+                                          <tr key={`${table.id}-row-${rowIndex}`}>
+                                            {row.map((cell, colIndex) => (
+                                              <td key={`${table.id}-cell-${rowIndex}-${colIndex}`} className="border-r border-t border-slate-200 p-2 last:border-r-0">
+                                                <input
+                                                  type="text"
+                                                  value={cell}
+                                                  onChange={(e) =>
+                                                    updateModel({
+                                                      ...model,
+                                                      rows: model.rows.map((currentRow, currentRowIndex) =>
+                                                        currentRowIndex === rowIndex
+                                                          ? currentRow.map((currentCell, currentColIndex) =>
+                                                              currentColIndex === colIndex ? e.target.value : currentCell
+                                                            )
+                                                          : currentRow
+                                                      ),
+                                                    })
+                                                  }
+                                                  className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-sm text-slate-700 focus:border-slate-400 focus:outline-none"
+                                                />
+                                              </td>
+                                            ))}
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                  <div className="mt-3 rounded-xl border border-slate-100 bg-slate-50/60 px-3 py-3">
+                                    <div className="mb-1 text-xs font-medium text-slate-800">Markdown 源码</div>
+                                    <pre className="overflow-x-auto whitespace-pre-wrap text-[11px] leading-5 text-slate-600">
+                                      {editingShortcodeInner || table.inner}
+                                    </pre>
+                                  </div>
+                                </>
+                              );
+                            })()}
                             <div className="mt-3 flex items-center justify-end gap-2">
                               <button
                                 type="button"

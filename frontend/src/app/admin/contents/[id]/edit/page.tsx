@@ -464,38 +464,46 @@ export default function EditContentPage() {
   const transitions = STATUS_TRANSITIONS[content.status] || [];
 
   return (
-    <div className="max-w-full space-y-3">
-      <div className="overflow-hidden rounded-2xl border border-border bg-white shadow-sm">
-        <div className="flex flex-col gap-4 px-5 py-4 xl:flex-row xl:items-center xl:justify-between">
-          <div className="flex items-center gap-3">
+    <div className="max-w-full space-y-2">
+      <div className="overflow-hidden rounded-xl border border-border bg-white">
+        <div className="flex flex-col gap-2 px-3 py-2 xl:flex-row xl:items-center xl:justify-between">
+          <div className="flex items-center gap-2.5">
             <Link
               href="/admin/contents"
-              className="inline-flex items-center gap-1 text-sm text-text-secondary hover:text-text transition-colors"
+              className="inline-flex items-center gap-1 text-xs text-text-secondary hover:text-text transition-colors"
             >
-              <ArrowLeft size={16} />
+              <ArrowLeft size={14} />
               返回
             </Link>
-            <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-medium ${STATUS_COLORS[content.status] || 'bg-gray-100 text-gray-600'}`}>
+            <span className={`inline-block rounded-full px-2 py-0.5 text-[11px] font-medium ${STATUS_COLORS[content.status] || 'bg-gray-100 text-gray-600'}`}>
               {STATUS_LABELS[content.status] || content.status}
             </span>
           </div>
 
-          <div ref={heroRef} className={`flex-1 ${focusedSurface === 'hero' ? 'rounded-xl ring-2 ring-primary/30 px-2 py-1 -mx-2 -my-1' : ''}`}>
+          <div ref={heroRef} className={`flex-1 ${focusedSurface === 'hero' ? 'rounded-lg ring-2 ring-primary/30 px-2 py-1 -mx-2 -my-1' : ''}`}>
             <input
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              className="h-12 w-full rounded-xl border-0 bg-transparent px-0 text-3xl font-semibold tracking-tight text-text focus:outline-none"
+              className="h-9 w-full rounded-lg border-0 bg-transparent px-0 text-xl font-semibold tracking-tight text-text focus:outline-none"
               placeholder="给这篇内容起个清楚的名字"
             />
           </div>
 
           <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setInspectorOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-[11px] font-medium text-text-secondary transition hover:bg-bg-secondary"
+            >
+              <PanelRight size={13} />
+              页面菜单
+            </button>
             {transitions.map((t) => (
               <button
                 key={t.status}
                 onClick={() => handleStatusChange(t.status)}
-                className="px-3 py-1.5 text-xs font-medium border border-border rounded-lg text-text-secondary hover:bg-bg-secondary hover:text-text transition-colors"
+                className="rounded-lg border border-border px-2.5 py-1.5 text-[11px] font-medium text-text-secondary transition-colors hover:bg-bg-secondary hover:text-text"
               >
                 {t.label}
               </button>
@@ -503,49 +511,12 @@ export default function EditContentPage() {
 
             <button
               onClick={handleManualSave}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-primary text-white text-xs font-medium rounded-lg hover:bg-primary-hover transition-colors"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-2.5 py-1.5 text-[11px] font-medium text-white transition-colors hover:bg-primary-hover"
             >
               <Save size={13} />
               保存
             </button>
-          </div>
-        </div>
-
-        <div className="flex flex-col gap-3 border-t border-border bg-bg-secondary/30 px-5 py-3 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={() => setPreviewMode(false)}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors xl:hidden ${
-                !previewMode ? 'bg-primary text-white' : 'text-text-secondary hover:bg-bg-secondary xl:bg-bg-secondary/70'
-              }`}
-            >
-              <Pencil size={13} />
-              编辑内容
-            </button>
-            <button
-              onClick={() => setPreviewMode(true)}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors xl:hidden ${
-                previewMode ? 'bg-primary text-white' : 'text-text-secondary hover:bg-bg-secondary xl:bg-bg-secondary/70'
-              }`}
-            >
-              <Eye size={13} />
-              查看画布
-            </button>
-            <span className="hidden text-[11px] text-text-muted xl:inline">
-              左侧写作，右侧即时预览。图片可直接粘贴或拖入。
-            </span>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => setInspectorOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-text-secondary transition hover:bg-bg-secondary"
-            >
-              <PanelRight size={13} />
-              页面设置
-            </button>
-            <span className={`text-xs ${
+            <span className={`text-[11px] ${
               saveStatus === 'saved'
                 ? 'text-green-600'
                 : saveStatus === 'saving'
@@ -563,7 +534,7 @@ export default function EditContentPage() {
       {inspectorOpen && (
         <button
           type="button"
-          aria-label="关闭工作区抽屉"
+          aria-label="关闭页面菜单"
           onClick={() => setInspectorOpen(false)}
           className="fixed inset-0 z-30 bg-slate-950/20 backdrop-blur-[1px]"
         />
@@ -622,10 +593,10 @@ export default function EditContentPage() {
         </div>
 
         <div
-          className={`${inspectorOpen ? 'fixed right-4 top-[104px] z-40 max-h-[calc(100vh-124px)] w-[min(92vw,380px)] overflow-y-auto rounded-2xl border border-border bg-bg-primary p-3 shadow-2xl' : 'hidden'} min-w-0 space-y-3`}
+          className={`${inspectorOpen ? 'fixed right-4 top-[84px] z-40 max-h-[calc(100vh-104px)] w-[min(92vw,360px)] overflow-y-auto rounded-2xl border border-border bg-bg-primary p-2.5 shadow-2xl' : 'hidden'} min-w-0 space-y-2.5`}
         >
           <div className="sticky top-0 z-10 flex items-center justify-between rounded-xl border border-border bg-white px-3 py-2">
-            <div className="text-sm font-semibold text-text">工作区面板</div>
+            <div className="text-sm font-semibold text-text">页面菜单</div>
             <button
               type="button"
               onClick={() => setInspectorOpen(false)}
@@ -642,7 +613,7 @@ export default function EditContentPage() {
                 onClick={() => setInspectorTab('workspace')}
                 className={`rounded-lg px-3 py-2 text-xs font-medium transition ${inspectorTab === 'workspace' ? 'bg-primary text-white' : 'text-text-secondary hover:bg-bg-secondary'}`}
               >
-                工作区
+                结构
               </button>
               <button
                 type="button"
@@ -694,7 +665,7 @@ export default function EditContentPage() {
                   <div className="text-xs font-medium text-amber-900">访问权限</div>
                   <div className="mt-1 text-sm text-amber-800">{VISIBILITY_LABELS[visibility] || '公开'}</div>
                   <p className="mt-1 text-[11px] text-amber-800/80">
-                    访问权限统一在“工作区”里的 Gate 面板设置，这里只保留页面基础属性。
+                    访问权限统一在“结构”菜单里的 Gate 面板设置，这里只保留页面基础属性。
                   </p>
                 </div>
 
@@ -871,7 +842,7 @@ export default function EditContentPage() {
                   onClick={() => setInspectorTab('workspace')}
                   className="text-xs text-text-muted hover:text-text"
                 >
-                  返回工作区
+                  返回结构
                 </button>
               </div>
               <div className="max-h-[70vh] overflow-y-auto">

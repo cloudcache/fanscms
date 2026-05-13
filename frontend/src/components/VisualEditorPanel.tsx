@@ -510,11 +510,11 @@ export default function VisualEditorPanel({
   };
 
   return (
-    <div className={`bg-white rounded-xl border border-border ${compact ? 'p-3 space-y-3' : 'mt-4 p-4 space-y-4'}`}>
+    <div className={`bg-white rounded-xl border border-border ${compact ? 'space-y-2 p-3' : 'mt-4 space-y-4 p-4'}`}>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h2 className="text-sm font-semibold text-text">
-            {compact ? `草稿 #${workspaceProfile?.workspace_revision_id || '-'}` : '结构编辑层'}
+            {compact ? '结构与发布' : '结构编辑层'}
           </h2>
           <p className="mt-1 truncate text-xs text-text-muted">
             {compact ? contentProfile?.route_path || '/' : '在当前草稿版本上直接编辑页面结构、组件和访问规则。'}
@@ -528,7 +528,7 @@ export default function VisualEditorPanel({
               disabled={publishingRevision}
               className="inline-flex justify-center whitespace-nowrap rounded-lg border border-primary/30 bg-primary/5 px-3 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {publishingRevision ? '发布中...' : compact ? '发布' : `发布当前草稿（#${workspaceProfile.workspace_revision_id}）`}
+              {publishingRevision ? '发布中...' : compact ? `发布 #${workspaceProfile.workspace_revision_id}` : `发布当前草稿（#${workspaceProfile.workspace_revision_id}）`}
             </button>
           )}
           {workspaceProfile?.preview_url && (
@@ -636,16 +636,18 @@ export default function VisualEditorPanel({
                       >
                         <span className="font-medium text-text">{block.label}</span>
                       </button>
-                      <div className="flex items-center gap-2">
-                        {movableVisualBlockKinds.has(block.kind) && (
-                          <span className="cursor-grab select-none text-[11px] text-text-muted" title="拖拽排序">
-                            ⋮⋮
-                          </span>
-                        )}
-                        <span className="text-text-muted">{block.kind}</span>
-                      </div>
+                      {!compact && (
+                        <div className="flex items-center gap-2">
+                          {movableVisualBlockKinds.has(block.kind) && (
+                            <span className="cursor-grab select-none text-[11px] text-text-muted" title="拖拽排序">
+                              ⋮⋮
+                            </span>
+                          )}
+                          <span className="text-text-muted">{block.kind}</span>
+                        </div>
+                      )}
                     </div>
-                    {movableVisualBlockKinds.has(block.kind) && (
+                    {!compact && movableVisualBlockKinds.has(block.kind) && (
                       <div className="mt-2 flex flex-wrap gap-1.5">
                         <button
                           type="button"
@@ -677,7 +679,7 @@ export default function VisualEditorPanel({
                         </button>
                       </div>
                     )}
-                    {editableFieldsForBlock(block).length > 0 && (
+                    {!compact && editableFieldsForBlock(block).length > 0 && (
                       <div className="mt-3 space-y-2 rounded-lg border border-border-light bg-white/80 p-2">
                         {editableFieldsForBlock(block).map((field) => (
                           <div key={`${block.id}-${field.key}`}>
@@ -737,6 +739,59 @@ export default function VisualEditorPanel({
             </div>
           )}
 
+          {compact ? (
+            <div className="rounded-lg border border-border p-3 space-y-2">
+              <div className="text-sm font-medium text-text">结构入口</div>
+              <div className="grid gap-2">
+                <div className="flex items-center justify-between rounded-lg bg-bg-secondary px-3 py-2 text-xs">
+                  <span className="text-text">封面与摘要</span>
+                  <button
+                    type="button"
+                    onClick={() => onFocusSurface?.('hero')}
+                    className="rounded-full border border-border bg-white px-2.5 py-1 font-medium text-text-secondary transition hover:bg-bg-secondary"
+                  >
+                    编辑
+                  </button>
+                </div>
+                <div className="flex items-center justify-between rounded-lg bg-bg-secondary px-3 py-2 text-xs">
+                  <span className="text-text">访问权限</span>
+                  <button
+                    type="button"
+                    onClick={() => onFocusSurface?.('gate')}
+                    className="rounded-full border border-border bg-white px-2.5 py-1 font-medium text-text-secondary transition hover:bg-bg-secondary"
+                  >
+                    编辑
+                  </button>
+                </div>
+                <div className="flex items-center justify-between rounded-lg bg-bg-secondary px-3 py-2 text-xs">
+                  <span className="text-text">目录组件</span>
+                  <button
+                    type="button"
+                    onClick={() => patchComponent('toc', { show_toc: !showTOC })}
+                    disabled={savingKey === 'toc'}
+                    className="rounded-full border border-border bg-white px-2.5 py-1 font-medium text-text-secondary transition hover:bg-bg-secondary disabled:opacity-50"
+                  >
+                    {showTOC ? '关闭' : '开启'}
+                  </button>
+                </div>
+                {markdown.includes('<!-- paid_once -->') && (
+                  <div className="flex items-center justify-between rounded-lg bg-bg-secondary px-3 py-2 text-xs">
+                    <span className="text-text">单篇定价</span>
+                    <button
+                      type="button"
+                      onClick={() => onFocusSurface?.('pricing')}
+                      className="rounded-full border border-border bg-white px-2.5 py-1 font-medium text-text-secondary transition hover:bg-bg-secondary"
+                    >
+                      编辑
+                    </button>
+                  </div>
+                )}
+              </div>
+              <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/80 px-3 py-2 text-[11px] text-slate-600">
+                常用插入统一走左侧工具栏、右键菜单和 <code className="rounded bg-white px-1 py-0.5">/</code> 命令，这里不再放第二套入口。
+              </div>
+            </div>
+          ) : (
           <div className="space-y-3">
             <div className="rounded-lg border border-border p-3 space-y-2">
               <div className="flex items-center justify-between gap-3">
@@ -1237,6 +1292,7 @@ export default function VisualEditorPanel({
               </div>
             </div>
           </div>
+          )}
         </>
       )}
     </div>
