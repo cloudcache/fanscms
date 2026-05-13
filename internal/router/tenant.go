@@ -121,10 +121,68 @@ func (r *Router) queryTenantByDomain(domain string) *TenantInfo {
 		return nil
 	}
 	if info.ID == 0 {
+		r.logDomainLookupDiagnostics(domain)
 		log.Printf("[router] queryTenantByDomain miss: domain=%q", domain)
 		return nil
 	}
 	return &info
+}
+
+func (r *Router) logDomainLookupDiagnostics(domain string) {
+	var databaseName string
+	if err := r.db.Raw("SELECT DATABASE()").Scan(&databaseName).Error; err != nil {
+		log.Printf("[router] domain lookup diag failed to read database name: domain=%q err=%v", domain, err)
+	} else {
+		log.Printf("[router] domain lookup diag: domain=%q database=%q", domain, databaseName)
+	}
+
+	var raw struct {
+		ID        uint64
+		TenantID  uint64
+		Domain    string
+		SSLStatus string
+	}
+	rawErr := r.db.Raw(`
+		SELECT id, tenant_id, domain, ssl_status
+		FROM tenant_domains
+		WHERE domain = ?
+		LIMIT 1
+	`, domain).Scan(&raw).Error
+	if rawErr != nil {
+		log.Printf("[router] domain lookup diag raw failed: domain=%q err=%v", domain, rawErr)
+	} else if raw.ID == 0 {
+		log.Printf("[router] domain lookup diag raw miss: domain=%q", domain)
+	} else {
+		log.Printf("[router] domain lookup diag raw hit: domain=%q id=%d tenant_id=%d ssl_status=%q stored_domain=%q", domain, raw.ID, raw.TenantID, raw.SSLStatus, raw.Domain)
+	}
+
+	var joined struct {
+		Domain       string
+		SSLStatus    string
+		TenantID     uint64
+		Slug         string
+		Status       string
+		DeletedAtStr string
+	}
+	joinErr := r.db.Raw(`
+		SELECT td.domain,
+		       td.ssl_status,
+		       t.id AS tenant_id,
+		       t.slug,
+		       t.status,
+		       COALESCE(CAST(t.deleted_at AS CHAR), '') AS deleted_at_str
+		FROM tenant_domains td
+		JOIN tenants t ON t.id = td.tenant_id
+		WHERE td.domain = ?
+		LIMIT 1
+	`, domain).Scan(&joined).Error
+	if joinErr != nil {
+		log.Printf("[router] domain lookup diag join failed: domain=%q err=%v", domain, joinErr)
+	} else if joined.TenantID == 0 {
+		log.Printf("[router] domain lookup diag join miss: domain=%q", domain)
+	} else {
+		log.Printf("[router] domain lookup diag join hit: domain=%q tenant_id=%d slug=%q tenant_status=%q ssl_status=%q deleted_at=%q", domain, joined.TenantID, joined.Slug, joined.Status, joined.SSLStatus, joined.DeletedAtStr)
+	}
 }
 
 // ---------------------------------------------------------------------------
