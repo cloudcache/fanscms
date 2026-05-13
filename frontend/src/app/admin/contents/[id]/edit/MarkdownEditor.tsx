@@ -217,6 +217,10 @@ function buildPaidMenuOptions(plans?: VisitorPlan[]): PaidMenuOption[] {
 }
 
 export default function MarkdownEditor({ value, onChange, onSave, contentId, visitorPlans, locatePattern }: MarkdownEditorProps) {
+  const TOOLBAR_TABLE_COLS = 16;
+  const TOOLBAR_TABLE_ROWS = 10;
+  const CONTEXT_TABLE_COLS = 12;
+  const CONTEXT_TABLE_ROWS = 10;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const dragOverRef = useRef(false);
   const [uploading, setUploading] = useState(false);
@@ -532,9 +536,15 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
         insertion = `${linePrefix}${prefix}${selected}${suffix}`;
         cursorPos = start + linePrefix.length + prefix.length;
       } else {
-        insertion = `${prefix}${selected || '文本'}${suffix}`;
+        const tableFormatted =
+          selected &&
+          ['**', '*', '~~'].includes(prefix) &&
+          prefix === suffix
+            ? formatMarkdownTableSelection(selected, (cell) => `${prefix}${cell}${suffix}`)
+            : null;
+        insertion = tableFormatted || `${prefix}${selected || '文本'}${suffix}`;
         cursorPos = selected
-          ? start + prefix.length + selected.length + suffix.length
+          ? start + insertion.length
           : start + prefix.length;
       }
 
@@ -545,10 +555,14 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
       requestAnimationFrame(() => {
         textarea.focus();
         if (selected) {
-          textarea.setSelectionRange(
-            start + prefix.length,
-            start + prefix.length + selected.length
-          );
+          if (insertion.includes('|')) {
+            textarea.setSelectionRange(start, start + insertion.length);
+          } else {
+            textarea.setSelectionRange(
+              start + prefix.length,
+              start + prefix.length + selected.length
+            );
+          }
         } else {
           textarea.setSelectionRange(cursorPos, cursorPos + (selected ? 0 : block ? 0 : 2));
         }
@@ -805,17 +819,17 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
               </button>
               {active && (
                 <div
-                  className={`absolute left-0 top-full z-50 mt-2 overflow-hidden rounded-xl border border-border bg-white p-2 shadow-2xl ${
-                    group.key === 'insert' ? (insertDetail === 'table' ? 'w-[44rem]' : 'w-80') : 'w-72'
+                  className={`absolute left-0 top-full z-50 mt-2 max-h-[calc(100vh-8rem)] overflow-auto overscroll-contain rounded-xl border border-border bg-white p-2 shadow-2xl ${
+                    group.key === 'insert' ? (insertDetail === 'table' ? 'w-[48rem]' : 'w-80') : 'w-72'
                   }`}
                 >
                   {group.key === 'insert' ? (
-                    <div className={`grid gap-3 ${insertDetail === 'table' ? 'grid-cols-[minmax(0,1fr)_22rem]' : 'grid-cols-1'}`}>
+                    <div className={`grid gap-3 ${insertDetail === 'table' ? 'grid-cols-[minmax(0,1fr)_26rem]' : 'grid-cols-1'}`}>
                       <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
                         <div className="border-b border-slate-200 px-3 py-2">
                           <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-slate-500">常用区块</div>
                         </div>
-                        <div className="max-h-[26rem] space-y-1 overflow-y-auto p-2">
+                        <div className="space-y-1 p-2">
                           <button
                             type="button"
                             onMouseEnter={() => setInsertDetail('table')}
@@ -856,34 +870,35 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
                           </div>
                         </div>
                         <div className="bg-slate-50 px-3 py-3">
-                          <div className="overflow-x-auto pb-1">
+                          <div className="overflow-x-auto overflow-y-hidden pb-1">
                             <div
-                            className="inline-grid min-w-max grid-cols-8 gap-1"
-                            onMouseLeave={() => setToolbarTableSize(null)}
-                          >
-                            {Array.from({ length: 64 }).map((_, index) => {
-                              const row = Math.floor(index / 8) + 2;
-                              const col = (index % 8) + 2;
-                              const active =
-                                toolbarTableSize != null &&
-                                row <= toolbarTableSize.rows &&
-                                col <= toolbarTableSize.cols;
-                              return (
-                                <button
-                                  key={`table-pick-${row}-${col}`}
-                                  type="button"
-                                  onClick={() => insertVisualTable(row, col)}
-                                  onMouseEnter={() => setToolbarTableSize({ rows: row, cols: col })}
-                                  className={`h-7 w-7 rounded-sm border transition ${
-                                    active
-                                      ? 'border-primary bg-primary/10'
-                                      : 'border-slate-300 bg-white hover:border-slate-500 hover:bg-slate-100'
-                                  }`}
-                                  aria-label={`插入 ${row} 行 ${col} 列表格`}
-                                  title={`${row} × ${col}`}
-                                />
-                              );
-                            })}
+                              className="inline-grid min-w-max gap-1"
+                              style={{ gridTemplateColumns: `repeat(${TOOLBAR_TABLE_COLS}, minmax(0, 1fr))` }}
+                              onMouseLeave={() => setToolbarTableSize(null)}
+                            >
+                              {Array.from({ length: TOOLBAR_TABLE_COLS * TOOLBAR_TABLE_ROWS }).map((_, index) => {
+                                const row = Math.floor(index / TOOLBAR_TABLE_COLS) + 2;
+                                const col = (index % TOOLBAR_TABLE_COLS) + 2;
+                                const active =
+                                  toolbarTableSize != null &&
+                                  row <= toolbarTableSize.rows &&
+                                  col <= toolbarTableSize.cols;
+                                return (
+                                  <button
+                                    key={`table-pick-${row}-${col}`}
+                                    type="button"
+                                    onClick={() => insertVisualTable(row, col)}
+                                    onMouseEnter={() => setToolbarTableSize({ rows: row, cols: col })}
+                                    className={`h-7 w-7 rounded-sm border transition ${
+                                      active
+                                        ? 'border-primary bg-primary/10'
+                                        : 'border-slate-300 bg-white hover:border-slate-500 hover:bg-slate-100'
+                                    }`}
+                                    aria-label={`插入 ${row} 行 ${col} 列表格`}
+                                    title={`${row} × ${col}`}
+                                  />
+                                );
+                              })}
                             </div>
                           </div>
                         </div>
@@ -1015,12 +1030,13 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
                 {ctxTableSize ? `${ctxTableSize.rows}×${ctxTableSize.cols}` : '2×2'} 表格
               </div>
               <div
-                className="grid grid-cols-8 gap-1"
+                className="grid gap-1"
+                style={{ gridTemplateColumns: `repeat(${CONTEXT_TABLE_COLS}, minmax(0, 1fr))` }}
                 onMouseLeave={() => setCtxTableSize(null)}
               >
-                {Array.from({ length: 64 }).map((_, index) => {
-                  const row = Math.floor(index / 8) + 2;
-                  const col = (index % 8) + 2;
+                {Array.from({ length: CONTEXT_TABLE_COLS * CONTEXT_TABLE_ROWS }).map((_, index) => {
+                  const row = Math.floor(index / CONTEXT_TABLE_COLS) + 2;
+                  const col = (index % CONTEXT_TABLE_COLS) + 2;
                   const active =
                     ctxTableSize != null &&
                     row <= ctxTableSize.rows &&
@@ -1126,4 +1142,41 @@ function mimeToExt(mime: string): string {
     default:
       return '';
   }
+}
+
+function isMarkdownTableDividerCell(cell: string): boolean {
+  return /^:?-{3,}:?$/.test(cell.trim());
+}
+
+function formatMarkdownTableSelection(
+  selection: string,
+  formatter: (cell: string) => string
+): string | null {
+  const lines = selection.split('\n');
+  if (!lines.some((line) => line.includes('|'))) return null;
+
+  const nextLines = lines.map((line) => {
+    if (!line.includes('|')) return line;
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('|')) return line;
+
+    const leadingPipe = trimmed.startsWith('|');
+    const trailingPipe = trimmed.endsWith('|');
+    const rawCells = trimmed.split('|');
+    const cells = rawCells.slice(leadingPipe ? 1 : 0, trailingPipe ? -1 : undefined);
+
+    if (cells.length === 0) return line;
+
+    const nextCells = cells.map((cell) => {
+      const inner = cell.trim();
+      if (!inner || isMarkdownTableDividerCell(inner)) {
+        return ` ${inner} `;
+      }
+      return ` ${formatter(inner)} `;
+    });
+
+    return `${leadingPipe ? '|' : ''}${nextCells.join('|')}${trailingPipe ? '|' : ''}`;
+  });
+
+  return nextLines.join('\n');
 }

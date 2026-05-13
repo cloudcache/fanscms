@@ -549,13 +549,13 @@ export default function EditContentPage() {
       )}
 
       <div
-        className="overflow-hidden rounded-2xl border border-border bg-white shadow-sm"
+        className="overflow-visible rounded-2xl border border-border bg-white shadow-sm"
         style={{ minHeight: 'calc(100vh - 220px)' }}
       >
-        <div className="grid gap-0 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+        <div className="relative grid gap-0 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <div
           ref={markdownRef}
-          className={`${previewMode ? 'hidden xl:flex' : 'flex'} min-h-[68vh] flex-col overflow-hidden xl:border-r xl:border-border ${focusedSurface === 'markdown' ? 'ring-2 ring-inset ring-primary/25' : ''}`}
+          className={`${previewMode ? 'hidden xl:flex' : 'flex'} relative z-20 min-h-[68vh] flex-col overflow-visible xl:border-r xl:border-border ${focusedSurface === 'markdown' ? 'ring-2 ring-inset ring-primary/25' : ''}`}
         >
           <MarkdownEditor
             value={markdown}
@@ -567,7 +567,7 @@ export default function EditContentPage() {
           />
         </div>
 
-        <div className={`${previewMode ? 'block' : 'hidden xl:block'} min-h-[68vh] overflow-hidden`}>
+        <div className={`${previewMode ? 'block' : 'hidden xl:block'} relative z-0 min-h-[68vh] overflow-hidden`}>
           <ContentPreviewCanvas
             title={title}
             excerpt={excerpt}
