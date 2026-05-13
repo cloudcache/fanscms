@@ -144,6 +144,7 @@ export default function CreatorEditContentPage() {
   const [showVersions, setShowVersions] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<'workspace' | 'page' | 'history'>('workspace');
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [inspectorFocus, setInspectorFocus] = useState<'hero' | 'toc' | 'gate' | 'pricing' | null>(null);
 
   // Visitor plans for paid content tags
   const [visitorPlans, setVisitorPlans] = useState<VisitorPlan[]>([]);
@@ -378,6 +379,7 @@ export default function CreatorEditContentPage() {
   }, [id, refreshContentSnapshot, showTOCEnabled]);
 
   const focusSurface = useCallback((surface: 'hero' | 'toc' | 'gate' | 'pricing' | 'markdown') => {
+    setInspectorFocus(surface === 'markdown' ? null : surface);
     if (surface === 'hero' || surface === 'pricing') {
       setInspectorTab('page');
     }
@@ -504,7 +506,10 @@ export default function CreatorEditContentPage() {
           <div className="flex flex-wrap items-center justify-end gap-1.5">
             <button
               type="button"
-              onClick={() => setInspectorOpen(true)}
+              onClick={() => {
+                setInspectorFocus(null);
+                setInspectorOpen(true);
+              }}
               className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2 py-1 text-[11px] font-medium text-text-secondary transition hover:bg-bg-secondary"
             >
               <PanelRight size={13} />
@@ -563,7 +568,10 @@ export default function CreatorEditContentPage() {
         <button
           type="button"
           aria-label="关闭页面菜单"
-          onClick={() => setInspectorOpen(false)}
+          onClick={() => {
+            setInspectorOpen(false);
+            setInspectorFocus(null);
+          }}
           className="fixed inset-0 z-30 bg-slate-950/20 backdrop-blur-[1px]"
         />
       )}
@@ -624,17 +632,30 @@ export default function CreatorEditContentPage() {
           className={`${inspectorOpen ? 'fixed right-4 top-[84px] z-40 max-h-[calc(100vh-104px)] w-[min(92vw,360px)] overflow-y-auto rounded-2xl border border-border bg-bg-primary p-2.5 shadow-2xl' : 'hidden'} min-w-0 space-y-2.5`}
         >
           <div className="sticky top-0 z-10 flex items-center justify-between rounded-xl border border-border bg-white px-3 py-2">
-            <div className="text-sm font-semibold text-text">页面菜单</div>
+            <div className="text-sm font-semibold text-text">
+              {inspectorFocus === 'hero'
+                ? '封面与摘要'
+                : inspectorFocus === 'toc'
+                ? '目录组件'
+                : inspectorFocus === 'gate'
+                ? '访问权限'
+                : inspectorFocus === 'pricing'
+                ? '单篇定价'
+                : '页面菜单'}
+            </div>
             <button
               type="button"
-              onClick={() => setInspectorOpen(false)}
+              onClick={() => {
+                setInspectorOpen(false);
+                setInspectorFocus(null);
+              }}
               className="rounded-lg p-1 text-text-secondary transition hover:bg-bg-secondary hover:text-text"
             >
               <X size={16} />
             </button>
           </div>
 
-          <div className="rounded-xl border border-border bg-white p-2">
+          {!inspectorFocus && <div className="rounded-xl border border-border bg-white p-2">
             <div className="grid grid-cols-3 gap-2">
               <button
                 type="button"
@@ -661,9 +682,33 @@ export default function CreatorEditContentPage() {
                 版本历史
               </button>
             </div>
-          </div>
+          </div>}
 
-          {inspectorTab === 'workspace' && (
+          {(inspectorFocus === 'hero' || inspectorFocus === 'toc' || inspectorFocus === 'gate') && (
+            <div ref={inspectorFocus === 'toc' ? tocRef : undefined} className={focusedSurface === 'toc' ? 'rounded-xl ring-2 ring-primary/40' : ''}>
+              <div ref={inspectorFocus === 'gate' ? gateRef : undefined}>
+                <VisualEditorPanel
+                  mode="creator"
+                  contentId={id}
+                  content={content}
+                  markdown={markdown}
+                  coverImageUrl={coverImageUrl}
+                  visibility={visibility}
+                  onMarkdownChange={setMarkdown}
+                  onVisibilityChange={setVisibility}
+                  onCoverImageChange={setCoverImageUrl}
+                  onContentRefresh={refreshContentSnapshot}
+                  onFocusSurface={focusSurface}
+                  onLocateMarkdownBlock={locateMarkdownBlock}
+                  visitorPlans={visitorPlans}
+                  compact
+                  focusMode={inspectorFocus}
+                />
+              </div>
+            </div>
+          )}
+
+          {!inspectorFocus && inspectorTab === 'workspace' && (
             <div ref={tocRef} className={focusedSurface === 'toc' ? 'rounded-xl ring-2 ring-primary/40' : ''}>
               <div ref={gateRef}>
                 <VisualEditorPanel
@@ -681,12 +726,61 @@ export default function CreatorEditContentPage() {
                   onLocateMarkdownBlock={locateMarkdownBlock}
                   visitorPlans={visitorPlans}
                   compact
+                  focusMode={null}
                 />
               </div>
             </div>
           )}
 
-          {inspectorTab === 'page' && (
+          {inspectorFocus === 'pricing' && (
+            <div
+              ref={pricingRef}
+              className={`bg-white rounded-xl border border-amber-200 p-4 space-y-3 ${focusedSurface === 'pricing' ? 'ring-2 ring-amber-400' : ''}`}
+            >
+              <div className="flex items-center gap-2">
+                <DollarSign size={14} className="text-amber-600" />
+                <h2 className="text-sm font-semibold text-text">单篇定价</h2>
+              </div>
+              <p className="text-xs text-text-muted">设置读者一次性解锁本文的价格，不设置则不支持单篇购买。</p>
+              <div className="grid grid-cols-5 gap-2">
+                <div className="col-span-3">
+                  <label className="block text-xs font-medium text-text-secondary mb-1">价格</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={singlePrice}
+                    onChange={(e) => setSinglePrice(e.target.value)}
+                    placeholder="不设置"
+                    className="w-full h-9 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-amber-400 transition-colors"
+                  />
+                </div>
+                <div className="col-span-2">
+                  <label className="block text-xs font-medium text-text-secondary mb-1">货币</label>
+                  <select
+                    value={singleCurrency}
+                    onChange={(e) => setSingleCurrency(e.target.value)}
+                    className="w-full h-9 px-2 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-amber-400"
+                  >
+                    <option value="CNY">CNY</option>
+                    <option value="USD">USD</option>
+                    <option value="HKD">HKD</option>
+                  </select>
+                </div>
+              </div>
+              <button
+                onClick={handleSavePricing}
+                disabled={priceSaving}
+                className={`w-full py-2 text-sm font-medium rounded-lg transition-colors ${
+                  priceSaved ? 'bg-green-500 text-white' : 'bg-amber-500 text-white hover:bg-amber-600 disabled:opacity-50'
+                }`}
+              >
+                {priceSaving ? '保存中...' : priceSaved ? '已保存 ✓' : '保存定价'}
+              </button>
+            </div>
+          )}
+
+          {!inspectorFocus && inspectorTab === 'page' && (
             <div className="space-y-3">
               <div className="rounded-xl border border-border bg-white p-4 space-y-4">
                 <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2">
@@ -846,7 +940,7 @@ export default function CreatorEditContentPage() {
             </div>
           )}
 
-          {inspectorTab === 'history' && (
+          {!inspectorFocus && inspectorTab === 'history' && (
             <div className="bg-white rounded-xl border border-border overflow-hidden">
               <div className="flex items-center justify-between px-4 py-3 border-b border-border">
                 <span className="flex items-center gap-2 text-sm font-semibold text-text">

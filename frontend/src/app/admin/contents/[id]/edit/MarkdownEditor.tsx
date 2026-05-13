@@ -806,11 +806,11 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
               {active && (
                 <div
                   className={`absolute left-0 top-full z-50 mt-2 overflow-hidden rounded-xl border border-border bg-white p-2 shadow-2xl ${
-                    group.key === 'insert' ? (insertDetail === 'table' ? 'w-[40rem]' : 'w-80') : 'w-72'
+                    group.key === 'insert' ? (insertDetail === 'table' ? 'w-[44rem]' : 'w-80') : 'w-72'
                   }`}
                 >
                   {group.key === 'insert' ? (
-                    <div className={`grid gap-3 ${insertDetail === 'table' ? 'grid-cols-[minmax(0,1fr)_18rem]' : 'grid-cols-1'}`}>
+                    <div className={`grid gap-3 ${insertDetail === 'table' ? 'grid-cols-[minmax(0,1fr)_22rem]' : 'grid-cols-1'}`}>
                       <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
                         <div className="border-b border-slate-200 px-3 py-2">
                           <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-slate-500">常用区块</div>
@@ -856,8 +856,9 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
                           </div>
                         </div>
                         <div className="bg-slate-50 px-3 py-3">
-                          <div
-                            className="grid grid-cols-8 gap-1"
+                          <div className="overflow-x-auto pb-1">
+                            <div
+                            className="inline-grid min-w-max grid-cols-8 gap-1"
                             onMouseLeave={() => setToolbarTableSize(null)}
                           >
                             {Array.from({ length: 64 }).map((_, index) => {
@@ -883,6 +884,7 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
                                 />
                               );
                             })}
+                            </div>
                           </div>
                         </div>
                         <div className="border-t border-slate-200 px-3 py-2">

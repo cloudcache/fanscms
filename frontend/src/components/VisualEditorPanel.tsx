@@ -29,6 +29,7 @@ type Props = {
   onLocateMarkdownBlock?: (pattern: string) => void;
   visitorPlans?: VisitorPlan[];
   compact?: boolean;
+  focusMode?: 'hero' | 'toc' | 'gate' | null;
 };
 
 type PaidBlockSummary = {
@@ -193,6 +194,7 @@ export default function VisualEditorPanel({
   onLocateMarkdownBlock,
   visitorPlans,
   compact = false,
+  focusMode = null,
 }: Props) {
   const [workspaceProfile, setWorkspaceProfile] = useState<WorkspaceVisualEditorProfile | null>(null);
   const [contentProfile, setContentProfile] = useState<VisualEditorContentProfile | null>(null);
@@ -212,6 +214,23 @@ export default function VisualEditorPanel({
   const [dropTargetBlockID, setDropTargetBlockID] = useState('');
   const [publishingRevision, setPublishingRevision] = useState(false);
   const [publishFeedback, setPublishFeedback] = useState('');
+  const focusedOnly = compact && focusMode !== null;
+  const focusedTitle =
+    focusMode === 'hero'
+      ? '封面与摘要'
+      : focusMode === 'toc'
+      ? '目录组件'
+      : focusMode === 'gate'
+      ? '访问权限'
+      : '页面菜单';
+  const focusedDescription =
+    focusMode === 'hero'
+      ? '这里只处理封面、摘要和 hero 相关字段。'
+      : focusMode === 'toc'
+      ? '这里只处理目录组件开关。'
+      : focusMode === 'gate'
+      ? '这里只处理内容访问权限与订阅计划。'
+      : '';
 
   const metaJSON = useMemo(
     () => parseJSONString<Record<string, unknown>>(content?.meta_json, {}),
@@ -514,12 +533,13 @@ export default function VisualEditorPanel({
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h2 className="text-sm font-semibold text-text">
-            {compact ? '结构与发布' : '结构编辑层'}
+            {focusedOnly ? focusedTitle : compact ? '结构与发布' : '结构编辑层'}
           </h2>
           <p className="mt-1 truncate text-xs text-text-muted">
-            {compact ? contentProfile?.route_path || '/' : '在当前草稿版本上直接编辑页面结构、组件和访问规则。'}
+            {focusedOnly ? focusedDescription : compact ? contentProfile?.route_path || '/' : '在当前草稿版本上直接编辑页面结构、组件和访问规则。'}
           </p>
         </div>
+        {!focusedOnly && (
         <div className="flex w-full flex-col items-stretch gap-2 sm:w-auto sm:flex-row sm:items-center">
           {workspaceProfile?.workspace_revision_id && (
             <button
@@ -542,6 +562,7 @@ export default function VisualEditorPanel({
             </a>
           )}
         </div>
+        )}
       </div>
 
       {loading ? (
@@ -553,7 +574,7 @@ export default function VisualEditorPanel({
               {publishFeedback}
             </div>
           )}
-          {!compact && (
+          {!compact && !focusedOnly && (
             <>
               <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
                 这里主要改页面结构和组件。文章标题仍然在上方标题栏里修改；正文里的小标题目前支持
@@ -573,7 +594,7 @@ export default function VisualEditorPanel({
             </>
           )}
 
-          {visualBlocks.length > 0 && (
+          {!focusedOnly && visualBlocks.length > 0 && (
             <div className="rounded-lg border border-border p-3 space-y-2">
               <div>
                 <div className="text-sm font-medium text-text">{compact ? '页面结构' : '结构导航'}</div>
@@ -739,7 +760,7 @@ export default function VisualEditorPanel({
             </div>
           )}
 
-          {compact ? (
+          {compact && !focusedOnly ? (
             <div className="rounded-lg border border-border p-3 space-y-2">
               <div className="text-sm font-medium text-text">结构入口</div>
               <div className="grid gap-2">
@@ -793,6 +814,7 @@ export default function VisualEditorPanel({
             </div>
           ) : (
           <div className="space-y-3">
+            {(focusMode === null || focusMode === 'toc') && (
             <div className="rounded-lg border border-border p-3 space-y-2">
               <div className="flex items-center justify-between gap-3">
                 <div>
@@ -816,7 +838,9 @@ export default function VisualEditorPanel({
                 </div>
               </div>
             </div>
+            )}
 
+            {(focusMode === null || focusMode === 'hero') && (
             <div className="rounded-lg border border-border p-3 space-y-2">
               <div className="flex items-center justify-between gap-3">
                 <div>
@@ -881,30 +905,32 @@ export default function VisualEditorPanel({
                 {savingKey === 'hero' ? '保存中...' : '保存 Hero'}
               </button>
             </div>
+            )}
 
-            <div className="rounded-lg border border-border p-3 space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <div className="text-sm font-medium text-text">访问权限</div>
-                  {!compact && <div className="text-xs text-text-muted">把可见性和创作者订阅计划绑定到同一条访问规则里</div>}
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => onFocusSurface?.('gate')}
-                    className="px-2.5 py-1.5 text-xs rounded-lg border border-border hover:bg-bg-secondary"
-                  >
-                    定位
-                  </button>
-                  {gateVisibility === 'purchased' && (
+            {(focusMode === null || focusMode === 'gate') && (
+              <div className="rounded-lg border border-border p-3 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-sm font-medium text-text">访问权限</div>
+                    {!compact && <div className="text-xs text-text-muted">把可见性和创作者订阅计划绑定到同一条访问规则里</div>}
+                  </div>
+                  <div className="flex items-center gap-2">
                     <button
-                      onClick={() => onFocusSurface?.('pricing')}
-                      className="px-2.5 py-1.5 text-xs rounded-lg border border-amber-300 text-amber-700 hover:bg-amber-50"
+                      onClick={() => onFocusSurface?.('gate')}
+                      className="px-2.5 py-1.5 text-xs rounded-lg border border-border hover:bg-bg-secondary"
                     >
-                      去定价
+                      定位
                     </button>
-                  )}
+                    {gateVisibility === 'purchased' && (
+                      <button
+                        onClick={() => onFocusSurface?.('pricing')}
+                        className="px-2.5 py-1.5 text-xs rounded-lg border border-amber-300 text-amber-700 hover:bg-amber-50"
+                      >
+                        去定价
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
               <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
                 <div className="font-medium">{gateModeCopy.label}</div>
                 <div className="mt-1">{gateModeCopy.description}</div>
@@ -1044,7 +1070,8 @@ export default function VisualEditorPanel({
               >
                 {savingKey === 'access_gate' ? '保存中...' : '保存访问规则'}
               </button>
-            </div>
+              </div>
+            )}
 
             <div className="rounded-lg border border-border p-3 space-y-2">
               <div className="flex items-center justify-between gap-3">
