@@ -223,6 +223,7 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
   const [toolbarMenu, setToolbarMenu] = useState<ToolbarMenuKey | null>(null);
   const toolbarMenuRef = useRef<HTMLDivElement>(null);
   const [toolbarTableSize, setToolbarTableSize] = useState<{ rows: number; cols: number } | null>(null);
+  const [insertDetail, setInsertDetail] = useState<'table' | null>(null);
   const [slashMenu, setSlashMenu] = useState<{ query: string; start: number; top: number } | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
 
@@ -341,6 +342,13 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
     if (toolbarMenu) {
       document.addEventListener('mousedown', handleClickOutside);
       return () => document.removeEventListener('mousedown', handleClickOutside);
+    }
+  }, [toolbarMenu]);
+
+  useEffect(() => {
+    if (toolbarMenu !== 'insert') {
+      setInsertDetail(null);
+      setToolbarTableSize(null);
     }
   }, [toolbarMenu]);
 
@@ -751,9 +759,9 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
   ];
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-white">
+    <div className="flex h-full min-w-0 flex-col overflow-visible bg-white">
       {/* Toolbar */}
-      <div className="flex items-center gap-2 border-b border-border bg-white px-3 py-2" ref={toolbarMenuRef}>
+      <div className="relative z-20 flex items-center gap-2 border-b border-border bg-white px-3 py-2" ref={toolbarMenuRef}>
         {[
           {
             key: 'format' as const,
@@ -798,20 +806,33 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
               {active && (
                 <div
                   className={`absolute left-0 top-full z-50 mt-2 overflow-hidden rounded-xl border border-border bg-white p-2 shadow-2xl ${
-                    group.key === 'insert' ? 'w-[40rem]' : 'w-72'
+                    group.key === 'insert' ? (insertDetail === 'table' ? 'w-[40rem]' : 'w-80') : 'w-72'
                   }`}
                 >
                   {group.key === 'insert' ? (
-                    <div className="grid grid-cols-[minmax(0,1fr)_18rem] gap-3">
+                    <div className={`grid gap-3 ${insertDetail === 'table' ? 'grid-cols-[minmax(0,1fr)_18rem]' : 'grid-cols-1'}`}>
                       <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
                         <div className="border-b border-slate-200 px-3 py-2">
                           <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-slate-500">常用区块</div>
                         </div>
                         <div className="max-h-[26rem] space-y-1 overflow-y-auto p-2">
+                          <button
+                            type="button"
+                            onMouseEnter={() => setInsertDetail('table')}
+                            onFocus={() => setInsertDetail('table')}
+                            className={`w-full rounded-lg px-3 py-2 text-left transition ${
+                              insertDetail === 'table' ? 'bg-primary/5 ring-1 ring-primary/15' : 'hover:bg-bg-secondary'
+                            }`}
+                          >
+                            <div className="text-sm font-medium text-text">表格</div>
+                            <div className="text-xs text-text-muted">插入 Markdown 表格</div>
+                          </button>
                           {group.items.map((item) => (
                             <button
                               key={`${group.key}-${item.label}`}
                               type="button"
+                              onMouseEnter={() => setInsertDetail(null)}
+                              onFocus={() => setInsertDetail(null)}
                               onClick={() => {
                                 item.onSelect();
                                 setToolbarMenu(null);
@@ -824,6 +845,7 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
                           ))}
                         </div>
                       </div>
+                      {insertDetail === 'table' && (
                       <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
                         <div className="border-b border-slate-200 px-3 py-2">
                           <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-slate-500">表格</div>
@@ -878,6 +900,7 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
                           </button>
                         </div>
                       </div>
+                      )}
                     </div>
                   ) : (
                     <div className="space-y-1">
@@ -910,7 +933,7 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
       </div>
 
       {/* Textarea wrapper (for positioning the context menu) */}
-      <div className="relative flex-1 flex flex-col">
+      <div className="relative flex flex-1 flex-col overflow-hidden">
         <textarea
           ref={textareaRef}
           value={value}
