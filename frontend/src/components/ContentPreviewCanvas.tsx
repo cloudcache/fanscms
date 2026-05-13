@@ -50,6 +50,20 @@ const VISIBILITY_COPY: Record<string, { title: string; body: string }> = {
   hidden: { title: '隐藏内容', body: '该内容当前不会对外展示。' },
 };
 
+const VISIBILITY_STATUS_LABEL: Record<string, string> = {
+  public: '所有人可见',
+  login_required: '登录后可见',
+  subscription_required: '订阅后可见',
+  tier_required: '指定等级可见',
+  purchased: '购买后可见',
+  hidden: '当前隐藏',
+};
+
+const TOC_STATUS_LABEL = {
+  on: '目录：已开启',
+  off: '目录：已关闭',
+};
+
 export default function ContentPreviewCanvas({
   title,
   excerpt,
@@ -62,7 +76,9 @@ export default function ContentPreviewCanvas({
   onFocusSurface,
 }: Props) {
   const visibilityCopy = VISIBILITY_COPY[visibility] || VISIBILITY_COPY.public;
+  const visibilityStatusLabel = VISIBILITY_STATUS_LABEL[visibility] || VISIBILITY_STATUS_LABEL.public;
   const hasPricing = visibility === 'purchased';
+  const tocStatusLabel = showTOC ? TOC_STATUS_LABEL.on : TOC_STATUS_LABEL.off;
   const [quickPanel, setQuickPanel] = useState<'hero' | 'toc' | 'gate' | 'pricing' | null>(null);
   const quickPanelRef = useRef<HTMLDivElement | null>(null);
 
@@ -115,13 +131,22 @@ export default function ContentPreviewCanvas({
   return (
     <div className="flex h-full min-w-0 flex-col overflow-y-auto bg-white">
       <div className="flex min-h-[56px] flex-wrap items-center justify-between gap-2 border-b border-border bg-white px-3 py-2">
-        <div className="text-xs leading-5 text-slate-500">
-          预览
-          <span className="ml-1">{visibilityCopy.title}</span>
-          <span className="ml-1">{showTOC ? '· TOC 开启' : '· TOC 关闭'}</span>
-          {hasPricing ? <span className="ml-1">{singlePrice ? `· ${singlePrice} ${singleCurrency || 'CNY'}` : '· 未定价'}</span> : null}
-        </div>
+        <div className="text-xs leading-5 text-slate-500">预览</div>
         <div ref={quickPanelRef} className="relative flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setQuickPanel((current) => (current === (visibility === 'purchased' ? 'pricing' : 'gate') ? null : visibility === 'purchased' ? 'pricing' : 'gate'))}
+            title="编辑访问权限"
+            aria-label="编辑访问权限"
+            className={`inline-flex h-8 items-center gap-2 rounded-full border px-3 text-xs font-medium transition ${
+              quickPanel === 'gate' || quickPanel === 'pricing'
+                ? 'border-slate-900 bg-slate-900 text-white'
+                : 'border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            <Lock size={13} />
+            <span>访问权限：{visibilityStatusLabel}</span>
+          </button>
           <button
             type="button"
             onClick={() => setQuickPanel((current) => (current === 'hero' ? null : 'hero'))}
@@ -140,26 +165,14 @@ export default function ContentPreviewCanvas({
             onClick={() => setQuickPanel((current) => (current === 'toc' ? null : 'toc'))}
             title="编辑 TOC"
             aria-label="编辑 TOC"
-            className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
+            className={`inline-flex h-8 items-center gap-2 rounded-full border px-3 text-xs font-medium transition ${
               quickPanel === 'toc'
-                ? 'bg-slate-900 text-white'
-                : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+                ? 'border-slate-900 bg-slate-900 text-white'
+                : 'border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900'
             }`}
           >
-            <List size={14} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setQuickPanel((current) => (current === (visibility === 'purchased' ? 'pricing' : 'gate') ? null : visibility === 'purchased' ? 'pricing' : 'gate'))}
-            title="编辑访问权限"
-            aria-label="编辑访问权限"
-            className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
-              quickPanel === 'gate' || quickPanel === 'pricing'
-                ? 'bg-slate-900 text-white'
-                : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
-            }`}
-          >
-            <Lock size={14} />
+            <List size={13} />
+            <span>{tocStatusLabel}</span>
           </button>
           {hasPricing && (
             <button
@@ -201,7 +214,7 @@ export default function ContentPreviewCanvas({
 
       <div className="space-y-2 px-5 py-5">
         <h1 className="text-3xl font-semibold tracking-tight text-slate-900">{title || '未命名内容'}</h1>
-        <p className="text-sm leading-6 text-slate-500">{excerpt || visibilityCopy.body}</p>
+        {excerpt ? <p className="text-sm leading-6 text-slate-500">{excerpt}</p> : null}
       </div>
 
       <button
