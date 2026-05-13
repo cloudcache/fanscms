@@ -939,134 +939,78 @@ export default function ContentPreviewCanvas({
   };
 
   return (
-    <div className="flex-1 bg-white rounded-xl border border-border overflow-y-auto">
-      <div className="max-w-4xl mx-auto p-6 md:p-8 space-y-5">
-        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
-          这里是在当前草稿版本上直接编辑页面结构，不会生成第二份内容。文章
-          <code className="mx-1 rounded bg-white px-1 py-0.5">title</code>
-          仍然在页面字段里维护；正文小标题目前支持
-          <code className="mx-1 rounded bg-white px-1 py-0.5">H2~H6</code>
-          ；更细的排版继续在 Markdown 里调整。
-        </div>
-        <div className="rounded-2xl border border-sky-200 bg-gradient-to-br from-sky-50 via-white to-cyan-50 p-5 shadow-sm">
+    <div className="flex-1 overflow-y-auto bg-white">
+      <div className="mx-auto max-w-4xl space-y-5 p-6 md:p-8">
+        <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-5">
           <div className="mb-3 flex items-center justify-between gap-3">
-            <span className="inline-flex rounded-full bg-sky-100 px-2.5 py-1 text-[11px] font-medium text-sky-700">
-              Hero
+            <span className="inline-flex rounded-full bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 ring-1 ring-slate-200">
+              页面头图
             </span>
-            <button
-              type="button"
-              onClick={() => onFocusSurface?.('hero')}
-              className="rounded-full border border-sky-200 bg-white px-3 py-1 text-xs font-medium text-sky-700 transition hover:border-sky-300 hover:bg-sky-50"
-            >
-              聚焦左侧编辑
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onFocusSurface?.('hero')}
+                className="rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+              >
+                编辑封面
+              </button>
+              <button
+                type="button"
+                onClick={() => onFocusSurface?.('markdown')}
+                className="rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+              >
+                聚焦编辑区
+              </button>
+            </div>
           </div>
           {coverImageUrl ? (
-            <div className="mb-4 overflow-hidden rounded-xl border border-sky-100 bg-sky-100/40">
+            <div className="mb-4 overflow-hidden rounded-2xl border border-slate-200 bg-slate-100/60">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={coverImageUrl} alt={title || 'cover'} className="h-56 w-full object-cover" />
             </div>
           ) : (
-            <div className="mb-4 flex h-40 items-center justify-center rounded-xl border border-dashed border-sky-200 bg-white/70 text-sm text-text-muted">
-              点击这里去补封面图
+            <div className="mb-4 flex h-40 items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/80 text-sm text-text-muted">
+              暂无封面图
             </div>
           )}
-          <div className="grid gap-3 md:grid-cols-2">
-            <div className="md:col-span-2">
-              <label className="mb-1 block text-xs font-medium text-sky-800">标题</label>
-              <input
-                type="text"
-                value={title}
-                onChange={(e) => onTitleChange?.(e.target.value)}
-                className="h-11 w-full rounded-xl border border-sky-200 bg-white px-3 text-base font-semibold text-text focus:border-sky-400 focus:outline-none"
-                placeholder="未命名内容"
-              />
-            </div>
-            <div className="md:col-span-2">
-              <label className="mb-1 block text-xs font-medium text-sky-800">摘要</label>
-              <textarea
-                value={excerpt || ''}
-                onChange={(e) => onExcerptChange?.(e.target.value)}
-                rows={3}
-                className="w-full rounded-xl border border-sky-200 bg-white px-3 py-2 text-sm text-text focus:border-sky-400 focus:outline-none"
-                placeholder="点击这里补充摘要描述。"
-              />
-            </div>
-            <div className="md:col-span-2">
-              <label className="mb-1 block text-xs font-medium text-sky-800">封面图片 URL</label>
-              <input
-                type="text"
-                value={coverImageUrl || ''}
-                onChange={(e) => onCoverImageChange?.(e.target.value)}
-                className="h-10 w-full rounded-xl border border-sky-200 bg-white px-3 text-sm text-text focus:border-sky-400 focus:outline-none"
-                placeholder="https://..."
-              />
-            </div>
-          </div>
-          <div className="mt-4 flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={onSaveMeta}
-              disabled={metaSaving}
-              className="rounded-xl bg-sky-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-sky-700 disabled:opacity-50"
-            >
-              {metaSaving ? '保存中...' : '保存 Hero'}
-            </button>
+          <div className="space-y-2">
+            <h1 className="text-3xl font-semibold tracking-tight text-slate-900">{title || '未命名内容'}</h1>
+            {excerpt ? (
+              <p className="max-w-3xl text-sm leading-7 text-slate-600">{excerpt}</p>
+            ) : (
+              <p className="text-sm text-slate-400">还没有摘要，读者会先看到正文开头。</p>
+            )}
           </div>
         </div>
 
-        <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 shadow-sm">
+        <div className="flex items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white px-4 py-3">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <div className="text-sm font-semibold text-amber-800">{visibilityCopy.title}</div>
-              <div className="mt-1 text-sm text-amber-700/90">{visibilityCopy.body}</div>
+              <div className="text-sm font-semibold text-slate-900">{visibilityCopy.title}</div>
+              <div className="mt-1 text-sm text-slate-500">{visibilityCopy.body}</div>
             </div>
-            <button
-              type="button"
-              onClick={() => onFocusSurface?.('gate')}
-              className="inline-flex rounded-full border border-amber-200 bg-white px-3 py-1 text-[11px] font-medium text-amber-700 ring-1 ring-amber-200 transition hover:border-amber-300 hover:bg-amber-50"
-            >
-              访问权限
-            </button>
           </div>
-          <div className="mt-3">
-            <label className="mb-1 block text-xs font-medium text-amber-800">访问权限</label>
-            <select
-              value={visibility}
-              onChange={(e) => onVisibilityChange?.(e.target.value)}
-              className="h-10 w-full rounded-xl border border-amber-200 bg-white px-3 text-sm text-text focus:border-amber-400 focus:outline-none"
-            >
-              {VISIBILITY_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="mt-4 flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={onSaveMeta}
-              disabled={metaSaving}
-              className="rounded-xl bg-amber-500 px-4 py-2 text-sm font-medium text-white transition hover:bg-amber-600 disabled:opacity-50"
-            >
-              {metaSaving ? '保存中...' : '保存访问权限'}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => onFocusSurface?.(visibility === 'purchased' ? 'pricing' : 'gate')}
+            className="inline-flex shrink-0 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+          >
+            {visibility === 'purchased' ? '编辑权限与定价' : '编辑访问权限'}
+          </button>
         </div>
 
-        <div className="rounded-2xl border border-violet-200 bg-violet-50/70 p-4 shadow-sm">
+        <div className="rounded-2xl border border-slate-200 bg-slate-50/60 p-4">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <div className="text-sm font-semibold text-violet-800">目录组件</div>
-              <div className="mt-1 text-sm text-violet-700/90">
+              <div className="text-sm font-semibold text-slate-900">目录组件</div>
+              <div className="mt-1 text-sm text-slate-500">
                 {showTOC ? '当前正文会显示目录导航。' : '当前正文未显示目录导航。'}
               </div>
             </div>
             <button
               type="button"
               onClick={() => onFocusSurface?.('toc')}
-              className="inline-flex rounded-full border border-violet-200 bg-white px-3 py-1 text-[11px] font-medium text-violet-700 ring-1 ring-violet-200 transition hover:border-violet-300 hover:bg-violet-50"
+              className="inline-flex rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50"
             >
               TOC
             </button>
@@ -1075,7 +1019,7 @@ export default function ContentPreviewCanvas({
             <button
               type="button"
               onClick={onToggleTOC}
-              className="rounded-xl bg-violet-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-violet-700"
+              className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
             >
               {showTOC ? '关闭 TOC' : '开启 TOC'}
             </button>
@@ -1083,11 +1027,11 @@ export default function ContentPreviewCanvas({
         </div>
 
         {hasPricing && (
-          <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 shadow-sm">
+          <div className="rounded-2xl border border-slate-200 bg-slate-50/60 p-4">
             <div className="flex items-center justify-between gap-3">
               <div>
-                <div className="text-sm font-semibold text-emerald-800">单篇定价</div>
-                <div className="mt-1 text-sm text-emerald-700/90">
+                <div className="text-sm font-semibold text-slate-900">单篇定价</div>
+                <div className="mt-1 text-sm text-slate-500">
                   {singlePrice
                     ? `当前价格 ${singlePrice} ${singleCurrency || 'CNY'}`
                     : '当前还没有设置单篇购买价格，点击这里去配置。'}
@@ -1096,30 +1040,30 @@ export default function ContentPreviewCanvas({
               <button
                 type="button"
                 onClick={() => onFocusSurface?.('pricing')}
-                className="inline-flex rounded-full border border-emerald-200 bg-white px-3 py-1 text-[11px] font-medium text-emerald-700 ring-1 ring-emerald-200 transition hover:border-emerald-300 hover:bg-emerald-50"
+                className="inline-flex rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50"
               >
                 Pricing
               </button>
             </div>
             <div className="mt-3 grid gap-3 md:grid-cols-5">
               <div className="md:col-span-3">
-                <label className="mb-1 block text-xs font-medium text-emerald-800">价格</label>
+                <label className="mb-1 block text-xs font-medium text-slate-600">价格</label>
                 <input
                   type="number"
                   min="0"
                   step="0.01"
                   value={singlePrice || ''}
                   onChange={(e) => onSinglePriceChange?.(e.target.value)}
-                  className="h-10 w-full rounded-xl border border-emerald-200 bg-white px-3 text-sm text-text focus:border-emerald-400 focus:outline-none"
+                  className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-text focus:border-slate-400 focus:outline-none"
                   placeholder="不设置"
                 />
               </div>
               <div className="md:col-span-2">
-                <label className="mb-1 block text-xs font-medium text-emerald-800">货币</label>
+                <label className="mb-1 block text-xs font-medium text-slate-600">货币</label>
                 <select
                   value={singleCurrency || 'CNY'}
                   onChange={(e) => onSingleCurrencyChange?.(e.target.value)}
-                  className="h-10 w-full rounded-xl border border-emerald-200 bg-white px-3 text-sm text-text focus:border-emerald-400 focus:outline-none"
+                  className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-text focus:border-slate-400 focus:outline-none"
                 >
                   <option value="CNY">CNY</option>
                   <option value="USD">USD</option>
@@ -1132,8 +1076,10 @@ export default function ContentPreviewCanvas({
                 type="button"
                 onClick={onSavePricing}
                 disabled={priceSaving}
-                className={`rounded-xl px-4 py-2 text-sm font-medium text-white transition ${
-                  priceSaved ? 'bg-green-500' : 'bg-emerald-600 hover:bg-emerald-700'
+                className={`rounded-xl px-4 py-2 text-sm font-medium transition ${
+                  priceSaved
+                    ? 'border border-green-200 bg-green-50 text-green-700'
+                    : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                 } disabled:opacity-50`}
               >
                 {priceSaving ? '保存中...' : priceSaved ? '已保存 ✓' : '保存 Pricing'}

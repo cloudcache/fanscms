@@ -512,10 +512,12 @@ export default function VisualEditorPanel({
   return (
     <div className={`bg-white rounded-xl border border-border ${compact ? 'p-3 space-y-3' : 'mt-4 p-4 space-y-4'}`}>
       <div className="flex items-start justify-between gap-3">
-        <div>
-          <h2 className="text-sm font-semibold text-text">{compact ? '工作区结构' : '结构编辑层'}</h2>
-          <p className="text-xs text-text-muted mt-1">
-            {compact ? '这里处理结构、访问规则和草稿发布。' : '在当前草稿版本上直接编辑页面结构、组件和访问规则。'}
+        <div className="min-w-0">
+          <h2 className="text-sm font-semibold text-text">
+            {compact ? `草稿 #${workspaceProfile?.workspace_revision_id || '-'}` : '结构编辑层'}
+          </h2>
+          <p className="mt-1 truncate text-xs text-text-muted">
+            {compact ? contentProfile?.route_path || '/' : '在当前草稿版本上直接编辑页面结构、组件和访问规则。'}
           </p>
         </div>
         <div className="flex w-full flex-col items-stretch gap-2 sm:w-auto sm:flex-row sm:items-center">
@@ -526,7 +528,7 @@ export default function VisualEditorPanel({
               disabled={publishingRevision}
               className="inline-flex justify-center whitespace-nowrap rounded-lg border border-primary/30 bg-primary/5 px-3 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {publishingRevision ? '发布中...' : `发布当前草稿（#${workspaceProfile.workspace_revision_id}）`}
+              {publishingRevision ? '发布中...' : compact ? '发布' : `发布当前草稿（#${workspaceProfile.workspace_revision_id}）`}
             </button>
           )}
           {workspaceProfile?.preview_url && (
@@ -536,7 +538,7 @@ export default function VisualEditorPanel({
               rel="noopener noreferrer"
               className="inline-flex justify-center whitespace-nowrap rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-text hover:bg-bg-secondary"
             >
-              预览当前草稿
+              {compact ? '预览' : '预览当前草稿'}
             </a>
           )}
         </div>
@@ -571,26 +573,15 @@ export default function VisualEditorPanel({
             </>
           )}
 
-          {compact && (
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <div className="rounded-lg bg-bg-secondary px-3 py-2">
-                <div className="text-text-muted">当前草稿</div>
-                <div className="font-medium text-text mt-1">#{workspaceProfile?.workspace_revision_id || '-'}</div>
-              </div>
-              <div className="rounded-lg bg-bg-secondary px-3 py-2">
-                <div className="text-text-muted">页面路径</div>
-                <div className="font-medium text-text mt-1 break-all">{contentProfile?.route_path || '/'}</div>
-              </div>
-            </div>
-          )}
-
           {visualBlocks.length > 0 && (
             <div className="rounded-lg border border-border p-3 space-y-2">
               <div>
-                <div className="text-sm font-medium text-text">结构导航</div>
-                <div className="text-xs text-text-muted">
-                  {compact ? '拖拽排序、定位块、改块字段。' : '基于内容 profile blocks AST 的结构导航，支持拖拽排序与块级字段编辑'}
-                </div>
+                <div className="text-sm font-medium text-text">{compact ? '页面结构' : '结构导航'}</div>
+                {!compact && (
+                  <div className="text-xs text-text-muted">
+                    基于内容 profile blocks AST 的结构导航，支持拖拽排序与块级字段编辑
+                  </div>
+                )}
               </div>
               <div className="space-y-1">
                 {visualBlocks.map((block) => (
@@ -751,7 +742,7 @@ export default function VisualEditorPanel({
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <div className="text-sm font-medium text-text">目录组件</div>
-                  <div className="text-xs text-text-muted">切换 show_toc front matter</div>
+                  {!compact && <div className="text-xs text-text-muted">切换 show_toc front matter</div>}
                 </div>
                 <div className="flex items-center gap-2">
                   <button
@@ -775,7 +766,7 @@ export default function VisualEditorPanel({
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <div className="text-sm font-medium text-text">Hero 组件</div>
-                  <div className="text-xs text-text-muted">编辑封面、hero 图与布局 front matter</div>
+                  {!compact && <div className="text-xs text-text-muted">编辑封面、hero 图与布局 front matter</div>}
                 </div>
                 <button
                   onClick={() => onFocusSurface?.('hero')}
@@ -840,7 +831,7 @@ export default function VisualEditorPanel({
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <div className="text-sm font-medium text-text">访问权限</div>
-                  <div className="text-xs text-text-muted">把可见性和创作者订阅计划绑定到同一条访问规则里</div>
+                  {!compact && <div className="text-xs text-text-muted">把可见性和创作者订阅计划绑定到同一条访问规则里</div>}
                 </div>
                 <div className="flex items-center gap-2">
                   <button

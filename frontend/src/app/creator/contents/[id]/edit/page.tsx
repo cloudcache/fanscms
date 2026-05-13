@@ -16,7 +16,6 @@ import {
   Clock,
   RotateCcw,
   DollarSign,
-  GripVertical,
   PanelRight,
   X,
 } from 'lucide-react';
@@ -145,7 +144,6 @@ export default function CreatorEditContentPage() {
   const [showVersions, setShowVersions] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<'workspace' | 'page' | 'history'>('workspace');
   const [inspectorOpen, setInspectorOpen] = useState(false);
-  const [inspectorWidth, setInspectorWidth] = useState(340);
 
   // Visitor plans for paid content tags
   const [visitorPlans, setVisitorPlans] = useState<VisitorPlan[]>([]);
@@ -169,7 +167,6 @@ export default function CreatorEditContentPage() {
   const pricingRef = useRef<HTMLDivElement | null>(null);
   const markdownRef = useRef<HTMLDivElement | null>(null);
   const [focusedSurface, setFocusedSurface] = useState<string>('');
-  const inspectorResizingRef = useRef(false);
 
   // Load content
   useEffect(() => {
@@ -248,25 +245,6 @@ export default function CreatorEditContentPage() {
   useEffect(() => {
     if (showVersions || inspectorTab === 'history') loadVersions();
   }, [showVersions, inspectorTab, loadVersions]);
-
-  useEffect(() => {
-    const handlePointerMove = (event: MouseEvent) => {
-      if (!inspectorResizingRef.current) return;
-      const nextWidth = Math.min(460, Math.max(300, window.innerWidth - event.clientX - 16));
-      setInspectorWidth(nextWidth);
-    };
-    const stopResizing = () => {
-      inspectorResizingRef.current = false;
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-    };
-    window.addEventListener('mousemove', handlePointerMove);
-    window.addEventListener('mouseup', stopResizing);
-    return () => {
-      window.removeEventListener('mousemove', handlePointerMove);
-      window.removeEventListener('mouseup', stopResizing);
-    };
-  }, []);
 
   // Auto-save markdown every 30 seconds
   useEffect(() => {
@@ -497,9 +475,9 @@ export default function CreatorEditContentPage() {
   const transitions = STATUS_TRANSITIONS[content.status] || [];
 
   return (
-    <div className="max-w-full space-y-4">
-      <div className="rounded-2xl border border-border bg-white p-4 shadow-sm">
-        <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
+    <div className="max-w-full space-y-3">
+      <div className="overflow-hidden rounded-2xl border border-border bg-white shadow-sm">
+        <div className="flex flex-col gap-4 px-5 py-4 xl:flex-row xl:items-center xl:justify-between">
           <div className="flex items-center gap-3">
             <Link
               href="/creator/contents"
@@ -513,13 +491,12 @@ export default function CreatorEditContentPage() {
             </span>
           </div>
 
-          <div ref={heroRef} className={`flex-1 ${focusedSurface === 'hero' ? 'rounded-xl ring-2 ring-primary/40 p-2 -m-2' : ''}`}>
-            <label className="mb-1 block text-[11px] font-medium uppercase tracking-[0.18em] text-text-muted">页面标题</label>
+          <div ref={heroRef} className={`flex-1 ${focusedSurface === 'hero' ? 'rounded-xl ring-2 ring-primary/30 px-2 py-1 -mx-2 -my-1' : ''}`}>
             <input
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              className="h-12 w-full rounded-xl border border-border bg-white px-4 text-lg font-semibold text-text focus:border-primary focus:outline-none"
+              className="h-12 w-full rounded-xl border-0 bg-transparent px-0 text-3xl font-semibold tracking-tight text-text focus:outline-none"
               placeholder="给这篇内容起个清楚的名字"
             />
           </div>
@@ -562,11 +539,11 @@ export default function CreatorEditContentPage() {
           </div>
         </div>
 
-        <div className="mt-4 flex flex-col gap-3 border-t border-border pt-3 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-col gap-3 border-t border-border bg-bg-secondary/30 px-5 py-3 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={() => setPreviewMode(false)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors xl:hidden ${
                 !previewMode ? 'bg-primary text-white' : 'text-text-secondary hover:bg-bg-secondary xl:bg-bg-secondary/70'
               }`}
             >
@@ -575,15 +552,15 @@ export default function CreatorEditContentPage() {
             </button>
             <button
               onClick={() => setPreviewMode(true)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors xl:hidden ${
                 previewMode ? 'bg-primary text-white' : 'text-text-secondary hover:bg-bg-secondary xl:bg-bg-secondary/70'
               }`}
             >
               <Eye size={13} />
               查看画布
             </button>
-            <span className="text-[11px] text-text-muted">
-              桌面端默认并排显示编辑区和预览区；图片支持复制粘贴或拖放后即插入。
+            <span className="hidden text-[11px] text-text-muted xl:inline">
+              左侧写作，右侧即时预览。图片可直接粘贴或拖入。
             </span>
           </div>
 
@@ -591,10 +568,10 @@ export default function CreatorEditContentPage() {
             <button
               type="button"
               onClick={() => setInspectorOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-text-secondary transition hover:bg-bg-secondary xl:hidden"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-text-secondary transition hover:bg-bg-secondary"
             >
               <PanelRight size={13} />
-              工作区
+              页面设置
             </button>
             <span className={`text-xs ${
               saveStatus === 'saved'
@@ -616,17 +593,18 @@ export default function CreatorEditContentPage() {
           type="button"
           aria-label="关闭工作区抽屉"
           onClick={() => setInspectorOpen(false)}
-          className="fixed inset-0 z-30 bg-slate-950/20 backdrop-blur-[1px] xl:hidden"
+          className="fixed inset-0 z-30 bg-slate-950/20 backdrop-blur-[1px]"
         />
       )}
 
       <div
-        className="grid gap-4 xl:[grid-template-columns:minmax(0,1.08fr)_minmax(0,0.92fr)_var(--workspace-inspector-width)]"
-        style={{ minHeight: 'calc(100vh - 220px)', ['--workspace-inspector-width' as string]: `${inspectorWidth}px` }}
+        className="overflow-hidden rounded-2xl border border-border bg-white shadow-sm"
+        style={{ minHeight: 'calc(100vh - 220px)' }}
       >
+        <div className="grid gap-0 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <div
           ref={markdownRef}
-          className={`${previewMode ? 'hidden xl:flex' : 'flex'} min-h-[60vh] flex-col ${focusedSurface === 'markdown' ? 'rounded-xl ring-2 ring-primary/40' : ''}`}
+          className={`${previewMode ? 'hidden xl:flex' : 'flex'} min-h-[68vh] flex-col overflow-hidden xl:border-r xl:border-border ${focusedSurface === 'markdown' ? 'ring-2 ring-inset ring-primary/25' : ''}`}
         >
           <MarkdownEditor
             value={markdown}
@@ -638,7 +616,7 @@ export default function CreatorEditContentPage() {
           />
         </div>
 
-        <div className={`${previewMode ? 'block' : 'hidden xl:block'} min-h-[60vh]`}>
+        <div className={`${previewMode ? 'block' : 'hidden xl:block'} min-h-[68vh] overflow-hidden`}>
           <ContentPreviewCanvas
             title={title}
             excerpt={excerpt}
@@ -669,11 +647,12 @@ export default function CreatorEditContentPage() {
             onUpdateShortcodeBlock={handleUpdateShortcodeBlock}
           />
         </div>
+        </div>
 
         <div
-          className={`${inspectorOpen ? 'fixed inset-y-0 right-0 z-40 w-[min(92vw,360px)] overflow-y-auto bg-bg-primary p-3 shadow-2xl' : 'hidden'} min-w-0 space-y-3 xl:relative xl:inset-auto xl:z-auto xl:block xl:w-auto xl:overflow-visible xl:bg-transparent xl:p-0 xl:shadow-none`}
+          className={`${inspectorOpen ? 'fixed right-4 top-[104px] z-40 max-h-[calc(100vh-124px)] w-[min(92vw,380px)] overflow-y-auto rounded-2xl border border-border bg-bg-primary p-3 shadow-2xl' : 'hidden'} min-w-0 space-y-3`}
         >
-          <div className="flex items-center justify-between rounded-xl border border-border bg-white px-3 py-2 xl:hidden">
+          <div className="sticky top-0 z-10 flex items-center justify-between rounded-xl border border-border bg-white px-3 py-2">
             <div className="text-sm font-semibold text-text">工作区面板</div>
             <button
               type="button"
@@ -683,19 +662,6 @@ export default function CreatorEditContentPage() {
               <X size={16} />
             </button>
           </div>
-
-          <button
-            type="button"
-            aria-label="调整工作区面板宽度"
-            onMouseDown={() => {
-              inspectorResizingRef.current = true;
-              document.body.style.cursor = 'col-resize';
-              document.body.style.userSelect = 'none';
-            }}
-            className="absolute -left-2 top-20 hidden h-16 w-4 items-center justify-center rounded-full border border-border bg-white text-text-muted shadow-sm transition hover:text-text xl:flex"
-          >
-            <GripVertical size={14} />
-          </button>
 
           <div className="rounded-xl border border-border bg-white p-2">
             <div className="grid grid-cols-3 gap-2">

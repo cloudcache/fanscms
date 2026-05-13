@@ -690,7 +690,7 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
   };
 
   return (
-    <div className="flex flex-col h-full border border-border rounded-lg overflow-hidden bg-white">
+    <div className="flex h-full flex-col overflow-hidden bg-white">
       {/* Toolbar */}
       <div className="flex items-center gap-0.5 px-2 py-1.5 border-b border-border bg-bg-secondary">
         {TOOLBAR_ACTIONS.map((action) => {
