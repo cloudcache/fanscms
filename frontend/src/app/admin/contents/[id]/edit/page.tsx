@@ -466,7 +466,7 @@ export default function EditContentPage() {
   return (
     <div className="max-w-full space-y-2">
       <div className="overflow-hidden rounded-xl border border-border bg-white">
-        <div className="flex flex-col gap-2 px-3 py-2 xl:flex-row xl:items-center xl:justify-between">
+        <div className="flex flex-col gap-1.5 px-3 py-1.5 xl:flex-row xl:items-center xl:justify-between">
           <div className="flex items-center gap-2.5">
             <Link
               href="/admin/contents"
@@ -485,7 +485,7 @@ export default function EditContentPage() {
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              className="h-9 w-full rounded-lg border-0 bg-transparent px-0 text-xl font-semibold tracking-tight text-text focus:outline-none"
+              className="h-8 w-full rounded-lg border-0 bg-transparent px-0 text-lg font-semibold tracking-tight text-text focus:outline-none"
               placeholder="给这篇内容起个清楚的名字"
             />
           </div>
@@ -494,7 +494,7 @@ export default function EditContentPage() {
             <button
               type="button"
               onClick={() => setInspectorOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-[11px] font-medium text-text-secondary transition hover:bg-bg-secondary"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1 text-[11px] font-medium text-text-secondary transition hover:bg-bg-secondary"
             >
               <PanelRight size={13} />
               页面菜单
@@ -503,7 +503,7 @@ export default function EditContentPage() {
               <button
                 key={t.status}
                 onClick={() => handleStatusChange(t.status)}
-                className="rounded-lg border border-border px-2.5 py-1.5 text-[11px] font-medium text-text-secondary transition-colors hover:bg-bg-secondary hover:text-text"
+                className="rounded-lg border border-border px-2.5 py-1 text-[11px] font-medium text-text-secondary transition-colors hover:bg-bg-secondary hover:text-text"
               >
                 {t.label}
               </button>
@@ -511,7 +511,7 @@ export default function EditContentPage() {
 
             <button
               onClick={handleManualSave}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-2.5 py-1.5 text-[11px] font-medium text-white transition-colors hover:bg-primary-hover"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-primary-hover"
             >
               <Save size={13} />
               保存

@@ -195,8 +195,8 @@ const SLASH_COMMAND_ITEMS: SlashCommandItem[] = [
   {
     icon: FileCode2,
     label: '表格',
-    description: '插入基础 Markdown 表格',
-    template: '| 列 1 | 列 2 |\n| --- | --- |\n| 内容 A | 内容 B |\n',
+    description: '插入一个可继续扩展的 Markdown 表格',
+    template: '| 列 1 | 列 2 | 列 3 |\n| --- | --- | --- |\n| 内容 1-1 | 内容 1-2 | 内容 1-3 |\n| 内容 2-1 | 内容 2-2 | 内容 2-3 |\n',
     keywords: ['table', '表格'],
   },
 ];
@@ -238,6 +238,7 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
   const [uploading, setUploading] = useState(false);
   const [toolbarMenu, setToolbarMenu] = useState<ToolbarMenuKey | null>(null);
   const toolbarMenuRef = useRef<HTMLDivElement>(null);
+  const [toolbarTableSize, setToolbarTableSize] = useState<{ rows: number; cols: number } | null>(null);
   const [slashMenu, setSlashMenu] = useState<{ query: string; start: number; top: number } | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
 
@@ -247,6 +248,7 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
   // Right-click context menu state
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; start: number; end: number } | null>(null);
   const ctxMenuRef = useRef<HTMLDivElement>(null);
+  const [ctxTableSize, setCtxTableSize] = useState<{ rows: number; cols: number } | null>(null);
 
   const buildTableTemplate = useCallback((rows: number, cols: number) => {
     const safeRows = Math.max(1, rows);
@@ -339,6 +341,8 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
     (rows: number, cols: number, start?: number, end?: number) => {
       insertBlock(buildTableTemplate(rows, cols), start, end);
       setCtxMenu(null);
+      setCtxTableSize(null);
+      setToolbarTableSize(null);
     },
     [buildTableTemplate, insertBlock]
   );
@@ -798,24 +802,55 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
                     ))}
                   </div>
                   {group.key === 'insert' && (
-                    <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3">
-                      <div className="mb-2 text-[11px] font-medium uppercase tracking-[0.14em] text-slate-500">表格</div>
-                      <div className="mb-2 text-xs text-slate-600">点击选择行列，直接插入表格。</div>
-                      <div className="grid grid-cols-6 gap-1">
-                        {Array.from({ length: 12 }).map((_, index) => {
-                          const row = Math.floor(index / 6) + 1;
-                          const col = (index % 6) + 1;
+                    <div className="mt-2 overflow-hidden rounded-lg border border-slate-200 bg-white">
+                      <div className="border-b border-slate-200 px-3 py-2">
+                        <div className="text-lg font-semibold text-slate-900">
+                          {toolbarTableSize ? `${toolbarTableSize.rows}×${toolbarTableSize.cols}` : '2×2'} 表格
+                        </div>
+                      </div>
+                      <div className="bg-slate-50 px-3 py-3">
+                      <div
+                        className="grid grid-cols-10 gap-1"
+                        onMouseLeave={() => setToolbarTableSize(null)}
+                      >
+                        {Array.from({ length: 100 }).map((_, index) => {
+                          const row = Math.floor(index / 10) + 1;
+                          const col = (index % 10) + 1;
+                          const active =
+                            toolbarTableSize != null &&
+                            row <= toolbarTableSize.rows &&
+                            col <= toolbarTableSize.cols;
                           return (
                             <button
                               key={`table-pick-${row}-${col}`}
                               type="button"
                               onClick={() => insertVisualTable(row, col)}
-                              className="rounded border border-slate-200 bg-white px-1 py-1.5 text-[11px] font-medium text-slate-700 transition hover:border-slate-400 hover:bg-slate-100"
-                            >
-                              {row}×{col}
-                            </button>
+                              onMouseEnter={() => setToolbarTableSize({ rows: row, cols: col })}
+                              className={`h-7 w-7 rounded-sm border transition ${
+                                active
+                                  ? 'border-primary bg-primary/10'
+                                  : 'border-slate-300 bg-white hover:border-slate-500 hover:bg-slate-100'
+                              }`}
+                              aria-label={`插入 ${row} 行 ${col} 列表格`}
+                              title={`${row} × ${col}`}
+                            />
                           );
                         })}
+                      </div>
+                      </div>
+                      <div className="border-t border-slate-200 px-3 py-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            insertVisualTable(
+                              toolbarTableSize?.rows || 4,
+                              toolbarTableSize?.cols || 4
+                            )
+                          }
+                          className="w-full rounded-lg px-2 py-2 text-left text-sm font-medium text-slate-800 transition hover:bg-slate-50"
+                        >
+                          插入表格...
+                        </button>
                       </div>
                     </div>
                   )}
@@ -908,23 +943,51 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
               ))}
             </div>
             <div className="border-t border-border px-3 py-2">
-              <div className="mb-2 text-[11px] font-medium uppercase tracking-[0.14em] text-text-muted">表格</div>
-              <div className="grid grid-cols-4 gap-1.5">
-                {Array.from({ length: 8 }).map((_, index) => {
-                  const row = Math.floor(index / 4) + 1;
-                  const col = (index % 4) + 2;
+              <div className="mb-2 text-base font-semibold text-text">
+                {ctxTableSize ? `${ctxTableSize.rows}×${ctxTableSize.cols}` : '2×2'} 表格
+              </div>
+              <div
+                className="grid grid-cols-8 gap-1"
+                onMouseLeave={() => setCtxTableSize(null)}
+              >
+                {Array.from({ length: 64 }).map((_, index) => {
+                  const row = Math.floor(index / 8) + 1;
+                  const col = (index % 8) + 1;
+                  const active =
+                    ctxTableSize != null &&
+                    row <= ctxTableSize.rows &&
+                    col <= ctxTableSize.cols;
                   return (
                     <button
                       key={`ctx-table-${row}-${col}`}
                       type="button"
                       onClick={() => insertVisualTable(row, col, ctxMenu.start, ctxMenu.end)}
-                      className="rounded border border-slate-200 bg-white px-1 py-1.5 text-[11px] font-medium text-slate-700 transition hover:border-slate-400 hover:bg-slate-100"
-                    >
-                      {row}×{col}
-                    </button>
+                      onMouseEnter={() => setCtxTableSize({ rows: row, cols: col })}
+                      className={`h-6 w-6 rounded-sm border transition ${
+                        active
+                          ? 'border-primary bg-primary/10'
+                          : 'border-slate-300 bg-white hover:border-slate-500 hover:bg-slate-100'
+                      }`}
+                      aria-label={`插入 ${row} 行 ${col} 列表格`}
+                      title={`${row} × ${col}`}
+                    />
                   );
                 })}
               </div>
+              <button
+                type="button"
+                onClick={() =>
+                  insertVisualTable(
+                    ctxTableSize?.rows || 4,
+                    ctxTableSize?.cols || 4,
+                    ctxMenu.start,
+                    ctxMenu.end
+                  )
+                }
+                className="mt-2 w-full rounded-lg px-2 py-2 text-left text-sm font-medium text-text transition hover:bg-bg-secondary"
+              >
+                插入表格...
+              </button>
             </div>
             {ctxMenu.start !== ctxMenu.end && (
               <>

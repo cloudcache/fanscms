@@ -477,7 +477,7 @@ export default function CreatorEditContentPage() {
   return (
     <div className="max-w-full space-y-2">
       <div className="overflow-hidden rounded-xl border border-border bg-white">
-        <div className="flex flex-col gap-2 px-3 py-2 xl:flex-row xl:items-center xl:justify-between">
+        <div className="flex flex-col gap-1.5 px-3 py-1.5 xl:flex-row xl:items-center xl:justify-between">
           <div className="flex items-center gap-2.5">
             <Link
               href="/creator/contents"
@@ -496,7 +496,7 @@ export default function CreatorEditContentPage() {
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              className="h-9 w-full rounded-lg border-0 bg-transparent px-0 text-xl font-semibold tracking-tight text-text focus:outline-none"
+              className="h-8 w-full rounded-lg border-0 bg-transparent px-0 text-lg font-semibold tracking-tight text-text focus:outline-none"
               placeholder="给这篇内容起个清楚的名字"
             />
           </div>
@@ -505,7 +505,7 @@ export default function CreatorEditContentPage() {
             <button
               type="button"
               onClick={() => setInspectorOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-[11px] font-medium text-text-secondary transition hover:bg-bg-secondary"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1 text-[11px] font-medium text-text-secondary transition hover:bg-bg-secondary"
             >
               <PanelRight size={13} />
               页面菜单
@@ -515,7 +515,7 @@ export default function CreatorEditContentPage() {
                 href={`${siteURL.replace(/\/$/, '')}/${content.slug}/`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-primary text-primary hover:bg-primary/5 transition-colors"
+                className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-lg border border-primary text-primary hover:bg-primary/5 transition-colors"
                 title="在新标签打开公开页面"
               >
                 <Eye size={13} />
@@ -527,7 +527,7 @@ export default function CreatorEditContentPage() {
               <button
                 key={t.status}
                 onClick={() => handleStatusChange(t.status)}
-                className={`rounded-lg px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors ${
                   (t as { primary?: boolean }).primary
                     ? 'bg-primary text-white hover:bg-primary/90'
                     : 'border border-border text-text-secondary hover:bg-bg-secondary hover:text-text'
@@ -539,7 +539,7 @@ export default function CreatorEditContentPage() {
 
             <button
               onClick={handleManualSave}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-2.5 py-1.5 text-[11px] font-medium text-white transition-colors hover:bg-primary-hover"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-primary-hover"
             >
               <Save size={13} />
               保存
