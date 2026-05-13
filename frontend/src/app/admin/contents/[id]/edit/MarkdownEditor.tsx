@@ -750,42 +750,10 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
     { label: '插入付费区块', template: '<!-- paid -->\n此处内容仅订阅者可见\n<!-- /paid -->\n' },
   ];
 
-  const quickTools = [
-    { label: 'B', title: '粗体', onClick: () => insertSyntax('**', '**') },
-    { label: 'I', title: '斜体', onClick: () => insertSyntax('*', '*') },
-    { label: 'S', title: '删除线', onClick: () => insertSyntax('~~', '~~') },
-    { label: '链', title: '链接', onClick: () => insertSyntax('[', '](url)') },
-    { label: '图', title: '图片', onClick: () => insertSyntax('![alt](', ')') },
-    { label: '表', title: '表格', onClick: () => setToolbarMenu('insert') },
-    { label: '</>', title: '代码块', onClick: () => insertSyntax('```\n', '\n```', true) },
-    { label: '"', title: '引用', onClick: () => insertSyntax('> ', '', true) },
-    { label: 'H2', title: '二级标题', onClick: () => insertBlock('## 新章节\n') },
-    { label: 'H3', title: '三级标题', onClick: () => insertBlock('### 小节标题\n') },
-    { label: '•', title: '无序列表', onClick: () => insertLinePrefix('- ') },
-    { label: '1.', title: '有序列表', onClick: () => insertLinePrefix('1. ') },
-    { label: '[]', title: '任务列表', onClick: () => insertLinePrefix('- [ ] ') },
-  ];
-
   return (
     <div className="flex h-full flex-col overflow-hidden bg-white">
       {/* Toolbar */}
       <div className="flex items-center gap-2 border-b border-border bg-white px-3 py-2" ref={toolbarMenuRef}>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {quickTools.map((tool) => (
-            <button
-              key={tool.title}
-              type="button"
-              onClick={tool.onClick}
-              title={tool.title}
-              className="inline-flex min-w-8 items-center justify-center rounded-md border border-transparent px-2 py-1 text-xs font-medium text-text-secondary transition hover:border-border hover:bg-bg-secondary hover:text-text"
-            >
-              {tool.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="h-5 w-px bg-border" />
-
         {[
           {
             key: 'format' as const,
@@ -830,16 +798,16 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
               {active && (
                 <div
                   className={`absolute left-0 top-full z-50 mt-2 overflow-hidden rounded-xl border border-border bg-white p-2 shadow-2xl ${
-                    group.key === 'insert' ? 'w-[26rem]' : 'w-72'
+                    group.key === 'insert' ? 'w-[40rem]' : 'w-72'
                   }`}
                 >
                   {group.key === 'insert' ? (
-                    <div className="space-y-2">
+                    <div className="grid grid-cols-[minmax(0,1fr)_18rem] gap-3">
                       <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
                         <div className="border-b border-slate-200 px-3 py-2">
                           <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-slate-500">常用区块</div>
                         </div>
-                        <div className="max-h-72 space-y-1 overflow-y-auto p-2">
+                        <div className="max-h-[26rem] space-y-1 overflow-y-auto p-2">
                           {group.items.map((item) => (
                             <button
                               key={`${group.key}-${item.label}`}
@@ -867,12 +835,12 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
                         </div>
                         <div className="bg-slate-50 px-3 py-3">
                           <div
-                            className="grid grid-cols-9 gap-1"
+                            className="grid grid-cols-8 gap-1"
                             onMouseLeave={() => setToolbarTableSize(null)}
                           >
-                            {Array.from({ length: 81 }).map((_, index) => {
-                              const row = Math.floor(index / 9) + 2;
-                              const col = (index % 9) + 2;
+                            {Array.from({ length: 64 }).map((_, index) => {
+                              const row = Math.floor(index / 8) + 2;
+                              const col = (index % 8) + 2;
                               const active =
                                 toolbarTableSize != null &&
                                 row <= toolbarTableSize.rows &&
@@ -935,7 +903,7 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
           );
         })}
 
-        <div className="ml-auto flex items-center gap-1 text-xs text-text-muted px-2">
+        <div className="ml-auto flex items-center gap-1 px-2 text-xs text-text-muted">
           {uploading ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} />}
           {uploading ? '上传中...' : '拖放或粘贴图片上传'}
         </div>

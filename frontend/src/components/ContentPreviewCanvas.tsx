@@ -79,7 +79,7 @@ export default function ContentPreviewCanvas({
                 onClick={() => onFocusSurface?.('hero')}
                 title="编辑封面"
                 aria-label="编辑封面"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 transition hover:bg-slate-50"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
               >
                 <ImageIcon size={14} />
               </button>
@@ -88,7 +88,7 @@ export default function ContentPreviewCanvas({
                 onClick={() => onFocusSurface?.('toc')}
                 title="编辑 TOC"
                 aria-label="编辑 TOC"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 transition hover:bg-slate-50"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
               >
                 <List size={14} />
               </button>
@@ -97,7 +97,7 @@ export default function ContentPreviewCanvas({
                 onClick={() => onFocusSurface?.(visibility === 'purchased' ? 'pricing' : 'gate')}
                 title="编辑访问权限"
                 aria-label="编辑访问权限"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 transition hover:bg-slate-50"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
               >
                 <Lock size={14} />
               </button>
@@ -107,7 +107,7 @@ export default function ContentPreviewCanvas({
                   onClick={() => onFocusSurface?.('pricing')}
                   title="编辑定价"
                   aria-label="编辑定价"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 transition hover:bg-slate-50"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
                 >
                   <DollarSign size={14} />
                 </button>
