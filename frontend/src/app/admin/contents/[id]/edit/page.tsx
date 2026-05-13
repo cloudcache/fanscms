@@ -14,10 +14,11 @@ import {
   Eye,
   Pencil,
   Clock,
-  ChevronDown,
-  ChevronUp,
   RotateCcw,
   DollarSign,
+  GripVertical,
+  PanelRight,
+  X,
 } from 'lucide-react';
 
 function parseJSONValue<T>(raw?: string, fallback?: T): T | undefined {
@@ -136,6 +137,9 @@ export default function EditContentPage() {
   // Versions
   const [versions, setVersions] = useState<ContentVersion[]>([]);
   const [showVersions, setShowVersions] = useState(false);
+  const [inspectorTab, setInspectorTab] = useState<'workspace' | 'page' | 'history'>('workspace');
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [inspectorWidth, setInspectorWidth] = useState(340);
 
   // Visitor plans for paid content tags
   const [visitorPlans, setVisitorPlans] = useState<VisitorPlan[]>([]);
@@ -159,6 +163,7 @@ export default function EditContentPage() {
   const pricingRef = useRef<HTMLDivElement | null>(null);
   const markdownRef = useRef<HTMLDivElement | null>(null);
   const [focusedSurface, setFocusedSurface] = useState<string>('');
+  const inspectorResizingRef = useRef(false);
 
   // Load content
   useEffect(() => {
@@ -230,8 +235,27 @@ export default function EditContentPage() {
   }, [id]);
 
   useEffect(() => {
-    if (showVersions) loadVersions();
-  }, [showVersions, loadVersions]);
+    if (showVersions || inspectorTab === 'history') loadVersions();
+  }, [showVersions, inspectorTab, loadVersions]);
+
+  useEffect(() => {
+    const handlePointerMove = (event: MouseEvent) => {
+      if (!inspectorResizingRef.current) return;
+      const nextWidth = Math.min(460, Math.max(300, window.innerWidth - event.clientX - 16));
+      setInspectorWidth(nextWidth);
+    };
+    const stopResizing = () => {
+      inspectorResizingRef.current = false;
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+    window.addEventListener('mousemove', handlePointerMove);
+    window.addEventListener('mouseup', stopResizing);
+    return () => {
+      window.removeEventListener('mousemove', handlePointerMove);
+      window.removeEventListener('mouseup', stopResizing);
+    };
+  }, []);
 
   // Auto-save markdown every 30 seconds
   useEffect(() => {
@@ -261,11 +285,11 @@ export default function EditContentPage() {
       await api.adminSaveMarkdown(id, markdown, false);
       lastSavedMarkdown.current = markdown;
       setSaveStatus('saved');
-      if (showVersions) loadVersions();
+      if (showVersions || inspectorTab === 'history') loadVersions();
     } catch {
       setSaveStatus('unsaved');
     }
-  }, [id, markdown, showVersions, loadVersions]);
+  }, [id, markdown, showVersions, inspectorTab, loadVersions]);
 
   // Save metadata
   const handleSaveMeta = async () => {
@@ -362,6 +386,13 @@ export default function EditContentPage() {
   }, [id, refreshContentSnapshot, showTOCEnabled]);
 
   const focusSurface = useCallback((surface: 'hero' | 'toc' | 'gate' | 'pricing' | 'markdown') => {
+    if (surface === 'hero' || surface === 'pricing') {
+      setInspectorTab('page');
+    }
+    if (surface === 'toc' || surface === 'gate') {
+      setInspectorTab('workspace');
+    }
+    setInspectorOpen(true);
     const map = {
       hero: heroRef,
       toc: tocRef,
@@ -455,275 +486,429 @@ export default function EditContentPage() {
   const transitions = STATUS_TRANSITIONS[content.status] || [];
 
   return (
-    <div className="max-w-full">
-      {/* Header */}
-      <div className="flex items-center justify-between mb-4">
-        <div className="flex items-center gap-3">
-          <Link
-            href="/admin/contents"
-            className="inline-flex items-center gap-1 text-sm text-text-secondary hover:text-text transition-colors"
-          >
-            <ArrowLeft size={16} />
-            返回
-          </Link>
-          <h1 className="text-lg font-bold text-text truncate max-w-md">
-            {content.title}
-          </h1>
-          <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-medium ${STATUS_COLORS[content.status] || 'bg-gray-100 text-gray-600'}`}>
-            {STATUS_LABELS[content.status] || content.status}
-          </span>
+    <div className="max-w-full space-y-4">
+      <div className="rounded-2xl border border-border bg-white p-4 shadow-sm">
+        <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
+          <div className="flex items-center gap-3">
+            <Link
+              href="/admin/contents"
+              className="inline-flex items-center gap-1 text-sm text-text-secondary hover:text-text transition-colors"
+            >
+              <ArrowLeft size={16} />
+              返回
+            </Link>
+            <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-medium ${STATUS_COLORS[content.status] || 'bg-gray-100 text-gray-600'}`}>
+              {STATUS_LABELS[content.status] || content.status}
+            </span>
+          </div>
+
+          <div ref={heroRef} className={`flex-1 ${focusedSurface === 'hero' ? 'rounded-xl ring-2 ring-primary/40 p-2 -m-2' : ''}`}>
+            <label className="mb-1 block text-[11px] font-medium uppercase tracking-[0.18em] text-text-muted">页面标题</label>
+            <input
+              type="text"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              className="h-12 w-full rounded-xl border border-border bg-white px-4 text-lg font-semibold text-text focus:border-primary focus:outline-none"
+              placeholder="给这篇内容起个清楚的名字"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {transitions.map((t) => (
+              <button
+                key={t.status}
+                onClick={() => handleStatusChange(t.status)}
+                className="px-3 py-1.5 text-xs font-medium border border-border rounded-lg text-text-secondary hover:bg-bg-secondary hover:text-text transition-colors"
+              >
+                {t.label}
+              </button>
+            ))}
+
+            <button
+              onClick={handleManualSave}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-primary text-white text-xs font-medium rounded-lg hover:bg-primary-hover transition-colors"
+            >
+              <Save size={13} />
+              保存
+            </button>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          {/* Status transitions */}
-          {transitions.map((t) => (
+        <div className="mt-4 flex flex-col gap-3 border-t border-border pt-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-wrap items-center gap-2">
             <button
-              key={t.status}
-              onClick={() => handleStatusChange(t.status)}
-              className="px-3 py-1.5 text-xs font-medium border border-border rounded-lg text-text-secondary hover:bg-bg-secondary hover:text-text transition-colors"
+              onClick={() => setPreviewMode(false)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors ${
+                !previewMode ? 'bg-primary text-white' : 'text-text-secondary hover:bg-bg-secondary xl:bg-bg-secondary/70'
+              }`}
             >
-              {t.label}
+              <Pencil size={13} />
+              编辑内容
             </button>
-          ))}
+            <button
+              onClick={() => setPreviewMode(true)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors ${
+                previewMode ? 'bg-primary text-white' : 'text-text-secondary hover:bg-bg-secondary xl:bg-bg-secondary/70'
+              }`}
+            >
+              <Eye size={13} />
+              查看画布
+            </button>
+            <span className="text-[11px] text-text-muted">
+              桌面端默认并排显示编辑区和预览区；图片支持复制粘贴或拖放后即插入。
+            </span>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setInspectorOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-text-secondary transition hover:bg-bg-secondary xl:hidden"
+            >
+              <PanelRight size={13} />
+              工作区
+            </button>
+            <span className={`text-xs ${
+              saveStatus === 'saved'
+                ? 'text-green-600'
+                : saveStatus === 'saving'
+                ? 'text-amber-600'
+                : 'text-text-muted'
+            }`}>
+              {saveStatus === 'saved' && '已保存'}
+              {saveStatus === 'saving' && '保存中...'}
+              {saveStatus === 'unsaved' && '未保存更改'}
+            </span>
+          </div>
         </div>
       </div>
 
-      {/* Two-panel layout */}
-      <div className="flex gap-4" style={{ height: 'calc(100vh - 180px)' }}>
-        {/* Left panel: Metadata */}
-        <div className="w-80 shrink-0 overflow-y-auto">
-          <div
-            ref={tocRef}
-            className={`bg-white rounded-xl border border-border p-4 space-y-4 ${focusedSurface === 'toc' ? 'ring-2 ring-primary/40' : ''}`}
-          >
-            <h2 className="text-sm font-semibold text-text">内容属性</h2>
+      {inspectorOpen && (
+        <button
+          type="button"
+          aria-label="关闭工作区抽屉"
+          onClick={() => setInspectorOpen(false)}
+          className="fixed inset-0 z-30 bg-slate-950/20 backdrop-blur-[1px] xl:hidden"
+        />
+      )}
 
-            <div ref={heroRef} className={focusedSurface === 'hero' ? 'rounded-lg ring-2 ring-primary/40 p-2 -m-2' : ''}>
-              <label className="block text-xs font-medium text-text-secondary mb-1">标题</label>
-              <input
-                type="text"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                className="w-full h-9 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary transition-colors"
-              />
-            </div>
+      <div
+        className="grid gap-4 xl:[grid-template-columns:minmax(0,1.08fr)_minmax(0,0.92fr)_var(--workspace-inspector-width)]"
+        style={{ minHeight: 'calc(100vh - 220px)', ['--workspace-inspector-width' as string]: `${inspectorWidth}px` }}
+      >
+        <div
+          ref={markdownRef}
+          className={`${previewMode ? 'hidden xl:flex' : 'flex'} min-h-[60vh] flex-col ${focusedSurface === 'markdown' ? 'rounded-xl ring-2 ring-primary/40' : ''}`}
+        >
+          <MarkdownEditor
+            value={markdown}
+            onChange={setMarkdown}
+            onSave={handleManualSave}
+            contentId={id}
+            visitorPlans={visitorPlans}
+            locatePattern={locatePattern}
+          />
+        </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-text-secondary mb-1">类型</label>
-                <select
-                  value={type}
-                  onChange={(e) => setType(e.target.value)}
-                  className="w-full h-9 px-2 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary"
-                >
-                  <option value="article">文章</option>
-                  <option value="page">页面</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-text-secondary mb-1">语言</label>
-                <select
-                  value={language}
-                  onChange={(e) => setLanguage(e.target.value)}
-                  className="w-full h-9 px-2 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary"
-                >
-                  <option value="zh-CN">中文</option>
-                  <option value="en">English</option>
-                </select>
-              </div>
-            </div>
+        <div className={`${previewMode ? 'block' : 'hidden xl:block'} min-h-[60vh]`}>
+          <ContentPreviewCanvas
+            title={title}
+            excerpt={excerpt}
+            coverImageUrl={coverImageUrl}
+            visibility={visibility}
+            markdown={markdown}
+            singlePrice={singlePrice}
+            singleCurrency={singleCurrency}
+            showTOC={showTOCEnabled}
+            visitorPlans={visitorPlans}
+            onMarkdownChange={setMarkdown}
+            onTitleChange={setTitle}
+            onExcerptChange={setExcerpt}
+            onCoverImageChange={setCoverImageUrl}
+            onVisibilityChange={setVisibility}
+            onSinglePriceChange={setSinglePrice}
+            onSingleCurrencyChange={setSingleCurrency}
+            onToggleTOC={togglePreviewTOC}
+            onSaveMeta={handleSaveMeta}
+            onSavePricing={handleSavePricing}
+            metaSaving={metaSaving}
+            priceSaving={priceSaving}
+            priceSaved={priceSaved}
+            onFocusSurface={focusSurface}
+            onLocateMarkdownBlock={locateMarkdownBlock}
+            onOperateBlock={handleOperateBlock}
+            onUpdateBlockFields={handleUpdateBlockFields}
+            onUpdateShortcodeBlock={handleUpdateShortcodeBlock}
+          />
+        </div>
 
-            <div ref={gateRef} className={focusedSurface === 'gate' ? 'rounded-lg ring-2 ring-primary/40 p-2 -m-2' : ''}>
-              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2">
-                <div className="text-xs font-medium text-amber-900">访问权限</div>
-                <div className="mt-1 text-sm text-amber-800">{VISIBILITY_LABELS[visibility] || '公开'}</div>
-                <p className="mt-1 text-[11px] text-amber-800/80">
-                  访问权限现在统一在右侧“结构编辑层”的 Gate 面板里设置，这里不再保留第二套可编辑入口。
-                </p>
-              </div>
-            </div>
-
-            {/* Layout — free input + datalist autocomplete from active theme */}
-            <div>
-              <label className="block text-xs font-medium text-text-secondary mb-1">
-                布局模板
-                <span className="ml-1 text-text-muted font-normal">(layout)</span>
-              </label>
-              <input
-                type="text"
-                list="admin-theme-layouts"
-                value={layout}
-                onChange={(e) => setLayout(e.target.value)}
-                placeholder="留空使用默认布局"
-                className="w-full h-9 px-2 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary"
-              />
-              {themeLayouts.length > 0 && (
-                <datalist id="admin-theme-layouts">
-                  {themeLayouts.map((l) => (
-                    <option key={l} value={l} />
-                  ))}
-                </datalist>
-              )}
-              {layout && (
-                <p className="mt-1 text-xs text-text-muted">
-                  对应主题中的 <code className="px-1 py-0.5 rounded bg-bg-secondary">{layout}.html</code>
-                </p>
-              )}
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-text-secondary mb-1">摘要</label>
-              <textarea
-                value={excerpt}
-                onChange={(e) => setExcerpt(e.target.value)}
-                rows={2}
-                className="w-full px-3 py-2 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary resize-none transition-colors"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-text-secondary mb-1">封面图片 URL</label>
-              <input
-                type="text"
-                value={coverImageUrl}
-                onChange={(e) => setCoverImageUrl(e.target.value)}
-                placeholder="https://..."
-                className="w-full h-9 px-3 rounded-lg border border-border bg-white text-sm text-text placeholder:text-text-muted focus:outline-none focus:border-primary transition-colors"
-              />
-            </div>
-
-            {/* Categories */}
-            <div>
-              <label className="block text-xs font-medium text-text-secondary mb-1">分类</label>
-              <div className="border border-border rounded-lg p-2 max-h-32 overflow-y-auto">
-                {categories.length === 0 ? (
-                  <p className="text-xs text-text-muted">暂无分类</p>
-                ) : (
-                  <CategoryCheckboxTree
-                    categories={categories}
-                    selected={categoryIds}
-                    onChange={setCategoryIds}
-                  />
-                )}
-              </div>
-            </div>
-
-            {/* Tags */}
-            <div>
-              <label className="block text-xs font-medium text-text-secondary mb-1">标签</label>
-              <div className="flex flex-wrap gap-1.5">
-                {tags.length === 0 ? (
-                  <p className="text-xs text-text-muted">暂无标签</p>
-                ) : (
-                  tags.map((tag) => (
-                    <button
-                      key={tag.id}
-                      onClick={() => toggleTag(tag.id)}
-                      className={`px-2 py-0.5 rounded-full text-xs font-medium border transition-colors ${
-                        tagIds.includes(tag.id)
-                          ? 'bg-primary text-white border-primary'
-                          : 'bg-white text-text-secondary border-border hover:border-primary hover:text-primary'
-                      }`}
-                    >
-                      {tag.name}
-                    </button>
-                  ))
-                )}
-              </div>
-            </div>
-
+        <div
+          className={`${inspectorOpen ? 'fixed inset-y-0 right-0 z-40 w-[min(92vw,360px)] overflow-y-auto bg-bg-primary p-3 shadow-2xl' : 'hidden'} min-w-0 space-y-3 xl:relative xl:inset-auto xl:z-auto xl:block xl:w-auto xl:overflow-visible xl:bg-transparent xl:p-0 xl:shadow-none`}
+        >
+          <div className="flex items-center justify-between rounded-xl border border-border bg-white px-3 py-2 xl:hidden">
+            <div className="text-sm font-semibold text-text">工作区面板</div>
             <button
-              onClick={handleSaveMeta}
-              disabled={metaSaving}
-              className="w-full py-2 bg-primary text-white text-sm font-medium rounded-lg hover:bg-primary-hover disabled:opacity-50 transition-colors"
+              type="button"
+              onClick={() => setInspectorOpen(false)}
+              className="rounded-lg p-1 text-text-secondary transition hover:bg-bg-secondary hover:text-text"
             >
-              {metaSaving ? '保存中...' : '保存属性'}
+              <X size={16} />
             </button>
           </div>
 
-          <VisualEditorPanel
-            mode="admin"
-            contentId={id}
-            content={content}
-            markdown={markdown}
-            coverImageUrl={coverImageUrl}
-            visibility={visibility}
-            onMarkdownChange={setMarkdown}
-            onVisibilityChange={setVisibility}
-            onCoverImageChange={setCoverImageUrl}
-            onContentRefresh={refreshContentSnapshot}
-            onFocusSurface={focusSurface}
-            onLocateMarkdownBlock={locateMarkdownBlock}
-            visitorPlans={visitorPlans}
-          />
+          <button
+            type="button"
+            aria-label="调整工作区面板宽度"
+            onMouseDown={() => {
+              inspectorResizingRef.current = true;
+              document.body.style.cursor = 'col-resize';
+              document.body.style.userSelect = 'none';
+            }}
+            className="absolute -left-2 top-20 hidden h-16 w-4 items-center justify-center rounded-full border border-border bg-white text-text-muted shadow-sm transition hover:text-text xl:flex"
+          >
+            <GripVertical size={14} />
+          </button>
 
-          {/* Single-content pricing (show when markdown has <!-- paid_once -->) */}
-          {markdown.includes('<!-- paid_once -->') && (
-            <div
-              ref={pricingRef}
-              className={`bg-white rounded-xl border border-amber-200 mt-4 p-4 space-y-3 ${focusedSurface === 'pricing' ? 'ring-2 ring-amber-400' : ''}`}
-            >
-              <div className="flex items-center gap-2">
-                <DollarSign size={14} className="text-amber-600" />
-                <h2 className="text-sm font-semibold text-text">单篇定价</h2>
-              </div>
-              <p className="text-xs text-text-muted">
-                设置读者一次性解锁本文的价格，不设置则不支持单篇购买。
-              </p>
-              <div className="grid grid-cols-5 gap-2">
-                <div className="col-span-3">
-                  <label className="block text-xs font-medium text-text-secondary mb-1">价格</label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value={singlePrice}
-                    onChange={(e) => setSinglePrice(e.target.value)}
-                    placeholder="不设置"
-                    className="w-full h-9 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-amber-400 transition-colors"
-                  />
-                </div>
-                <div className="col-span-2">
-                  <label className="block text-xs font-medium text-text-secondary mb-1">货币</label>
-                  <select
-                    value={singleCurrency}
-                    onChange={(e) => setSingleCurrency(e.target.value)}
-                    className="w-full h-9 px-2 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-amber-400"
-                  >
-                    <option value="CNY">CNY</option>
-                    <option value="USD">USD</option>
-                    <option value="HKD">HKD</option>
-                  </select>
-                </div>
-              </div>
+          <div className="rounded-xl border border-border bg-white p-2">
+            <div className="grid grid-cols-3 gap-2">
               <button
-                onClick={handleSavePricing}
-                disabled={priceSaving}
-                className={`w-full py-2 text-sm font-medium rounded-lg transition-colors ${
-                  priceSaved
-                    ? 'bg-green-500 text-white'
-                    : 'bg-amber-500 text-white hover:bg-amber-600 disabled:opacity-50'
-                }`}
+                type="button"
+                onClick={() => setInspectorTab('workspace')}
+                className={`rounded-lg px-3 py-2 text-xs font-medium transition ${inspectorTab === 'workspace' ? 'bg-primary text-white' : 'text-text-secondary hover:bg-bg-secondary'}`}
               >
-                {priceSaving ? '保存中...' : priceSaved ? '已保存 ✓' : '保存定价'}
+                工作区
               </button>
+              <button
+                type="button"
+                onClick={() => setInspectorTab('page')}
+                className={`rounded-lg px-3 py-2 text-xs font-medium transition ${inspectorTab === 'page' ? 'bg-primary text-white' : 'text-text-secondary hover:bg-bg-secondary'}`}
+              >
+                页面属性
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setInspectorTab('history');
+                  setShowVersions(true);
+                }}
+                className={`rounded-lg px-3 py-2 text-xs font-medium transition ${inspectorTab === 'history' ? 'bg-primary text-white' : 'text-text-secondary hover:bg-bg-secondary'}`}
+              >
+                版本历史
+              </button>
+            </div>
+          </div>
+
+          {inspectorTab === 'workspace' && (
+            <div ref={tocRef} className={focusedSurface === 'toc' ? 'rounded-xl ring-2 ring-primary/40' : ''}>
+              <div ref={gateRef}>
+                <VisualEditorPanel
+                  mode="admin"
+                  contentId={id}
+                  content={content}
+                  markdown={markdown}
+                  coverImageUrl={coverImageUrl}
+                  visibility={visibility}
+                  onMarkdownChange={setMarkdown}
+                  onVisibilityChange={setVisibility}
+                  onCoverImageChange={setCoverImageUrl}
+                  onContentRefresh={refreshContentSnapshot}
+                  onFocusSurface={focusSurface}
+                  onLocateMarkdownBlock={locateMarkdownBlock}
+                  visitorPlans={visitorPlans}
+                  compact
+                />
+              </div>
             </div>
           )}
 
-          {/* Version history */}
-          <div className="bg-white rounded-xl border border-border mt-4">
-            <button
-              onClick={() => setShowVersions(!showVersions)}
-              className="w-full flex items-center justify-between px-4 py-3 text-sm font-semibold text-text hover:bg-bg-secondary transition-colors rounded-xl"
-            >
-              <span className="flex items-center gap-2">
-                <Clock size={14} />
-                版本历史
-              </span>
-              {showVersions ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-            </button>
-            {showVersions && (
-              <div className="border-t border-border max-h-64 overflow-y-auto">
+          {inspectorTab === 'page' && (
+            <div className="space-y-3">
+              <div className="rounded-xl border border-border bg-white p-4 space-y-4">
+                <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2">
+                  <div className="text-xs font-medium text-amber-900">访问权限</div>
+                  <div className="mt-1 text-sm text-amber-800">{VISIBILITY_LABELS[visibility] || '公开'}</div>
+                  <p className="mt-1 text-[11px] text-amber-800/80">
+                    访问权限统一在“工作区”里的 Gate 面板设置，这里只保留页面基础属性。
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-text-secondary mb-1">类型</label>
+                    <select
+                      value={type}
+                      onChange={(e) => setType(e.target.value)}
+                      className="w-full h-9 px-2 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary"
+                    >
+                      <option value="article">文章</option>
+                      <option value="page">页面</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-text-secondary mb-1">语言</label>
+                    <select
+                      value={language}
+                      onChange={(e) => setLanguage(e.target.value)}
+                      className="w-full h-9 px-2 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary"
+                    >
+                      <option value="zh-CN">中文</option>
+                      <option value="en">English</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-text-secondary mb-1">
+                    布局模板
+                    <span className="ml-1 text-text-muted font-normal">(layout)</span>
+                  </label>
+                  <input
+                    type="text"
+                    list="admin-theme-layouts"
+                    value={layout}
+                    onChange={(e) => setLayout(e.target.value)}
+                    placeholder="留空使用默认布局"
+                    className="w-full h-9 px-2 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary"
+                  />
+                  {themeLayouts.length > 0 && (
+                    <datalist id="admin-theme-layouts">
+                      {themeLayouts.map((l) => (
+                        <option key={l} value={l} />
+                      ))}
+                    </datalist>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-text-secondary mb-1">摘要</label>
+                  <textarea
+                    value={excerpt}
+                    onChange={(e) => setExcerpt(e.target.value)}
+                    rows={3}
+                    className="w-full px-3 py-2 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-primary resize-none transition-colors"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-text-secondary mb-1">封面图片 URL</label>
+                  <input
+                    type="text"
+                    value={coverImageUrl}
+                    onChange={(e) => setCoverImageUrl(e.target.value)}
+                    placeholder="https://..."
+                    className="w-full h-9 px-3 rounded-lg border border-border bg-white text-sm text-text placeholder:text-text-muted focus:outline-none focus:border-primary transition-colors"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-text-secondary mb-1">分类</label>
+                  <div className="border border-border rounded-lg p-2 max-h-32 overflow-y-auto">
+                    {categories.length === 0 ? (
+                      <p className="text-xs text-text-muted">暂无分类</p>
+                    ) : (
+                      <CategoryCheckboxTree categories={categories} selected={categoryIds} onChange={setCategoryIds} />
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-text-secondary mb-1">标签</label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {tags.length === 0 ? (
+                      <p className="text-xs text-text-muted">暂无标签</p>
+                    ) : (
+                      tags.map((tag) => (
+                        <button
+                          key={tag.id}
+                          onClick={() => toggleTag(tag.id)}
+                          className={`px-2 py-0.5 rounded-full text-xs font-medium border transition-colors ${
+                            tagIds.includes(tag.id)
+                              ? 'bg-primary text-white border-primary'
+                              : 'bg-white text-text-secondary border-border hover:border-primary hover:text-primary'
+                          }`}
+                        >
+                          {tag.name}
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+
+                <button
+                  onClick={handleSaveMeta}
+                  disabled={metaSaving}
+                  className="w-full py-2 bg-primary text-white text-sm font-medium rounded-lg hover:bg-primary-hover disabled:opacity-50 transition-colors"
+                >
+                  {metaSaving ? '保存中...' : '保存页面属性'}
+                </button>
+              </div>
+
+              {markdown.includes('<!-- paid_once -->') && (
+                <div
+                  ref={pricingRef}
+                  className={`bg-white rounded-xl border border-amber-200 p-4 space-y-3 ${focusedSurface === 'pricing' ? 'ring-2 ring-amber-400' : ''}`}
+                >
+                  <div className="flex items-center gap-2">
+                    <DollarSign size={14} className="text-amber-600" />
+                    <h2 className="text-sm font-semibold text-text">单篇定价</h2>
+                  </div>
+                  <p className="text-xs text-text-muted">设置读者一次性解锁本文的价格，不设置则不支持单篇购买。</p>
+                  <div className="grid grid-cols-5 gap-2">
+                    <div className="col-span-3">
+                      <label className="block text-xs font-medium text-text-secondary mb-1">价格</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={singlePrice}
+                        onChange={(e) => setSinglePrice(e.target.value)}
+                        placeholder="不设置"
+                        className="w-full h-9 px-3 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-amber-400 transition-colors"
+                      />
+                    </div>
+                    <div className="col-span-2">
+                      <label className="block text-xs font-medium text-text-secondary mb-1">货币</label>
+                      <select
+                        value={singleCurrency}
+                        onChange={(e) => setSingleCurrency(e.target.value)}
+                        className="w-full h-9 px-2 rounded-lg border border-border bg-white text-sm text-text focus:outline-none focus:border-amber-400"
+                      >
+                        <option value="CNY">CNY</option>
+                        <option value="USD">USD</option>
+                        <option value="HKD">HKD</option>
+                      </select>
+                    </div>
+                  </div>
+                  <button
+                    onClick={handleSavePricing}
+                    disabled={priceSaving}
+                    className={`w-full py-2 text-sm font-medium rounded-lg transition-colors ${
+                      priceSaved ? 'bg-green-500 text-white' : 'bg-amber-500 text-white hover:bg-amber-600 disabled:opacity-50'
+                    }`}
+                  >
+                    {priceSaving ? '保存中...' : priceSaved ? '已保存 ✓' : '保存定价'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {inspectorTab === 'history' && (
+            <div className="bg-white rounded-xl border border-border overflow-hidden">
+              <div className="flex items-center justify-between px-4 py-3 border-b border-border">
+                <span className="flex items-center gap-2 text-sm font-semibold text-text">
+                  <Clock size={14} />
+                  版本历史
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setInspectorTab('workspace')}
+                  className="text-xs text-text-muted hover:text-text"
+                >
+                  返回工作区
+                </button>
+              </div>
+              <div className="max-h-[70vh] overflow-y-auto">
                 {versions.length === 0 ? (
                   <p className="px-4 py-3 text-xs text-text-muted">暂无版本记录</p>
                 ) : (
@@ -734,12 +919,8 @@ export default function EditContentPage() {
                     >
                       <div>
                         <span className="text-xs font-medium text-text">v{v.version}</span>
-                        <p className="text-xs text-text-muted">
-                          {new Date(v.created_at).toLocaleString('zh-CN')}
-                        </p>
-                        {v.change_note && (
-                          <p className="text-xs text-text-secondary mt-0.5">{v.change_note}</p>
-                        )}
+                        <p className="text-xs text-text-muted">{new Date(v.created_at).toLocaleString('zh-CN')}</p>
+                        {v.change_note && <p className="text-xs text-text-secondary mt-0.5">{v.change_note}</p>}
                       </div>
                       <button
                         onClick={() => handleRollback(v.version)}
@@ -752,110 +933,6 @@ export default function EditContentPage() {
                   ))
                 )}
               </div>
-            )}
-          </div>
-        </div>
-
-        {/* Right panel: Editor */}
-        <div className="flex-1 flex flex-col min-w-0">
-          {/* Editor toolbar */}
-          <div className="flex items-center justify-between mb-2">
-            <div className="flex items-center gap-3">
-              <button
-                onClick={() => setPreviewMode(false)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors ${
-                  !previewMode
-                    ? 'bg-primary text-white'
-                    : 'text-text-secondary hover:bg-bg-secondary'
-                }`}
-              >
-                <Pencil size={13} />
-                Markdown
-              </button>
-              <button
-                onClick={() => setPreviewMode(true)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors ${
-                  previewMode
-                    ? 'bg-primary text-white'
-                    : 'text-text-secondary hover:bg-bg-secondary'
-                }`}
-              >
-                <Eye size={13} />
-                结构编辑层
-              </button>
-              <span className="text-[11px] text-text-muted">
-                页面 title 仍由左侧字段维护；正文 heading 的可视化结构编辑范围为 H2~H6。
-              </span>
-            </div>
-
-            <div className="flex items-center gap-3">
-              {/* Save status indicator */}
-              <span className={`text-xs ${
-                saveStatus === 'saved'
-                  ? 'text-green-600'
-                  : saveStatus === 'saving'
-                  ? 'text-amber-600'
-                  : 'text-text-muted'
-              }`}>
-                {saveStatus === 'saved' && '已保存'}
-                {saveStatus === 'saving' && '保存中...'}
-                {saveStatus === 'unsaved' && '未保存更改'}
-              </span>
-
-              <button
-                onClick={handleManualSave}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-primary text-white text-xs font-medium rounded-lg hover:bg-primary-hover transition-colors"
-              >
-                <Save size={13} />
-                保存
-              </button>
-            </div>
-          </div>
-
-          {/* Editor / Preview */}
-          {previewMode ? (
-            <ContentPreviewCanvas
-              title={title}
-              excerpt={excerpt}
-              coverImageUrl={coverImageUrl}
-              visibility={visibility}
-              markdown={markdown}
-              singlePrice={singlePrice}
-              singleCurrency={singleCurrency}
-              showTOC={showTOCEnabled}
-              visitorPlans={visitorPlans}
-              onMarkdownChange={setMarkdown}
-              onTitleChange={setTitle}
-              onExcerptChange={setExcerpt}
-              onCoverImageChange={setCoverImageUrl}
-              onVisibilityChange={setVisibility}
-              onSinglePriceChange={setSinglePrice}
-              onSingleCurrencyChange={setSingleCurrency}
-              onToggleTOC={togglePreviewTOC}
-              onSaveMeta={handleSaveMeta}
-              onSavePricing={handleSavePricing}
-              metaSaving={metaSaving}
-              priceSaving={priceSaving}
-              priceSaved={priceSaved}
-              onFocusSurface={focusSurface}
-              onLocateMarkdownBlock={locateMarkdownBlock}
-              onOperateBlock={handleOperateBlock}
-              onUpdateBlockFields={handleUpdateBlockFields}
-              onUpdateShortcodeBlock={handleUpdateShortcodeBlock}
-            />
-          ) : (
-            <div
-              ref={markdownRef}
-              className={`flex-1 ${focusedSurface === 'markdown' ? 'rounded-xl ring-2 ring-primary/40' : ''}`}
-            >
-              <MarkdownEditor
-                value={markdown}
-                onChange={setMarkdown}
-                onSave={handleManualSave}
-                contentId={id}
-                visitorPlans={visitorPlans}
-                locatePattern={locatePattern}
-              />
             </div>
           )}
         </div>

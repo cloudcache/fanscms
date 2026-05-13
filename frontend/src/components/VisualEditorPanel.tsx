@@ -28,6 +28,7 @@ type Props = {
   onFocusSurface?: (surface: 'hero' | 'toc' | 'gate' | 'pricing' | 'markdown') => void;
   onLocateMarkdownBlock?: (pattern: string) => void;
   visitorPlans?: VisitorPlan[];
+  compact?: boolean;
 };
 
 type PaidBlockSummary = {
@@ -191,6 +192,7 @@ export default function VisualEditorPanel({
   onFocusSurface,
   onLocateMarkdownBlock,
   visitorPlans,
+  compact = false,
 }: Props) {
   const [workspaceProfile, setWorkspaceProfile] = useState<WorkspaceVisualEditorProfile | null>(null);
   const [contentProfile, setContentProfile] = useState<VisualEditorContentProfile | null>(null);
@@ -508,12 +510,12 @@ export default function VisualEditorPanel({
   };
 
   return (
-    <div className="bg-white rounded-xl border border-border mt-4 p-4 space-y-4">
+    <div className={`bg-white rounded-xl border border-border ${compact ? 'p-3 space-y-3' : 'mt-4 p-4 space-y-4'}`}>
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h2 className="text-sm font-semibold text-text">结构编辑层</h2>
+          <h2 className="text-sm font-semibold text-text">{compact ? '工作区结构' : '结构编辑层'}</h2>
           <p className="text-xs text-text-muted mt-1">
-            在当前草稿版本上直接编辑页面结构、组件和访问规则。
+            {compact ? '这里处理结构、访问规则和草稿发布。' : '在当前草稿版本上直接编辑页面结构、组件和访问规则。'}
           </p>
         </div>
         <div className="flex w-full flex-col items-stretch gap-2 sm:w-auto sm:flex-row sm:items-center">
@@ -549,27 +551,46 @@ export default function VisualEditorPanel({
               {publishFeedback}
             </div>
           )}
-          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-            这里主要改页面结构和组件。文章标题仍然在左侧“标题”字段里修改；正文里的小标题目前支持
-            <code className="rounded bg-white px-1 py-0.5 ml-1">H2~H6</code>
-            。更细的排版和特殊语法，继续在 Markdown 里编辑。
-          </div>
-          <div className="grid grid-cols-2 gap-2 text-xs">
-            <div className="rounded-lg bg-bg-secondary px-3 py-2">
-              <div className="text-text-muted">编辑模式</div>
-              <div className="font-medium text-text mt-1">{workspaceProfile?.capability_tier || 'unknown'}</div>
+          {!compact && (
+            <>
+              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                这里主要改页面结构和组件。文章标题仍然在上方标题栏里修改；正文里的小标题目前支持
+                <code className="rounded bg-white px-1 py-0.5 ml-1">H2~H6</code>
+                。更细的排版和特殊语法，继续在 Markdown 里编辑。
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <div className="rounded-lg bg-bg-secondary px-3 py-2">
+                  <div className="text-text-muted">编辑模式</div>
+                  <div className="font-medium text-text mt-1">{workspaceProfile?.capability_tier || 'unknown'}</div>
+                </div>
+                <div className="rounded-lg bg-bg-secondary px-3 py-2">
+                  <div className="text-text-muted">内容路径</div>
+                  <div className="font-medium text-text mt-1 break-all">{contentProfile?.route_path || '/'}</div>
+                </div>
+              </div>
+            </>
+          )}
+
+          {compact && (
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <div className="rounded-lg bg-bg-secondary px-3 py-2">
+                <div className="text-text-muted">当前草稿</div>
+                <div className="font-medium text-text mt-1">#{workspaceProfile?.workspace_revision_id || '-'}</div>
+              </div>
+              <div className="rounded-lg bg-bg-secondary px-3 py-2">
+                <div className="text-text-muted">页面路径</div>
+                <div className="font-medium text-text mt-1 break-all">{contentProfile?.route_path || '/'}</div>
+              </div>
             </div>
-            <div className="rounded-lg bg-bg-secondary px-3 py-2">
-              <div className="text-text-muted">内容路径</div>
-              <div className="font-medium text-text mt-1 break-all">{contentProfile?.route_path || '/'}</div>
-            </div>
-          </div>
+          )}
 
           {visualBlocks.length > 0 && (
             <div className="rounded-lg border border-border p-3 space-y-2">
               <div>
                 <div className="text-sm font-medium text-text">结构导航</div>
-                <div className="text-xs text-text-muted">基于内容 profile blocks AST 的结构导航，支持拖拽排序与块级字段编辑</div>
+                <div className="text-xs text-text-muted">
+                  {compact ? '拖拽排序、定位块、改块字段。' : '基于内容 profile blocks AST 的结构导航，支持拖拽排序与块级字段编辑'}
+                </div>
               </div>
               <div className="space-y-1">
                 {visualBlocks.map((block) => (
@@ -993,122 +1014,130 @@ export default function VisualEditorPanel({
                 </button>
               </div>
               <div className="grid grid-cols-1 gap-2">
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    onClick={() => insertMarkdownSnippet('<!-- paid -->\n会员可见内容\n<!-- /paid -->')}
-                    className="px-2.5 py-1.5 text-xs rounded-lg border border-border hover:bg-bg-secondary"
-                  >
-                    插入会员区块
-                  </button>
-                  <button
-                    onClick={() => insertMarkdownSnippet('<!-- paid tier=pro -->\nPro 可见内容\n<!-- /paid -->')}
-                    className="px-2.5 py-1.5 text-xs rounded-lg border border-border hover:bg-bg-secondary"
-                  >
-                    插入 Tier 区块
-                  </button>
-                  <button
-                    onClick={() => insertMarkdownSnippet('<!-- paid_once -->\n单篇购买后可见内容\n<!-- /paid_once -->')}
-                    className="px-2.5 py-1.5 text-xs rounded-lg border border-border hover:bg-bg-secondary"
-                  >
-                    插入单篇付费区块
-                  </button>
-                  <button
-                    onClick={() => insertMarkdownSnippet('## 新章节\n在这里继续写这一节的内容。')}
-                    className="px-2.5 py-1.5 text-xs rounded-lg border border-indigo-200 text-indigo-700 hover:bg-indigo-50"
-                  >
-                    插入章节标题
-                  </button>
-                  <button
-                    onClick={() => insertMarkdownSnippet('这里是一段新的正文内容，可以直接在结构导航和预览画布中继续编辑。')}
-                    className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50"
-                  >
-                    插入正文块
-                  </button>
-                  <button
-                    onClick={() => insertMarkdownSnippet('{{< callout type="info" title="提示" >}}\n这里是提示内容。\n{{< /callout >}}')}
-                    className="px-2.5 py-1.5 text-xs rounded-lg border border-cyan-200 text-cyan-700 hover:bg-cyan-50"
-                  >
-                    插入提示块
-                  </button>
-                  <button
-                    onClick={() => insertMarkdownSnippet('{{< embed url="https://example.com" title="嵌入内容" >}}')}
-                    className="px-2.5 py-1.5 text-xs rounded-lg border border-cyan-200 text-cyan-700 hover:bg-cyan-50"
-                  >
-                    插入嵌入块
-                  </button>
-                  <button
-                    onClick={() =>
-                      insertMarkdownSnippet(
-                        '{{< figure src="/images/example.jpg" caption="图片说明" alt="图片替代文本" >}}'
-                      )
-                    }
-                    className="px-2.5 py-1.5 text-xs rounded-lg border border-cyan-200 text-cyan-700 hover:bg-cyan-50"
-                  >
-                    插入图片块
-                  </button>
-                  <button
-                    onClick={() =>
-                      insertMarkdownSnippet(
-                        '{{< gallery columns="3" >}}\n![图 1](/images/gallery-1.jpg)\n![图 2](/images/gallery-2.jpg)\n{{< /gallery >}}'
-                      )
-                    }
-                    className="px-2.5 py-1.5 text-xs rounded-lg border border-cyan-200 text-cyan-700 hover:bg-cyan-50"
-                  >
-                    插入画廊块
-                  </button>
-                  <button
-                    onClick={() =>
-                      insertMarkdownSnippet(
-                        '{{< codeblock lang="go" title="main.go" >}}\nfmt.Println("hello world")\n{{< /codeblock >}}'
-                      )
-                    }
-                    className="px-2.5 py-1.5 text-xs rounded-lg border border-cyan-200 text-cyan-700 hover:bg-cyan-50"
-                  >
-                    插入代码块
-                  </button>
-                  <button
-                    onClick={() =>
-                      insertMarkdownSnippet(
-                        '{{< video src="https://example.com/video.mp4" title="演示视频" >}}'
-                      )
-                    }
-                    className="px-2.5 py-1.5 text-xs rounded-lg border border-cyan-200 text-cyan-700 hover:bg-cyan-50"
-                  >
-                    插入视频块
-                  </button>
-                  <button
-                    onClick={() =>
-                      insertMarkdownSnippet('{{< youtube id="dQw4w9WgXcQ" title="YouTube 视频" >}}')
-                    }
-                    className="px-2.5 py-1.5 text-xs rounded-lg border border-cyan-200 text-cyan-700 hover:bg-cyan-50"
-                  >
-                    插入 YouTube 块
-                  </button>
-                  <button
-                    onClick={() => insertMarkdownSnippet('{{< details summary="点击展开" >}}\n这里是折叠内容。\n{{< /details >}}')}
-                    className="px-2.5 py-1.5 text-xs rounded-lg border border-cyan-200 text-cyan-700 hover:bg-cyan-50"
-                  >
-                    插入折叠块
-                  </button>
-                  <button
-                    onClick={() => insertMarkdownSnippet('{{< button url="/pricing" text="立即查看" style="primary" >}}')}
-                    className="px-2.5 py-1.5 text-xs rounded-lg border border-cyan-200 text-cyan-700 hover:bg-cyan-50"
-                  >
-                    插入按钮块
-                  </button>
-                  <button
-                    onClick={() => insertMarkdownSnippet('{{< divider style="dashed" >}}')}
-                    className="px-2.5 py-1.5 text-xs rounded-lg border border-cyan-200 text-cyan-700 hover:bg-cyan-50"
-                  >
-                    插入分隔块
-                  </button>
-                  <button
-                    onClick={() => insertMarkdownSnippet('| 列 1 | 列 2 |\n| --- | --- |\n| 值 A | 值 B |')}
-                    className="px-2.5 py-1.5 text-xs rounded-lg border border-cyan-200 text-cyan-700 hover:bg-cyan-50"
-                  >
-                    插入表格块
-                  </button>
-                </div>
+                {compact ? (
+                  <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/80 px-3 py-2 text-xs text-slate-600">
+                    常用插块已经统一回到编辑器工具条和预览画布中的
+                    <span className="mx-1 rounded bg-white px-1.5 py-0.5 font-medium text-slate-800">+</span>
+                    按钮。图片支持复制粘贴或拖放后即插入，不再在这里放第二套重复入口。
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      onClick={() => insertMarkdownSnippet('<!-- paid -->\n会员可见内容\n<!-- /paid -->')}
+                      className="px-2.5 py-1.5 text-xs rounded-lg border border-border hover:bg-bg-secondary"
+                    >
+                      插入会员区块
+                    </button>
+                    <button
+                      onClick={() => insertMarkdownSnippet('<!-- paid tier=pro -->\nPro 可见内容\n<!-- /paid -->')}
+                      className="px-2.5 py-1.5 text-xs rounded-lg border border-border hover:bg-bg-secondary"
+                    >
+                      插入 Tier 区块
+                    </button>
+                    <button
+                      onClick={() => insertMarkdownSnippet('<!-- paid_once -->\n单篇购买后可见内容\n<!-- /paid_once -->')}
+                      className="px-2.5 py-1.5 text-xs rounded-lg border border-border hover:bg-bg-secondary"
+                    >
+                      插入单篇付费区块
+                    </button>
+                    <button
+                      onClick={() => insertMarkdownSnippet('## 新章节\n在这里继续写这一节的内容。')}
+                      className="px-2.5 py-1.5 text-xs rounded-lg border border-indigo-200 text-indigo-700 hover:bg-indigo-50"
+                    >
+                      插入章节标题
+                    </button>
+                    <button
+                      onClick={() => insertMarkdownSnippet('这里是一段新的正文内容，可以直接在结构导航和预览画布中继续编辑。')}
+                      className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50"
+                    >
+                      插入正文块
+                    </button>
+                    <button
+                      onClick={() => insertMarkdownSnippet('{{< callout type="info" title="提示" >}}\n这里是提示内容。\n{{< /callout >}}')}
+                      className="px-2.5 py-1.5 text-xs rounded-lg border border-cyan-200 text-cyan-700 hover:bg-cyan-50"
+                    >
+                      插入提示块
+                    </button>
+                    <button
+                      onClick={() => insertMarkdownSnippet('{{< embed url="https://example.com" title="嵌入内容" >}}')}
+                      className="px-2.5 py-1.5 text-xs rounded-lg border border-cyan-200 text-cyan-700 hover:bg-cyan-50"
+                    >
+                      插入嵌入块
+                    </button>
+                    <button
+                      onClick={() =>
+                        insertMarkdownSnippet(
+                          '{{< figure src="/images/example.jpg" caption="图片说明" alt="图片替代文本" >}}'
+                        )
+                      }
+                      className="px-2.5 py-1.5 text-xs rounded-lg border border-cyan-200 text-cyan-700 hover:bg-cyan-50"
+                    >
+                      插入图片块
+                    </button>
+                    <button
+                      onClick={() =>
+                        insertMarkdownSnippet(
+                          '{{< gallery columns="3" >}}\n![图 1](/images/gallery-1.jpg)\n![图 2](/images/gallery-2.jpg)\n{{< /gallery >}}'
+                        )
+                      }
+                      className="px-2.5 py-1.5 text-xs rounded-lg border border-cyan-200 text-cyan-700 hover:bg-cyan-50"
+                    >
+                      插入画廊块
+                    </button>
+                    <button
+                      onClick={() =>
+                        insertMarkdownSnippet(
+                          '{{< codeblock lang="go" title="main.go" >}}\nfmt.Println("hello world")\n{{< /codeblock >}}'
+                        )
+                      }
+                      className="px-2.5 py-1.5 text-xs rounded-lg border border-cyan-200 text-cyan-700 hover:bg-cyan-50"
+                    >
+                      插入代码块
+                    </button>
+                    <button
+                      onClick={() =>
+                        insertMarkdownSnippet(
+                          '{{< video src="https://example.com/video.mp4" title="演示视频" >}}'
+                        )
+                      }
+                      className="px-2.5 py-1.5 text-xs rounded-lg border border-cyan-200 text-cyan-700 hover:bg-cyan-50"
+                    >
+                      插入视频块
+                    </button>
+                    <button
+                      onClick={() =>
+                        insertMarkdownSnippet('{{< youtube id="dQw4w9WgXcQ" title="YouTube 视频" >}}')
+                      }
+                      className="px-2.5 py-1.5 text-xs rounded-lg border border-cyan-200 text-cyan-700 hover:bg-cyan-50"
+                    >
+                      插入 YouTube 块
+                    </button>
+                    <button
+                      onClick={() => insertMarkdownSnippet('{{< details summary="点击展开" >}}\n这里是折叠内容。\n{{< /details >}}')}
+                      className="px-2.5 py-1.5 text-xs rounded-lg border border-cyan-200 text-cyan-700 hover:bg-cyan-50"
+                    >
+                      插入折叠块
+                    </button>
+                    <button
+                      onClick={() => insertMarkdownSnippet('{{< button url="/pricing" text="立即查看" style="primary" >}}')}
+                      className="px-2.5 py-1.5 text-xs rounded-lg border border-cyan-200 text-cyan-700 hover:bg-cyan-50"
+                    >
+                      插入按钮块
+                    </button>
+                    <button
+                      onClick={() => insertMarkdownSnippet('{{< divider style="dashed" >}}')}
+                      className="px-2.5 py-1.5 text-xs rounded-lg border border-cyan-200 text-cyan-700 hover:bg-cyan-50"
+                    >
+                      插入分隔块
+                    </button>
+                    <button
+                      onClick={() => insertMarkdownSnippet('| 列 1 | 列 2 |\n| --- | --- |\n| 值 A | 值 B |')}
+                      className="px-2.5 py-1.5 text-xs rounded-lg border border-cyan-200 text-cyan-700 hover:bg-cyan-50"
+                    >
+                      插入表格块
+                    </button>
+                  </div>
+                )}
                 {paidBlockSummaries.length > 0 && (
                   <div className="rounded-lg bg-bg-secondary/70 border border-border p-2 space-y-1">
                     <div className="text-xs font-medium text-text">区块导航</div>

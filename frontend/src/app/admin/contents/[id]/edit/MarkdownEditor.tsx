@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useCallback, useEffect, useState, useMemo } from 'react';
+import { useRef, useCallback, useEffect, useState, useMemo, type ChangeEvent } from 'react';
 import {
   Bold,
   Italic,
@@ -59,6 +59,7 @@ interface BlockInsertItem {
   label: string;
   description: string;
   template: string;
+  keywords?: string[];
 }
 
 const BLOCK_INSERT_ITEMS: BlockInsertItem[] = [
@@ -67,72 +68,130 @@ const BLOCK_INSERT_ITEMS: BlockInsertItem[] = [
     label: 'YouTube 视频',
     description: '嵌入 YouTube 视频',
     template: '{{< youtube id="VIDEO_ID" >}}\n',
+    keywords: ['youtube', '视频', 'yt'],
   },
   {
     icon: Video,
     label: 'Bilibili 视频',
     description: '嵌入 B站视频',
     template: '{{< bilibili id="BV_ID" >}}\n',
+    keywords: ['bilibili', 'b站', '视频'],
   },
   {
     icon: Video,
     label: '本地视频',
     description: '嵌入自托管视频文件',
     template: '{{< video src="/uploads/video.mp4" poster="/uploads/thumb.jpg" >}}\n',
+    keywords: ['video', 'mp4', '视频'],
   },
   {
     icon: Image,
     label: '图片 (带标题)',
     description: '带标题和说明的图片',
     template: '{{< figure src="/path/to/image.jpg" caption="图片说明" alt="描述" >}}\n',
+    keywords: ['image', '图片', 'figure'],
   },
   {
     icon: GalleryHorizontalEnd,
     label: '图集',
     description: '多图展示画廊',
     template: '{{< gallery columns="3" >}}\n![](image1.jpg)\n![](image2.jpg)\n![](image3.jpg)\n{{< /gallery >}}\n',
+    keywords: ['gallery', '图集', '画廊'],
   },
   {
     icon: MessageSquareWarning,
     label: '提示框',
     description: '信息/警告/提示框',
     template: '{{< callout type="info" title="提示" >}}\n在这里输入提示内容\n{{< /callout >}}\n',
+    keywords: ['callout', '提示', '警告'],
   },
   {
     icon: MousePointerClick,
     label: '按钮',
     description: '带样式的链接按钮',
     template: '{{< button url="/link" text="按钮文字" style="primary" >}}\n',
+    keywords: ['button', '按钮', 'cta'],
   },
   {
     icon: ChevronDownIcon,
     label: '折叠面板',
     description: '点击展开的折叠内容',
     template: '{{< details summary="点击展开" >}}\n折叠的内容在这里\n{{< /details >}}\n',
+    keywords: ['details', '折叠', '展开'],
   },
   {
     icon: Minus,
     label: '分割线',
     description: '装饰性分割线',
     template: '{{< divider >}}\n',
+    keywords: ['divider', '分割线', 'hr'],
   },
   {
     icon: ExternalLink,
     label: '嵌入网页',
     description: '通过 iframe 嵌入外部页面',
     template: '{{< embed url="https://example.com" title="标题" height="400" >}}\n',
+    keywords: ['embed', '网页', 'iframe'],
   },
   {
     icon: FileCode2,
     label: '代码块 (带标题)',
     description: '带文件名标题的代码块',
     template: '{{< codeblock lang="go" title="main.go" >}}\npackage main\n\nfunc main() {\n}\n{{< /codeblock >}}\n',
+    keywords: ['code', '代码', '代码块'],
   },
   {
     icon: Lock,
     label: '付费内容',
     description: '仅订阅者可见的区域',
     template: '<!-- paid -->\n此处内容仅订阅者可见\n<!-- /paid -->\n',
+    keywords: ['paid', '收费', '会员'],
+  },
+];
+
+interface SlashCommandItem {
+  icon: React.ComponentType<{ size?: number; className?: string }>;
+  label: string;
+  description: string;
+  template: string;
+  keywords: string[];
+}
+
+const SLASH_COMMAND_ITEMS: SlashCommandItem[] = [
+  ...BLOCK_INSERT_ITEMS.map((item) => ({
+    icon: item.icon,
+    label: item.label,
+    description: item.description,
+    template: item.template,
+    keywords: item.keywords || [],
+  })),
+  {
+    icon: Heading2,
+    label: '二级标题',
+    description: '插入新的 H2 标题',
+    template: '## 新章节\n',
+    keywords: ['h2', '标题', '章节'],
+  },
+  {
+    icon: Heading3,
+    label: '三级标题',
+    description: '插入新的 H3 标题',
+    template: '### 小节标题\n',
+    keywords: ['h3', '标题', '小节'],
+  },
+  {
+    icon: Quote,
+    label: '引用块',
+    description: '插入 Markdown 引用',
+    template: '> 这里是一段引用内容\n',
+    keywords: ['quote', '引用'],
+  },
+  {
+    icon: FileCode2,
+    label: '表格',
+    description: '插入基础 Markdown 表格',
+    template: '| 列 1 | 列 2 |\n| --- | --- |\n| 内容 A | 内容 B |\n',
+    keywords: ['table', '表格'],
   },
 ];
 
@@ -173,6 +232,8 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
   const [uploading, setUploading] = useState(false);
   const [blockMenuOpen, setBlockMenuOpen] = useState(false);
   const blockMenuRef = useRef<HTMLDivElement>(null);
+  const [slashMenu, setSlashMenu] = useState<{ query: string; start: number; top: number } | null>(null);
+  const [slashIndex, setSlashIndex] = useState(0);
 
   // Build paid menu options from visitor plans
   const paidMenuOptions = useMemo(() => buildPaidMenuOptions(visitorPlans), [visitorPlans]);
@@ -193,6 +254,7 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
       const newValue = before + prefix + template + after;
       onChange(newValue);
       setBlockMenuOpen(false);
+      setSlashMenu(null);
       requestAnimationFrame(() => {
         textarea.focus();
         const newPos = pos + prefix.length + template.length;
@@ -201,6 +263,59 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
     },
     [value, onChange]
   );
+
+  const resolveSlashMenuState = useCallback((nextValue: string, cursor: number) => {
+    const textarea = textareaRef.current;
+    if (!textarea) return null;
+    const lineStart = nextValue.lastIndexOf('\n', Math.max(0, cursor - 1)) + 1;
+    const linePrefix = nextValue.slice(lineStart, cursor);
+    const match = linePrefix.match(/^(\s*)\/([^\s/]*)$/);
+    if (!match) return null;
+    const before = nextValue.slice(0, lineStart);
+    const line = before.split('\n').length - 1;
+    const top = Math.max(12, Math.min(textarea.clientHeight - 220, 20 + line * 24 - textarea.scrollTop));
+    return {
+      query: match[2] || '',
+      start: lineStart + match[1].length,
+      top,
+    };
+  }, []);
+
+  const filteredSlashItems = useMemo(() => {
+    if (!slashMenu) return [];
+    const query = slashMenu.query.trim().toLowerCase();
+    if (!query) return SLASH_COMMAND_ITEMS;
+    return SLASH_COMMAND_ITEMS.filter((item) => {
+      const haystack = [item.label, item.description, ...item.keywords].join(' ').toLowerCase();
+      return haystack.includes(query);
+    });
+  }, [slashMenu]);
+
+  useEffect(() => {
+    if (!slashMenu) return;
+    setSlashIndex((current) => {
+      if (filteredSlashItems.length === 0) return 0;
+      return Math.min(current, filteredSlashItems.length - 1);
+    });
+  }, [filteredSlashItems.length, slashMenu]);
+
+  const applySlashCommand = useCallback((item: SlashCommandItem) => {
+    const textarea = textareaRef.current;
+    if (!textarea || !slashMenu) return;
+    const cursor = textarea.selectionStart;
+    const before = value.slice(0, slashMenu.start);
+    const after = value.slice(cursor);
+    const needsLeadingNL = before.length > 0 && before[before.length - 1] !== '\n';
+    const insertion = `${needsLeadingNL ? '\n' : ''}${item.template}`;
+    const nextValue = before + insertion + after.replace(/^\s*\n?/, '');
+    onChange(nextValue);
+    setSlashMenu(null);
+    requestAnimationFrame(() => {
+      textarea.focus();
+      const nextPos = before.length + insertion.length;
+      textarea.setSelectionRange(nextPos, nextPos);
+    });
+  }, [onChange, slashMenu, value]);
 
   // Close block menu on outside click
   useEffect(() => {
@@ -427,6 +542,31 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
       const isCtrlOrCmd = e.ctrlKey || e.metaKey;
 
+      if (slashMenu) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setSlashIndex((current) => (filteredSlashItems.length === 0 ? 0 : (current + 1) % filteredSlashItems.length));
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setSlashIndex((current) => (filteredSlashItems.length === 0 ? 0 : (current - 1 + filteredSlashItems.length) % filteredSlashItems.length));
+          return;
+        }
+        if (e.key === 'Enter') {
+          if (filteredSlashItems[slashIndex]) {
+            e.preventDefault();
+            applySlashCommand(filteredSlashItems[slashIndex]);
+            return;
+          }
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setSlashMenu(null);
+          return;
+        }
+      }
+
       // Tab inserts 2 spaces
       if (e.key === 'Tab') {
         e.preventDefault();
@@ -463,7 +603,7 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
         return;
       }
     },
-    [value, onChange, onSave, insertSyntax]
+    [value, onChange, onSave, insertSyntax, slashMenu, filteredSlashItems, slashIndex, applySlashCommand]
   );
 
   // Global keyboard shortcut for Ctrl+S
@@ -512,6 +652,20 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
       // If no image found, let the default paste behavior handle text.
     },
     [uploadImage]
+  );
+
+  const handleTextareaChange = useCallback(
+    (e: ChangeEvent<HTMLTextAreaElement>) => {
+      const nextValue = e.target.value;
+      const cursor = e.target.selectionStart ?? nextValue.length;
+      onChange(nextValue);
+      const nextSlash = resolveSlashMenuState(nextValue, cursor);
+      setSlashMenu(nextSlash);
+      if (nextSlash) {
+        setSlashIndex(0);
+      }
+    },
+    [onChange, resolveSlashMenuState]
   );
 
   const handleDragOver = (e: React.DragEvent) => {
@@ -596,7 +750,7 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
         <textarea
           ref={textareaRef}
           value={value}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={handleTextareaChange}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
           onDragOver={handleDragOver}
@@ -608,6 +762,39 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
           className="flex-1 w-full p-4 font-mono text-sm leading-relaxed text-text placeholder:text-text-muted resize-none focus:outline-none bg-white"
           style={{ tabSize: 2 }}
         />
+
+        {slashMenu && filteredSlashItems.length > 0 && (
+          <div
+            className="absolute left-4 z-40 w-80 rounded-xl border border-border bg-white/95 p-2 shadow-2xl backdrop-blur"
+            style={{ top: `${slashMenu.top}px` }}
+          >
+            <div className="mb-2 px-2 text-[11px] font-medium uppercase tracking-[0.18em] text-text-muted">
+              / 命令
+            </div>
+            <div className="max-h-72 space-y-1 overflow-y-auto">
+              {filteredSlashItems.map((item, index) => {
+                const ItemIcon = item.icon;
+                return (
+                  <button
+                    key={`${item.label}-${item.template}`}
+                    type="button"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => applySlashCommand(item)}
+                    className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition ${
+                      slashIndex === index ? 'bg-primary/8 text-text ring-1 ring-primary/20' : 'hover:bg-bg-secondary'
+                    }`}
+                  >
+                    <ItemIcon size={16} className="mt-0.5 shrink-0 text-text-muted" />
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-text">{item.label}</div>
+                      <div className="text-xs text-text-muted">{item.description}</div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Right-click context menu for paid blocks */}
         {ctxMenu && (
