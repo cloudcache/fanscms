@@ -219,17 +219,17 @@ export default function VisualEditorPanel({
     focusMode === 'hero'
       ? '封面与摘要'
       : focusMode === 'toc'
-      ? '目录组件'
+      ? '目录'
       : focusMode === 'gate'
       ? '访问权限'
-      : '页面菜单';
+      : '页面设置';
   const focusedDescription =
     focusMode === 'hero'
-      ? '这里只处理封面、摘要和 hero 相关字段。'
+      ? '这里只改封面和摘要。'
       : focusMode === 'toc'
-      ? '这里只处理目录组件开关。'
+      ? '这里只改目录开关。'
       : focusMode === 'gate'
-      ? '这里只处理内容访问权限与订阅计划。'
+      ? '这里只改访问权限和订阅规则。'
       : '';
 
   const metaJSON = useMemo(
@@ -533,7 +533,7 @@ export default function VisualEditorPanel({
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h2 className="text-sm font-semibold text-text">
-            {focusedOnly ? focusedTitle : compact ? '结构与发布' : '结构编辑层'}
+            {focusedOnly ? focusedTitle : compact ? '页面设置' : '结构编辑层'}
           </h2>
           <p className="mt-1 truncate text-xs text-text-muted">
             {focusedOnly ? focusedDescription : compact ? contentProfile?.route_path || '/' : '在当前草稿版本上直接编辑页面结构、组件和访问规则。'}
@@ -594,10 +594,10 @@ export default function VisualEditorPanel({
             </>
           )}
 
-          {!focusedOnly && visualBlocks.length > 0 && (
+          {!compact && !focusedOnly && visualBlocks.length > 0 && (
             <div className="rounded-lg border border-border p-3 space-y-2">
               <div>
-                <div className="text-sm font-medium text-text">{compact ? '页面结构' : '结构导航'}</div>
+                <div className="text-sm font-medium text-text">结构导航</div>
                 {!compact && (
                   <div className="text-xs text-text-muted">
                     基于内容 profile blocks AST 的结构导航，支持拖拽排序与块级字段编辑
@@ -762,7 +762,7 @@ export default function VisualEditorPanel({
 
           {compact && !focusedOnly ? (
             <div className="rounded-lg border border-border p-3 space-y-2">
-              <div className="text-sm font-medium text-text">结构入口</div>
+              <div className="text-sm font-medium text-text">常用设置</div>
               <div className="grid gap-2">
                 <div className="flex items-center justify-between rounded-lg bg-bg-secondary px-3 py-2 text-xs">
                   <span className="text-text">封面与摘要</span>
@@ -807,9 +807,6 @@ export default function VisualEditorPanel({
                     </button>
                   </div>
                 )}
-              </div>
-              <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/80 px-3 py-2 text-[11px] text-slate-600">
-                常用插入统一走左侧工具栏、右键菜单和 <code className="rounded bg-white px-1 py-0.5">/</code> 命令，这里不再放第二套入口。
               </div>
             </div>
           ) : (

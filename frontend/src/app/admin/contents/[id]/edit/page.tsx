@@ -365,14 +365,6 @@ export default function EditContentPage() {
   }, [id, refreshContentSnapshot, showTOCEnabled]);
 
   const focusSurface = useCallback((surface: 'hero' | 'toc' | 'gate' | 'pricing' | 'markdown') => {
-    setInspectorFocus(surface === 'markdown' ? null : surface);
-    if (surface === 'hero' || surface === 'pricing') {
-      setInspectorTab('page');
-    }
-    if (surface === 'toc' || surface === 'gate') {
-      setInspectorTab('workspace');
-    }
-    setInspectorOpen(true);
     const map = {
       hero: heroRef,
       toc: tocRef,
@@ -380,6 +372,23 @@ export default function EditContentPage() {
       pricing: pricingRef,
       markdown: markdownRef,
     };
+    if (surface === 'markdown') {
+      setInspectorFocus(null);
+      setInspectorOpen(false);
+      setFocusedSurface('markdown');
+      map.markdown.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      window.setTimeout(() => setFocusedSurface((current) => (current === 'markdown' ? '' : current)), 1800);
+      return;
+    }
+
+    setInspectorFocus(surface);
+    if (surface === 'hero' || surface === 'pricing') {
+      setInspectorTab('page');
+    }
+    if (surface === 'toc' || surface === 'gate') {
+      setInspectorTab('workspace');
+    }
+    setInspectorOpen(true);
     setFocusedSurface(surface);
     map[surface]?.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     window.setTimeout(() => setFocusedSurface((current) => (current === surface ? '' : current)), 1800);
@@ -539,7 +548,7 @@ export default function EditContentPage() {
       {inspectorOpen && (
         <button
           type="button"
-          aria-label="关闭页面菜单"
+          aria-label="关闭页面设置"
           onClick={() => {
             setInspectorOpen(false);
             setInspectorFocus(null);
@@ -613,7 +622,7 @@ export default function EditContentPage() {
                 ? '访问权限'
                 : inspectorFocus === 'pricing'
                 ? '单篇定价'
-                : '页面菜单'}
+                : '页面设置'}
             </div>
             <button
               type="button"
@@ -634,14 +643,14 @@ export default function EditContentPage() {
                 onClick={() => setInspectorTab('workspace')}
                 className={`rounded-lg px-3 py-2 text-xs font-medium transition ${inspectorTab === 'workspace' ? 'bg-primary text-white' : 'text-text-secondary hover:bg-bg-secondary'}`}
               >
-                结构
+                常用
               </button>
               <button
                 type="button"
                 onClick={() => setInspectorTab('page')}
                 className={`rounded-lg px-3 py-2 text-xs font-medium transition ${inspectorTab === 'page' ? 'bg-primary text-white' : 'text-text-secondary hover:bg-bg-secondary'}`}
               >
-                页面属性
+                属性
               </button>
               <button
                 type="button"
@@ -651,7 +660,7 @@ export default function EditContentPage() {
                 }}
                 className={`rounded-lg px-3 py-2 text-xs font-medium transition ${inspectorTab === 'history' ? 'bg-primary text-white' : 'text-text-secondary hover:bg-bg-secondary'}`}
               >
-                版本历史
+                历史
               </button>
             </div>
           </div>}

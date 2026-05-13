@@ -206,7 +206,7 @@ export default function ContentPreviewCanvas({
           </div>
 
           <div className="border-b border-slate-200 px-4 py-3 text-xs text-slate-500">
-            这里是最终预览。正文、表格、会员块和组件统一回左侧编辑器处理。
+            这里只看最终效果。点击正文可直接回到左侧继续编辑。
           </div>
 
           <button

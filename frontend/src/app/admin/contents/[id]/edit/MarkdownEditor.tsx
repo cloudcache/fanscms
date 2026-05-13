@@ -217,16 +217,14 @@ function buildPaidMenuOptions(plans?: VisitorPlan[]): PaidMenuOption[] {
 }
 
 export default function MarkdownEditor({ value, onChange, onSave, contentId, visitorPlans, locatePattern }: MarkdownEditorProps) {
-  const TOOLBAR_TABLE_COLS = 16;
-  const TOOLBAR_TABLE_ROWS = 10;
-  const CONTEXT_TABLE_COLS = 12;
-  const CONTEXT_TABLE_ROWS = 10;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const dragOverRef = useRef(false);
   const [uploading, setUploading] = useState(false);
   const [toolbarMenu, setToolbarMenu] = useState<ToolbarMenuKey | null>(null);
   const toolbarMenuRef = useRef<HTMLDivElement>(null);
   const [toolbarTableSize, setToolbarTableSize] = useState<{ rows: number; cols: number } | null>(null);
+  const [toolbarTableBounds, setToolbarTableBounds] = useState({ rows: 12, cols: 12 });
+  const toolbarTableScrollRef = useRef<HTMLDivElement>(null);
   const [insertDetail, setInsertDetail] = useState<'table' | null>(null);
   const [slashMenu, setSlashMenu] = useState<{ query: string; start: number; top: number } | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
@@ -238,6 +236,7 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; start: number; end: number } | null>(null);
   const ctxMenuRef = useRef<HTMLDivElement>(null);
   const [ctxTableSize, setCtxTableSize] = useState<{ rows: number; cols: number } | null>(null);
+  const [ctxTableBounds, setCtxTableBounds] = useState({ rows: 10, cols: 10 });
 
   const buildTableTemplate = useCallback((rows: number, cols: number) => {
     const safeRows = Math.max(1, rows);
@@ -353,8 +352,45 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
     if (toolbarMenu !== 'insert') {
       setInsertDetail(null);
       setToolbarTableSize(null);
+      setToolbarTableBounds({ rows: 12, cols: 12 });
     }
   }, [toolbarMenu]);
+
+  useEffect(() => {
+    if (!ctxMenu) {
+      setCtxTableBounds({ rows: 10, cols: 10 });
+      setCtxTableSize(null);
+    }
+  }, [ctxMenu]);
+
+  const growToolbarTableBounds = useCallback((rows: number, cols: number) => {
+    setToolbarTableBounds((current) => {
+      const nextRows = rows >= current.rows - 1 ? current.rows + 6 : current.rows;
+      const nextCols = cols >= current.cols - 1 ? current.cols + 6 : current.cols;
+      if (nextRows === current.rows && nextCols === current.cols) return current;
+      return { rows: nextRows, cols: nextCols };
+    });
+
+    requestAnimationFrame(() => {
+      const container = toolbarTableScrollRef.current;
+      if (!container) return;
+      if (cols >= toolbarTableBounds.cols - 1) {
+        container.scrollLeft = container.scrollWidth;
+      }
+      if (rows >= toolbarTableBounds.rows - 1) {
+        container.scrollTop = container.scrollHeight;
+      }
+    });
+  }, [toolbarTableBounds.cols, toolbarTableBounds.rows]);
+
+  const growContextTableBounds = useCallback((rows: number, cols: number) => {
+    setCtxTableBounds((current) => {
+      const nextRows = rows >= current.rows - 1 ? current.rows + 4 : current.rows;
+      const nextCols = cols >= current.cols - 1 ? current.cols + 4 : current.cols;
+      if (nextRows === current.rows && nextCols === current.cols) return current;
+      return { rows: nextRows, cols: nextCols };
+    });
+  }, []);
 
   // Close context menu on outside click / scroll
   useEffect(() => {
@@ -819,7 +855,7 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
               </button>
               {active && (
                 <div
-                  className={`absolute left-0 top-full z-50 mt-2 max-h-[calc(100vh-8rem)] overflow-auto overscroll-contain rounded-xl border border-border bg-white p-2 shadow-2xl ${
+                  className={`absolute left-0 top-full z-50 mt-2 overflow-visible rounded-xl border border-border bg-white p-2 shadow-2xl ${
                     group.key === 'insert' ? (insertDetail === 'table' ? 'w-[48rem]' : 'w-80') : 'w-72'
                   }`}
                 >
@@ -870,28 +906,31 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
                           </div>
                         </div>
                         <div className="bg-slate-50 px-3 py-3">
-                          <div className="overflow-x-auto overflow-y-hidden pb-1">
+                          <div ref={toolbarTableScrollRef} className="max-h-[24rem] overflow-auto pb-1">
                             <div
                               className="inline-grid min-w-max gap-1"
-                              style={{ gridTemplateColumns: `repeat(${TOOLBAR_TABLE_COLS}, minmax(0, 1fr))` }}
+                              style={{ gridTemplateColumns: `repeat(${toolbarTableBounds.cols}, minmax(0, 1fr))` }}
                               onMouseLeave={() => setToolbarTableSize(null)}
                             >
-                              {Array.from({ length: TOOLBAR_TABLE_COLS * TOOLBAR_TABLE_ROWS }).map((_, index) => {
-                                const row = Math.floor(index / TOOLBAR_TABLE_COLS) + 2;
-                                const col = (index % TOOLBAR_TABLE_COLS) + 2;
+                              {Array.from({ length: toolbarTableBounds.cols * toolbarTableBounds.rows }).map((_, index) => {
+                                const row = Math.floor(index / toolbarTableBounds.cols) + 2;
+                                const col = (index % toolbarTableBounds.cols) + 2;
                                 const active =
                                   toolbarTableSize != null &&
                                   row <= toolbarTableSize.rows &&
                                   col <= toolbarTableSize.cols;
                                 return (
                                   <button
-                                    key={`table-pick-${row}-${col}`}
-                                    type="button"
-                                    onClick={() => insertVisualTable(row, col)}
-                                    onMouseEnter={() => setToolbarTableSize({ rows: row, cols: col })}
-                                    className={`h-7 w-7 rounded-sm border transition ${
-                                      active
-                                        ? 'border-primary bg-primary/10'
+                                  key={`table-pick-${row}-${col}`}
+                                  type="button"
+                                  onClick={() => insertVisualTable(row, col)}
+                                  onMouseEnter={() => {
+                                    setToolbarTableSize({ rows: row, cols: col });
+                                    growToolbarTableBounds(row, col);
+                                  }}
+                                  className={`h-7 w-7 rounded-sm border transition ${
+                                    active
+                                      ? 'border-primary bg-primary/10'
                                         : 'border-slate-300 bg-white hover:border-slate-500 hover:bg-slate-100'
                                     }`}
                                     aria-label={`插入 ${row} 行 ${col} 列表格`}
@@ -1031,25 +1070,28 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
               </div>
               <div
                 className="grid gap-1"
-                style={{ gridTemplateColumns: `repeat(${CONTEXT_TABLE_COLS}, minmax(0, 1fr))` }}
+                style={{ gridTemplateColumns: `repeat(${ctxTableBounds.cols}, minmax(0, 1fr))` }}
                 onMouseLeave={() => setCtxTableSize(null)}
               >
-                {Array.from({ length: CONTEXT_TABLE_COLS * CONTEXT_TABLE_ROWS }).map((_, index) => {
-                  const row = Math.floor(index / CONTEXT_TABLE_COLS) + 2;
-                  const col = (index % CONTEXT_TABLE_COLS) + 2;
+                {Array.from({ length: ctxTableBounds.cols * ctxTableBounds.rows }).map((_, index) => {
+                  const row = Math.floor(index / ctxTableBounds.cols) + 2;
+                  const col = (index % ctxTableBounds.cols) + 2;
                   const active =
                     ctxTableSize != null &&
                     row <= ctxTableSize.rows &&
                     col <= ctxTableSize.cols;
                   return (
                     <button
-                      key={`ctx-table-${row}-${col}`}
-                      type="button"
-                      onClick={() => insertVisualTable(row, col, ctxMenu.start, ctxMenu.end)}
-                      onMouseEnter={() => setCtxTableSize({ rows: row, cols: col })}
-                      className={`h-6 w-6 rounded-sm border transition ${
-                        active
-                          ? 'border-primary bg-primary/10'
+                    key={`ctx-table-${row}-${col}`}
+                    type="button"
+                    onClick={() => insertVisualTable(row, col, ctxMenu.start, ctxMenu.end)}
+                    onMouseEnter={() => {
+                      setCtxTableSize({ rows: row, cols: col });
+                      growContextTableBounds(row, col);
+                    }}
+                    className={`h-6 w-6 rounded-sm border transition ${
+                      active
+                        ? 'border-primary bg-primary/10'
                           : 'border-slate-300 bg-white hover:border-slate-500 hover:bg-slate-100'
                       }`}
                       aria-label={`插入 ${row} 行 ${col} 列表格`}
