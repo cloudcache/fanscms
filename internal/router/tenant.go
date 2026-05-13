@@ -1,6 +1,7 @@
 package router
 
 import (
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -93,7 +94,12 @@ func (r *Router) queryTenantBySubdomain(sub string) *TenantInfo {
 		  AND deleted_at IS NULL
 		LIMIT 1
 	`, sub, sub).Scan(&info).Error
-	if err != nil || info.ID == 0 {
+	if err != nil {
+		log.Printf("[router] queryTenantBySubdomain failed: sub=%q err=%v", sub, err)
+		return nil
+	}
+	if info.ID == 0 {
+		log.Printf("[router] queryTenantBySubdomain miss: sub=%q", sub)
 		return nil
 	}
 	return &info
@@ -110,7 +116,12 @@ func (r *Router) queryTenantByDomain(domain string) *TenantInfo {
 		  AND t.deleted_at IS NULL
 		LIMIT 1
 	`, domain).Scan(&info).Error
-	if err != nil || info.ID == 0 {
+	if err != nil {
+		log.Printf("[router] queryTenantByDomain failed: domain=%q err=%v", domain, err)
+		return nil
+	}
+	if info.ID == 0 {
+		log.Printf("[router] queryTenantByDomain miss: domain=%q", domain)
 		return nil
 	}
 	return &info
@@ -150,4 +161,3 @@ func extractSubdomain(host, platformDomain string) string {
 	}
 	return sub
 }
-
