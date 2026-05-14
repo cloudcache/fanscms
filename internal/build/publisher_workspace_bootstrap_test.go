@@ -165,8 +165,8 @@ func TestPublishBuildEnsuresBootstrapWorkspaceRevisionWhenMissing(t *testing.T) 
 	if row.WorkspaceRevisionID == nil || *row.WorkspaceRevisionID == 0 {
 		t.Fatalf("expected bootstrap workspace revision on build job: %#v", row)
 	}
-	if row.BuildInputMode != BuildInputModeLegacy {
-		t.Fatalf("build input mode = %q, want %q", row.BuildInputMode, BuildInputModeLegacy)
+	if row.BuildInputMode != BuildInputModeOverlay {
+		t.Fatalf("build input mode = %q, want %q", row.BuildInputMode, BuildInputModeOverlay)
 	}
 
 	var ws struct {

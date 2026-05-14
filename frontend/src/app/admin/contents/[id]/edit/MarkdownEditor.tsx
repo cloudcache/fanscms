@@ -25,6 +25,8 @@ import {
   List,
   ListOrdered,
   Strikethrough,
+  Sigma,
+  X,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import type { VisitorPlan } from '@/types';
@@ -47,6 +49,27 @@ interface BlockInsertItem {
 }
 
 type ToolbarMenuKey = 'format' | 'insert' | 'structure';
+
+type MathMode = 'inline' | 'block';
+
+interface MathTemplateItem {
+  label: string;
+  description: string;
+  value: string;
+  mode?: MathMode;
+}
+
+const MATH_TEMPLATE_ITEMS: MathTemplateItem[] = [
+  { label: '分式', description: '最常见的数学分式', value: '\\frac{a}{b}' },
+  { label: '平方根', description: '根号与 n 次根', value: '\\sqrt{x}' },
+  { label: '上下标', description: '指数和下标', value: 'x_{i}^{2}' },
+  { label: '求和', description: '求和符号', value: '\\sum_{i=1}^{n} x_i' },
+  { label: '积分', description: '积分表达式', value: '\\int_{a}^{b} f(x)\\,dx' },
+  { label: '极限', description: '极限形式', value: '\\lim_{x \\to 0} \\frac{\\sin x}{x}' },
+  { label: '矩阵', description: '矩阵模板', value: '\\begin{bmatrix}\na & b \\\\\nc & d\n\\end{bmatrix}', mode: 'block' },
+  { label: '分段函数', description: 'cases 模板', value: 'f(x)=\\begin{cases}\nx^2, & x \\ge 0 \\\\\n-x, & x < 0\n\\end{cases}', mode: 'block' },
+  { label: '对齐推导', description: '多行推导公式', value: '\\begin{aligned}\na+b &= c \\\\\nd+e &= f\n\\end{aligned}', mode: 'block' },
+];
 
 const BLOCK_INSERT_ITEMS: BlockInsertItem[] = [
   {
@@ -183,6 +206,13 @@ const SLASH_COMMAND_ITEMS: SlashCommandItem[] = [
     template: '| 列 1 | 列 2 | 列 3 |\n| --- | --- | --- |\n| 内容 1-1 | 内容 1-2 | 内容 1-3 |\n| 内容 2-1 | 内容 2-2 | 内容 2-3 |\n\n',
     keywords: ['table', '表格'],
   },
+  {
+    icon: Sigma,
+    label: '数学公式',
+    description: '插入行内或独立数学公式',
+    template: '$$\n\\frac{a}{b}\n$$\n\n',
+    keywords: ['math', 'latex', '公式'],
+  },
 ];
 
 // Paid block context menu items
@@ -226,6 +256,10 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
   const [toolbarTableBounds, setToolbarTableBounds] = useState({ rows: 12, cols: 12 });
   const toolbarTableScrollRef = useRef<HTMLDivElement>(null);
   const [insertDetail, setInsertDetail] = useState<'table' | null>(null);
+  const [mathEditorOpen, setMathEditorOpen] = useState(false);
+  const [mathMode, setMathMode] = useState<MathMode>('block');
+  const [mathValue, setMathValue] = useState('\\frac{a}{b}');
+  const [mathRange, setMathRange] = useState<{ start: number; end: number } | null>(null);
   const [slashMenu, setSlashMenu] = useState<{ query: string; start: number; top: number } | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
 
@@ -334,6 +368,54 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
     },
     [buildTableTemplate, insertBlock]
   );
+
+  const openMathEditor = useCallback(
+    (mode: MathMode = 'block', overrideStart?: number, overrideEnd?: number) => {
+      const textarea = textareaRef.current;
+      const start = overrideStart ?? textarea?.selectionStart ?? value.length;
+      const end = overrideEnd ?? textarea?.selectionEnd ?? start;
+      const selected = value.slice(start, end).trim();
+      setMathMode(mode);
+      setMathValue(selected || (mode === 'inline' ? 'E=mc^2' : '\\frac{a}{b}'));
+      setMathRange({ start, end });
+      setMathEditorOpen(true);
+      setToolbarMenu(null);
+      setCtxMenu(null);
+      setSlashMenu(null);
+    },
+    [value]
+  );
+
+  const insertMathExpression = useCallback(() => {
+    const textarea = textareaRef.current;
+    if (!textarea || !mathRange) return;
+
+    const start = mathRange.start;
+    const end = mathRange.end;
+    const before = value.substring(0, start);
+    const after = value.substring(end);
+    const trimmedValue = mathValue.trim() || '\\frac{a}{b}';
+
+    const template = mathMode === 'inline'
+      ? `$${trimmedValue}$`
+      : `$$\n${trimmedValue}\n$$\n\n`;
+
+    const needsLeadingNewline =
+      mathMode === 'block' &&
+      before.length > 0 &&
+      before[before.length - 1] !== '\n';
+
+    const nextValue = before + (needsLeadingNewline ? '\n' : '') + template + after;
+    onChange(nextValue);
+    setMathEditorOpen(false);
+    setMathRange(null);
+
+    requestAnimationFrame(() => {
+      textarea.focus();
+      const cursor = before.length + (needsLeadingNewline ? 1 : 0) + template.length;
+      textarea.setSelectionRange(cursor, cursor);
+    });
+  }, [mathMode, mathRange, mathValue, onChange, value]);
 
   // Close toolbar menu on outside click
   useEffect(() => {
@@ -839,6 +921,11 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
     { label: '插入付费区块', template: '<!-- paid -->\n此处内容仅订阅者可见\n<!-- /paid -->\n' },
   ];
 
+  const applyMathTemplate = useCallback((item: MathTemplateItem) => {
+    setMathMode(item.mode || 'block');
+    setMathValue(item.value);
+  }, []);
+
   return (
     <div className="flex h-full min-w-0 flex-col overflow-visible bg-white">
       {/* Toolbar */}
@@ -907,6 +994,19 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
                           >
                             <div className="text-sm font-medium text-text">表格</div>
                             <div className="text-xs text-text-muted">插入 Markdown 表格</div>
+                          </button>
+                          <button
+                            type="button"
+                            onMouseEnter={() => setInsertDetail(null)}
+                            onFocus={() => setInsertDetail(null)}
+                            onClick={() => openMathEditor('block')}
+                            className="w-full rounded-lg px-3 py-2 text-left transition hover:bg-bg-secondary"
+                          >
+                            <div className="flex items-center gap-2 text-sm font-medium text-text">
+                              <Sigma size={15} className="text-text-secondary" />
+                              数学公式
+                            </div>
+                            <div className="text-xs text-text-muted">插入行内或独立公式，并套用常见模板</div>
                           </button>
                           {group.items.map((item) => (
                             <button
@@ -1037,6 +1137,121 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
           style={{ tabSize: 2 }}
         />
 
+        {mathEditorOpen && (
+          <>
+            <button
+              type="button"
+              aria-label="关闭公式编辑器"
+              onClick={() => {
+                setMathEditorOpen(false);
+                setMathRange(null);
+              }}
+              className="absolute inset-0 z-30 bg-slate-950/10"
+            />
+            <div className="absolute left-1/2 top-6 z-40 w-[min(92vw,36rem)] -translate-x-1/2 overflow-hidden rounded-2xl border border-border bg-white shadow-2xl">
+              <div className="flex items-center justify-between border-b border-border px-4 py-3">
+                <div>
+                  <div className="text-sm font-semibold text-text">插入数学公式</div>
+                  <div className="text-xs text-text-muted">支持行内公式和独立公式，默认输出标准 Markdown 数学语法。</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMathEditorOpen(false);
+                    setMathRange(null);
+                  }}
+                  className="rounded-lg p-1 text-text-secondary transition hover:bg-bg-secondary hover:text-text"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div className="space-y-4 p-4">
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setMathMode('inline')}
+                    className={`rounded-full border px-3 py-1.5 text-xs font-medium transition ${
+                      mathMode === 'inline'
+                        ? 'border-primary bg-primary text-white'
+                        : 'border-border text-text-secondary hover:bg-bg-secondary'
+                    }`}
+                  >
+                    行内公式
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMathMode('block')}
+                    className={`rounded-full border px-3 py-1.5 text-xs font-medium transition ${
+                      mathMode === 'block'
+                        ? 'border-primary bg-primary text-white'
+                        : 'border-border text-text-secondary hover:bg-bg-secondary'
+                    }`}
+                  >
+                    独立公式
+                  </button>
+                </div>
+
+                <div>
+                  <div className="mb-2 text-xs font-medium text-text-secondary">常用模板</div>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {MATH_TEMPLATE_ITEMS.map((item) => (
+                      <button
+                        key={item.label}
+                        type="button"
+                        onClick={() => applyMathTemplate(item)}
+                        className="rounded-xl border border-border px-3 py-2 text-left transition hover:bg-bg-secondary"
+                      >
+                        <div className="text-sm font-medium text-text">{item.label}</div>
+                        <div className="text-xs text-text-muted">{item.description}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-2 block text-xs font-medium text-text-secondary">
+                    公式内容
+                  </label>
+                  <textarea
+                    value={mathValue}
+                    onChange={(e) => setMathValue(e.target.value)}
+                    rows={mathMode === 'block' ? 6 : 3}
+                    spellCheck={false}
+                    className="w-full rounded-xl border border-border bg-white px-3 py-2 font-mono text-sm text-text focus:border-primary focus:outline-none"
+                    placeholder={mathMode === 'inline' ? '例如：E=mc^2' : '例如：\\frac{a}{b}'}
+                  />
+                </div>
+
+                <div className="rounded-xl border border-dashed border-border bg-bg-secondary px-3 py-3">
+                  <div className="mb-1 text-xs font-medium text-text-secondary">插入结果</div>
+                  <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-xs text-text">{mathMode === 'inline' ? `$${mathValue || 'E=mc^2'}$` : `$$\n${mathValue || '\\frac{a}{b}'}\n$$`}</pre>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 border-t border-border px-4 py-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMathEditorOpen(false);
+                    setMathRange(null);
+                  }}
+                  className="rounded-lg border border-border px-3 py-2 text-sm font-medium text-text-secondary transition hover:bg-bg-secondary"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={insertMathExpression}
+                  className="rounded-lg bg-primary px-3 py-2 text-sm font-medium text-white transition hover:bg-primary-hover"
+                >
+                  插入公式
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+
         {slashMenu && filteredSlashItems.length > 0 && (
           <div
             className="absolute left-4 z-40 w-80 rounded-xl border border-border bg-white/95 p-2 shadow-2xl backdrop-blur"
@@ -1081,6 +1296,13 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
               <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-text-muted">常用插入</div>
             </div>
             <div className="grid gap-1 px-2 py-2">
+              <button
+                type="button"
+                onClick={() => openMathEditor('block', ctxMenu.start, ctxMenu.end)}
+                className="rounded-lg px-3 py-2 text-left text-sm text-text transition hover:bg-bg-secondary"
+              >
+                插入公式
+              </button>
               {contextInsertItems.map((item) => (
                 <button
                   key={`ctx-${item.label}`}

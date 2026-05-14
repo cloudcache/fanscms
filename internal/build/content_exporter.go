@@ -809,6 +809,12 @@ func exportContentWithBody(wd string, c render.ContentRecord, body string) error
 		fm["plan_ids"] = c.RequiredPlanSlugs
 	}
 
+	// Keep build output aligned with the editor preview: older content may still
+	// contain malformed table header wrappers like "**| col |**" from prior
+	// editor behavior. Preview already normalizes them; Hugo export must do the
+	// same so full builds render the same structure.
+	body = normalizeExportMarkdown(body)
+
 	// Theme-specific front matter (MetaJSON) — merge AFTER all system keys
 	// are placed so the reserved-key filter cannot accidentally promote a
 	// caller-supplied "title" / "type" / "layout" over the canonical value.
@@ -887,6 +893,31 @@ func normalizeLogicalContentPath(logicalPath, bundleKind string) string {
 	}
 }
 
+func normalizeExportMarkdown(source string) string {
+	return normalizeWrappedTableLines(source)
+}
+
+func normalizeWrappedTableLines(source string) string {
+	lines := strings.Split(source, "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(trimmed, "**|") && strings.HasSuffix(trimmed, "|**"):
+			updated := wrappedBoldTableLineRE.ReplaceAllString(line, "|")
+			updated = wrappedBoldTableLineEndRE.ReplaceAllString(updated, "|")
+			out = append(out, updated)
+		case strings.HasPrefix(trimmed, "__|") && strings.HasSuffix(trimmed, "|__"):
+			updated := wrappedUnderscoreTableLineRE.ReplaceAllString(line, "|")
+			updated = wrappedUnderscoreTableLineEndRE.ReplaceAllString(updated, "|")
+			out = append(out, updated)
+		default:
+			out = append(out, line)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
 // convertPaidMarkers replaces HTML comment paid markers with Hugo shortcodes.
 //
 //	<!-- paid -->  →  {{< paid >}}
@@ -895,8 +926,12 @@ func normalizeLogicalContentPath(logicalPath, bundleKind string) string {
 // Also handles the long form (<!-- paid-content-start/end -->).
 // Hugo shortcodes survive Goldmark rendering without unsafe mode.
 var (
-	paidOpenRE  = regexp.MustCompile(`(?i)<!--\s*(paid(?:_once)?)([^>]*)-->`)
-	paidCloseRE = regexp.MustCompile(`(?i)<!--\s*/(paid(?:_once)?)\s*-->`)
+	wrappedBoldTableLineRE          = regexp.MustCompile(`\*\*\s*\|`)
+	wrappedBoldTableLineEndRE       = regexp.MustCompile(`\|\s*\*\*`)
+	wrappedUnderscoreTableLineRE    = regexp.MustCompile(`__\s*\|`)
+	wrappedUnderscoreTableLineEndRE = regexp.MustCompile(`\|\s*__`)
+	paidOpenRE                      = regexp.MustCompile(`(?i)<!--\s*(paid(?:_once)?)([^>]*)-->`)
+	paidCloseRE                     = regexp.MustCompile(`(?i)<!--\s*/(paid(?:_once)?)\s*-->`)
 )
 
 func convertPaidMarkers(body string) string {

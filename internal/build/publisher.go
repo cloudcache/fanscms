@@ -357,10 +357,6 @@ func (p *BuildPublisher) PublishBuild(ctx context.Context, tenantID uint64, reas
 	if o.gitRepoURL != nil && *o.gitRepoURL != "" {
 		gitMode = "remote"
 	}
-	buildInputMode := BuildInputModeLegacy
-	if o.buildInputMode != nil && strings.TrimSpace(*o.buildInputMode) != "" {
-		buildInputMode = strings.TrimSpace(*o.buildInputMode)
-	}
 	workspaceRevisionID := o.workspaceRevisionID
 	if workspaceRevisionID == nil {
 		revisionID, err := p.resolveActiveWorkspaceRevision(ctx, tenantID)
@@ -377,6 +373,15 @@ func (p *BuildPublisher) PublishBuild(ctx context.Context, tenantID uint64, reas
 			}
 		}
 		workspaceRevisionID = revisionID
+	}
+	buildInputMode := BuildInputModeLegacy
+	if o.buildInputMode != nil && strings.TrimSpace(*o.buildInputMode) != "" {
+		buildInputMode = strings.TrimSpace(*o.buildInputMode)
+	} else if workspaceRevisionID != nil && *workspaceRevisionID > 0 {
+		// Once a tenant has an active workspace revision, live builds should
+		// default to the workspace overlay lane so full rebuilds and single-item
+		// publishes share the same runtime/templates/styles contract.
+		buildInputMode = BuildInputModeOverlay
 	}
 
 	// Create build_jobs record

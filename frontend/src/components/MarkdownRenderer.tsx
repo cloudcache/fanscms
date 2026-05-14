@@ -3,6 +3,8 @@
 import { useMemo, useState, useEffect } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
 import rehypeRaw from 'rehype-raw';
 import PaywallBanner from '@/components/PaywallBanner';
 
@@ -41,9 +43,10 @@ function useRehypeHighlightLite() {
 export default function MarkdownRenderer({ content }: MarkdownRendererProps) {
   const rehypeHighlightLite = useRehypeHighlightLite();
   const rehypePlugins = useMemo(
-    () => (rehypeHighlightLite ? [rehypeRaw, rehypeHighlightLite] : [rehypeRaw]),
+    () => (rehypeHighlightLite ? [rehypeRaw, rehypeKatex, rehypeHighlightLite] : [rehypeRaw, rehypeKatex]),
     [rehypeHighlightLite]
   );
+  const remarkPlugins = useMemo(() => [remarkMath, remarkGfm], []);
   const normalizedContent = useMemo(() => normalizePreviewMarkdown(content), [content]);
 
   // Split content around paywall placeholder
@@ -53,7 +56,7 @@ export default function MarkdownRenderer({ content }: MarkdownRendererProps) {
     return (
       <div className="article-content">
         <ReactMarkdown
-          remarkPlugins={[remarkGfm]}
+          remarkPlugins={remarkPlugins}
           rehypePlugins={rehypePlugins}
         >
           {normalizedContent}
@@ -68,7 +71,7 @@ export default function MarkdownRenderer({ content }: MarkdownRendererProps) {
   return (
     <div className="article-content">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={remarkPlugins}
         rehypePlugins={rehypePlugins}
       >
         {before}
@@ -77,7 +80,7 @@ export default function MarkdownRenderer({ content }: MarkdownRendererProps) {
       {after.trim() && (
         <div className="blur-sm select-none pointer-events-none" aria-hidden>
           <ReactMarkdown
-            remarkPlugins={[remarkGfm]}
+            remarkPlugins={remarkPlugins}
             rehypePlugins={rehypePlugins}
           >
             {after}

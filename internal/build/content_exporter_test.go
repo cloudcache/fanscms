@@ -137,6 +137,51 @@ func TestExportContentWritesRequiredPlanIDsFrontMatter(t *testing.T) {
 	}
 }
 
+func TestExportContentNormalizesWrappedMarkdownTableHeader(t *testing.T) {
+	t.Parallel()
+
+	wd := t.TempDir()
+	contentBase := t.TempDir()
+	blockPath := filepath.Join(contentBase, "blocks", "table.md")
+	if err := os.MkdirAll(filepath.Dir(blockPath), 0o755); err != nil {
+		t.Fatalf("mkdir block dir: %v", err)
+	}
+	body := "**| 列 1 | 列 2 |**\n| --- | --- |\n| 内容 1 | 内容 2 |"
+	if err := os.WriteFile(blockPath, []byte(body), 0o644); err != nil {
+		t.Fatalf("write block: %v", err)
+	}
+
+	record := render.ContentRecord{
+		ID:            77,
+		Title:         "Table",
+		Slug:          "table",
+		Type:          "post",
+		Status:        "published",
+		Language:      "zh",
+		BlockFilePath: filepath.Join("blocks", "table.md"),
+		LogicalPath:   "posts/table/index.md",
+		BundleKind:    "leaf",
+		SectionPath:   "posts",
+	}
+
+	if err := exportContent(wd, contentBase, record); err != nil {
+		t.Fatalf("exportContent: %v", err)
+	}
+
+	target := filepath.Join(wd, "content", "posts", "table", "index.md")
+	exported, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("read exported file: %v", err)
+	}
+	text := string(exported)
+	if strings.Contains(text, "**| 列 1 | 列 2 |**") {
+		t.Fatalf("expected malformed wrapped table line to be normalized:\n%s", text)
+	}
+	if !strings.Contains(text, "| 列 1 | 列 2 |") {
+		t.Fatalf("expected normalized table header to remain:\n%s", text)
+	}
+}
+
 func TestExportToHugoSkipsDuplicatingBaseContentDuringImportExecute(t *testing.T) {
 	t.Parallel()
 
