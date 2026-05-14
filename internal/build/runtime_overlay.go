@@ -351,8 +351,9 @@ func (f *BuildFramework) writeRuntimeOverlayScaffold(plan *BuildWorkspacePlan) e
 	}
 
 	staticFiles := map[string]string{
-		filepath.Join(rootDir, "static", "_cms", "css", "runtime.css"): runtimeCSS,
-		filepath.Join(rootDir, "static", "_cms", "js", "runtime.js"):   runtimeJS,
+		filepath.Join(rootDir, "static", "_cms", "css", "runtime.css"):     runtimeCSS,
+		filepath.Join(rootDir, "static", "_cms", "js", "runtime.js"):       runtimeJS,
+		filepath.Join(rootDir, "static", "assets", "blur-placeholder.svg"): runtimeBlurPlaceholderSVG,
 	}
 	for path, body := range staticFiles {
 		if err := writeFile(path, []byte(body)); err != nil {
@@ -391,6 +392,7 @@ func (f *BuildFramework) writeRuntimeOverlayScaffold(plan *BuildWorkspacePlan) e
 		filepath.Join(rootDir, "themes", "cms-runtime", "data", "cms", "default-copies.yaml"):                    runtimeDefaultCopiesYAML,
 		filepath.Join(rootDir, "themes", "cms-runtime", "i18n", "zh.yaml"):                                       runtimeI18NZH,
 		filepath.Join(rootDir, "themes", "cms-runtime", "i18n", "en.yaml"):                                       runtimeI18NEN,
+		filepath.Join(rootDir, "themes", "cms-runtime", "static", "assets", "blur-placeholder.svg"):              runtimeBlurPlaceholderSVG,
 		filepath.Join(rootDir, "themes", "cms-runtime", "static", "_cms", "css", "auth-shell.css"):               runtimeAuthShellCSS,
 		filepath.Join(rootDir, "themes", "cms-runtime", "static", "_cms", "css", "paywall.css"):                  runtimePaywallCSS,
 		filepath.Join(rootDir, "themes", "cms-runtime", "static", "_cms", "js", "auth-bridge.js"):                runtimeAuthBridgeJS,
@@ -795,6 +797,15 @@ const runtimePaywallCSS = `.cms-runtime-content,.cms-runtime-list,.cms-runtime-h
 const runtimeAuthBridgeJS = `window.__CMS_AUTH__ = window.__CMS_AUTH__ || { managed: true };`
 
 const runtimeGateActionsJS = `window.__CMS_GATE__ = window.__CMS_GATE__ || { managed: true };`
+
+const runtimeBlurPlaceholderSVG = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675" viewBox="0 0 1200 675" fill="none">
+  <rect width="1200" height="675" rx="32" fill="#F3F4F6"/>
+  <rect x="84" y="84" width="1032" height="507" rx="24" fill="#E5E7EB"/>
+  <rect x="132" y="132" width="936" height="411" rx="20" fill="#D1D5DB"/>
+  <path d="M286 446l148-164 126 130 164-188 190 222" stroke="#9CA3AF" stroke-width="34" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="416" cy="238" r="42" fill="#9CA3AF"/>
+</svg>
+`
 
 func ensureCMSRuntimeModuleImport(materializedDir string) error {
 	modulePath := filepath.Join(materializedDir, "config", "_default", "module.yaml")

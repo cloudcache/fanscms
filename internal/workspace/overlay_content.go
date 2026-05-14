@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"cms/pkg/utils"
 	"gopkg.in/yaml.v3"
 )
 
@@ -192,7 +193,7 @@ func (s *Service) SyncOverlayContent(ctx context.Context, revisionID, contentID 
 		}
 	}
 
-	return writeOverlayFrontMatter(targetPath, fm, convertOverlayPaidMarkers(markdown))
+	return writeOverlayFrontMatter(targetPath, fm, convertOverlayPaidMarkers(utils.NormalizeWrappedTableLines(markdown)))
 }
 
 // DeleteOverlayContent removes one content file from source/overlay/content for

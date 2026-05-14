@@ -106,6 +106,84 @@ func TestSyncOverlayContentWritesWorkspaceOverlayFile(t *testing.T) {
 	}
 }
 
+func TestSyncOverlayContentNormalizesWrappedMarkdownTableHeader(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:workspace-overlay-normalize?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	for _, ddl := range []string{
+		`CREATE TABLE tenants (id INTEGER PRIMARY KEY, slug TEXT, deleted_at DATETIME);`,
+		`CREATE TABLE users (id INTEGER PRIMARY KEY, display_name TEXT, avatar_url TEXT);`,
+		`CREATE TABLE contents (
+			id INTEGER PRIMARY KEY,
+			tenant_id INTEGER,
+			uuid TEXT,
+			title TEXT,
+			slug TEXT,
+			type TEXT,
+			excerpt TEXT,
+			cover_image_url TEXT,
+			author_id INTEGER,
+			status TEXT,
+			visibility TEXT,
+			access_policy TEXT,
+			pricing_rule TEXT,
+			language TEXT,
+			layout TEXT,
+			meta_json TEXT,
+			logical_path TEXT,
+			bundle_kind TEXT,
+			section_path TEXT,
+			published_at DATETIME,
+			updated_at DATETIME,
+			deleted_at DATETIME
+		);`,
+		`CREATE TABLE categories (id INTEGER PRIMARY KEY, name TEXT, slug TEXT);`,
+		`CREATE TABLE content_categories (content_id INTEGER, category_id INTEGER);`,
+		`CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT, slug TEXT);`,
+		`CREATE TABLE content_tags (content_id INTEGER, tag_id INTEGER);`,
+	} {
+		if err := db.Exec(ddl).Error; err != nil {
+			t.Fatalf("create table: %v", err)
+		}
+	}
+	mustExec := func(sql string, args ...interface{}) {
+		t.Helper()
+		if err := db.Exec(sql, args...).Error; err != nil {
+			t.Fatalf("exec failed: %v sql=%s", err, sql)
+		}
+	}
+	mustExec(`INSERT INTO tenants (id, slug) VALUES (1, 'alice')`)
+	mustExec(`INSERT INTO users (id, display_name, avatar_url) VALUES (7, 'Alice', '/avatar.png')`)
+	mustExec(`INSERT INTO contents (id, tenant_id, uuid, title, slug, type, author_id, status, visibility, language, layout, logical_path, bundle_kind, section_path, published_at, updated_at)
+		VALUES (11, 1, 'uuid-11', 'Guide', 'guide', 'page', 7, 'published', 'public', 'zh', '', 'docs/guide/index.md', 'leaf', 'docs', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
+
+	tmp := t.TempDir()
+	manager := tenantfs.NewManager(filepath.Join(tmp, "tenants"), filepath.Join(tmp, "themes"))
+	if _, err := manager.EnsureWorkspaceRevisionDirs("alice", 91); err != nil {
+		t.Fatalf("ensure workspace dirs: %v", err)
+	}
+	svc := NewService(db, manager)
+
+	markdown := "**| 列 1 | 列 2 |**\n| --- | --- |\n| 内容 1-1 | 内容 1-2 |\n"
+	if err := svc.SyncOverlayContent(context.Background(), 91, 11, markdown); err != nil {
+		t.Fatalf("sync overlay content: %v", err)
+	}
+
+	target := filepath.Join(manager.WorkspaceSourceDir("alice", 91), "overlay", "content", "docs", "guide", "index.md")
+	body, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("read overlay file: %v", err)
+	}
+	text := string(body)
+	if strings.Contains(text, "**| 列 1 | 列 2 |**") {
+		t.Fatalf("wrapped table header should be normalized, got:\n%s", text)
+	}
+	if !strings.Contains(text, "| 列 1 | 列 2 |") {
+		t.Fatalf("normalized table header missing, got:\n%s", text)
+	}
+}
+
 func TestDeleteOverlayContentRemovesWorkspaceOverlayFile(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open("file:workspace-overlay-delete?mode=memory&cache=shared"), &gorm.Config{})
 	if err != nil {

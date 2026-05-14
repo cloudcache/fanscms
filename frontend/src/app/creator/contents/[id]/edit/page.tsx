@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { api } from '@/lib/api';
-import type { Content, Category, Tag, ContentVersion, VisitorPlan, ApiResponse } from '@/types';
+import type { Content, Category, Tag, ContentVersion, VisitorPlan, ApiResponse, VisualEditorContentProfile } from '@/types';
 import MarkdownEditor from '@/app/admin/contents/[id]/edit/MarkdownEditor';
 import VisualEditorPanel from '@/components/VisualEditorPanel';
 import ContentPreviewCanvas from '@/components/ContentPreviewCanvas';
@@ -114,6 +114,7 @@ export default function CreatorEditContentPage() {
   // Site URL — used by the "访问站点" loop-closing CTA after publish.
   // Resolved once on mount via the tenant info endpoint.
   const [siteURL, setSiteURL] = useState<string>('');
+  const [publicRoutePath, setPublicRoutePath] = useState<string>('');
 
   const [content, setContent] = useState<Content | null>(null);
   const [markdown, setMarkdown] = useState('');
@@ -169,16 +170,30 @@ export default function CreatorEditContentPage() {
   const markdownRef = useRef<HTMLDivElement | null>(null);
   const [focusedSurface, setFocusedSurface] = useState<string>('');
 
+  const resolvePublicContentURL = useCallback(() => {
+    if (!siteURL) return '';
+    const fallbackPath = content?.slug ? `/${content.slug}/` : '/';
+    const routePath = (publicRoutePath || fallbackPath).startsWith('/')
+      ? (publicRoutePath || fallbackPath)
+      : `/${publicRoutePath || fallbackPath}`;
+    try {
+      return new URL(routePath, siteURL.replace(/\/?$/, '/')).toString();
+    } catch {
+      return `${siteURL.replace(/\/$/, '')}${routePath}`;
+    }
+  }, [content?.slug, publicRoutePath, siteURL]);
+
   // Load content
   useEffect(() => {
     let cancelled = false;
     async function loadContent() {
       try {
-        const [contentRes, markdownRes, catRes, tagRes] = await Promise.all([
+        const [contentRes, markdownRes, catRes, tagRes, profileRes] = await Promise.all([
           api.creatorGetContent(id) as Promise<ApiResponse<Content>>,
           api.creatorGetMarkdown(id) as Promise<ApiResponse<{ content: string }>>,
           api.getCategories() as Promise<ApiResponse<Category[]>>,
           api.getTags() as Promise<ApiResponse<Tag[]>>,
+          api.creatorGetContentVisualEditorProfile(id) as Promise<ApiResponse<VisualEditorContentProfile>>,
         ]);
 
         if (cancelled) return;
@@ -201,6 +216,7 @@ export default function CreatorEditContentPage() {
         const md = markdownRes.data?.content || '';
         setMarkdown(md);
         lastSavedMarkdown.current = md;
+        setPublicRoutePath(profileRes.data?.route_path || '');
 
         setCategories(catRes.data || []);
         setTags(tagRes.data || []);
@@ -298,6 +314,8 @@ export default function CreatorEditContentPage() {
       });
       const res = (await api.creatorGetContent(id)) as ApiResponse<Content>;
       setContent(res.data);
+      const profileRes = (await api.creatorGetContentVisualEditorProfile(id)) as ApiResponse<VisualEditorContentProfile>;
+      setPublicRoutePath(profileRes.data?.route_path || '');
     } catch (err) {
       console.error('Failed to update metadata:', err);
     } finally {
@@ -331,6 +349,8 @@ export default function CreatorEditContentPage() {
       }
       const res = (await api.creatorGetContent(id)) as ApiResponse<Content>;
       setContent(res.data);
+      const profileRes = (await api.creatorGetContentVisualEditorProfile(id)) as ApiResponse<VisualEditorContentProfile>;
+      setPublicRoutePath(profileRes.data?.route_path || '');
     } catch (err) {
       console.error('Failed to change status:', err);
     }
@@ -359,11 +379,15 @@ export default function CreatorEditContentPage() {
   };
 
   const refreshContentSnapshot = useCallback(async () => {
-    const res = (await api.creatorGetContent(id)) as ApiResponse<Content>;
+    const [res, profileRes] = await Promise.all([
+      api.creatorGetContent(id) as Promise<ApiResponse<Content>>,
+      api.creatorGetContentVisualEditorProfile(id) as Promise<ApiResponse<VisualEditorContentProfile>>,
+    ]);
     const next = res.data;
     setContent(next);
     setVisibility(next.visibility || 'public');
     setCoverImageUrl(next.cover_image_url || '');
+    setPublicRoutePath(profileRes.data?.route_path || '');
     const meta = parseJSONValue<Record<string, unknown>>(next.meta_json, {});
     setShowTOCEnabled(Boolean(meta?.show_toc));
   }, [id]);
@@ -526,7 +550,7 @@ export default function CreatorEditContentPage() {
             </button>
             {content.status === 'published' && siteURL && (
               <a
-                href={`${siteURL.replace(/\/$/, '')}/${content.slug}/`}
+                href={resolvePublicContentURL()}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg border border-primary text-primary hover:bg-primary/5 transition-colors"

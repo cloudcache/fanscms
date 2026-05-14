@@ -45,6 +45,7 @@ import (
 	"time"
 
 	"cms/internal/render"
+	"cms/pkg/utils"
 	"gopkg.in/yaml.v3"
 )
 
@@ -894,28 +895,7 @@ func normalizeLogicalContentPath(logicalPath, bundleKind string) string {
 }
 
 func normalizeExportMarkdown(source string) string {
-	return normalizeWrappedTableLines(source)
-}
-
-func normalizeWrappedTableLines(source string) string {
-	lines := strings.Split(source, "\n")
-	out := make([]string, 0, len(lines))
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		switch {
-		case strings.HasPrefix(trimmed, "**|") && strings.HasSuffix(trimmed, "|**"):
-			updated := wrappedBoldTableLineRE.ReplaceAllString(line, "|")
-			updated = wrappedBoldTableLineEndRE.ReplaceAllString(updated, "|")
-			out = append(out, updated)
-		case strings.HasPrefix(trimmed, "__|") && strings.HasSuffix(trimmed, "|__"):
-			updated := wrappedUnderscoreTableLineRE.ReplaceAllString(line, "|")
-			updated = wrappedUnderscoreTableLineEndRE.ReplaceAllString(updated, "|")
-			out = append(out, updated)
-		default:
-			out = append(out, line)
-		}
-	}
-	return strings.Join(out, "\n")
+	return utils.NormalizeWrappedTableLines(source)
 }
 
 // convertPaidMarkers replaces HTML comment paid markers with Hugo shortcodes.
@@ -926,12 +906,8 @@ func normalizeWrappedTableLines(source string) string {
 // Also handles the long form (<!-- paid-content-start/end -->).
 // Hugo shortcodes survive Goldmark rendering without unsafe mode.
 var (
-	wrappedBoldTableLineRE          = regexp.MustCompile(`\*\*\s*\|`)
-	wrappedBoldTableLineEndRE       = regexp.MustCompile(`\|\s*\*\*`)
-	wrappedUnderscoreTableLineRE    = regexp.MustCompile(`__\s*\|`)
-	wrappedUnderscoreTableLineEndRE = regexp.MustCompile(`\|\s*__`)
-	paidOpenRE                      = regexp.MustCompile(`(?i)<!--\s*(paid(?:_once)?)([^>]*)-->`)
-	paidCloseRE                     = regexp.MustCompile(`(?i)<!--\s*/(paid(?:_once)?)\s*-->`)
+	paidOpenRE  = regexp.MustCompile(`(?i)<!--\s*(paid(?:_once)?)([^>]*)-->`)
+	paidCloseRE = regexp.MustCompile(`(?i)<!--\s*/(paid(?:_once)?)\s*-->`)
 )
 
 func convertPaidMarkers(body string) string {

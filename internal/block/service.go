@@ -14,6 +14,7 @@ import (
 
 	"cms/internal/plangate"
 	"cms/pkg/storage"
+	"cms/pkg/utils"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -105,6 +106,8 @@ func (s *MarkdownService) GetParsedMarkdown(ctx context.Context, contentID uint6
 // SaveMarkdown validates, persists, and checksums markdown data for a content item.
 // When autoSave is false a new content_version row is created.
 func (s *MarkdownService) SaveMarkdown(ctx context.Context, contentID, editorID uint64, markdown string, autoSave bool) error {
+	markdown = utils.NormalizeWrappedTableLines(markdown)
+
 	var content Content
 	if err := s.db.WithContext(ctx).Select("id", "uuid", "title").First(&content, contentID).Error; err != nil {
 		if err == gorm.ErrRecordNotFound {
