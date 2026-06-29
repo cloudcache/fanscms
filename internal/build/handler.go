@@ -256,10 +256,11 @@ func (h *Handler) AdminTriggerBuild(c *gin.Context) {
 	}
 
 	var req struct {
-		TenantID    uint64   `json:"tenant_id" binding:"required,min=1"`
-		FullRebuild bool     `json:"full_rebuild"`
-		ContentIDs  []uint64 `json:"content_ids"`
-		Reason      string   `json:"reason"`
+		TenantID            uint64   `json:"tenant_id" binding:"required,min=1"`
+		FullRebuild         bool     `json:"full_rebuild"`
+		ContentIDs          []uint64 `json:"content_ids"`
+		Reason              string   `json:"reason"`
+		WorkspaceRevisionID uint64   `json:"workspace_revision_id"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "请求参数无效: "+err.Error())
@@ -279,15 +280,23 @@ func (h *Handler) AdminTriggerBuild(c *gin.Context) {
 
 	reason := strings.TrimSpace(req.Reason)
 	if reason == "" {
-		if req.FullRebuild {
+		if req.WorkspaceRevisionID > 0 {
+			reason = "workspace_publish"
+		} else if req.FullRebuild {
 			reason = "full_rebuild"
 		} else {
 			reason = "manual_sync"
 		}
 	}
 
-	opts := make([]BuildOption, 0, 2)
-	if req.FullRebuild {
+	opts := make([]BuildOption, 0, 3)
+	if req.WorkspaceRevisionID > 0 {
+		opts = append(opts,
+			WithWorkspaceRevision(req.WorkspaceRevisionID),
+			WithBuildInputMode(BuildInputModeOverlay),
+			WithFullRebuild(),
+		)
+	} else if req.FullRebuild {
 		opts = append(opts, WithFullRebuild())
 	} else {
 		contentIDs := req.ContentIDs
@@ -316,8 +325,9 @@ func (h *Handler) AdminTriggerBuild(c *gin.Context) {
 	}
 
 	response.Success(c, gin.H{
-		"status":       "build_queued",
-		"build_job_id": jobID,
+		"status":                "build_queued",
+		"build_job_id":          jobID,
+		"workspace_revision_id": req.WorkspaceRevisionID,
 	})
 }
 
