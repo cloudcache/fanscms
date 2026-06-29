@@ -109,6 +109,54 @@ func TestAtomicSwapCleansExistingOldDir(t *testing.T) {
 	}
 }
 
+func TestAtomicSwapAddsPublicVariantRootCompatibility(t *testing.T) {
+	root := t.TempDir()
+	outputBase := filepath.Join(root, "public")
+	buildRoot := filepath.Join(root, "build")
+	newOutput := filepath.Join(buildRoot, "_output", "@admin")
+	liveDir := filepath.Join(outputBase, "@admin")
+
+	for _, dir := range []string{
+		filepath.Join(newOutput, "public", "posts", "hello"),
+		filepath.Join(newOutput, "protected", "full", "posts", "premium"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(newOutput, "manifest.json"), []byte("manifest"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(newOutput, "public", "index.html"), []byte("home"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(newOutput, "public", "posts", "hello", "index.html"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(newOutput, "protected", "full", "posts", "premium", "index.html"), []byte("premium"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	exec := &Executor{outputBase: outputBase}
+	if err := exec.atomicSwap("admin", buildRoot); err != nil {
+		t.Fatalf("atomicSwap: %v", err)
+	}
+
+	for _, path := range []string{
+		filepath.Join(liveDir, "public", "posts", "hello", "index.html"),
+		filepath.Join(liveDir, "posts", "hello", "index.html"),
+		filepath.Join(liveDir, "protected", "full", "posts", "premium", "index.html"),
+		filepath.Join(liveDir, "manifest.json"),
+	} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("expected published path %s: %v", path, err)
+		}
+	}
+	if body, err := os.ReadFile(filepath.Join(liveDir, "manifest.json")); err != nil || string(body) != "manifest" {
+		t.Fatalf("root manifest should remain intact, body=%q err=%v", body, err)
+	}
+}
+
 func TestMQPayloadToPreFetchedPreservesSourceStructure(t *testing.T) {
 	t.Parallel()
 

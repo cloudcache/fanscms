@@ -606,9 +606,39 @@ func (e *Executor) atomicSwap(slug string, buildOutputRoot string) error {
 		os.Rename(oldDir, liveDir)
 		return fmt.Errorf("move staging to live: %w", err)
 	}
+	if err := ensurePublicVariantRootCompat(liveDir); err != nil {
+		return fmt.Errorf("ensure public variant compatibility: %w", err)
+	}
 
 	// Clean up old
 	os.RemoveAll(oldDir)
+	return nil
+}
+
+func ensurePublicVariantRootCompat(root string) error {
+	publicDir := filepath.Join(root, "public")
+	entries, err := os.ReadDir(publicDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == "" || name == "." || name == ".." {
+			continue
+		}
+		dst := filepath.Join(root, name)
+		if _, statErr := os.Lstat(dst); statErr == nil {
+			continue
+		} else if !os.IsNotExist(statErr) {
+			return statErr
+		}
+		if err := os.Symlink(filepath.Join("public", name), dst); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
