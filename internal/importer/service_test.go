@@ -1098,6 +1098,87 @@ func mustCreateImporterExecutionSchema(t *testing.T, db *gorm.DB) {
 	}
 }
 
+func TestImportOneEntryOverwriteSyncsTaxonomies(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:importer-overwrite-taxonomies?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	mustCreateImporterExecutionSchema(t, db)
+
+	const tenantID uint64 = 21
+	const creatorID uint64 = 210
+	if err := db.Exec(`INSERT INTO tenants (id, creator_id, slug, name, plan, status, language, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+		tenantID, creatorID, "creator-tax", "Creator Tax", "free", "active", "zh").Error; err != nil {
+		t.Fatalf("seed tenant: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO contents (id, uuid, tenant_id, title, slug, author_id, type, status, render_mode, visibility, language, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+		901, "existing-tax", tenantID, "Old", "hello", creatorID, "post", "published", "static", "public", "zh", 1).Error; err != nil {
+		t.Fatalf("seed content: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO categories (id, tenant_id, name, slug, sort_order, created_at) VALUES (?, ?, ?, ?, 0, CURRENT_TIMESTAMP)`,
+		301, tenantID, "Old Category", "old").Error; err != nil {
+		t.Fatalf("seed category: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO content_categories (content_id, category_id) VALUES (?, ?)`, 901, 301).Error; err != nil {
+		t.Fatalf("seed content category: %v", err)
+	}
+
+	tmp := t.TempDir()
+	svc := NewService(db, nil, nil, filepath.Join(tmp, "imports"), filepath.Join(tmp, "content"))
+	job := &ImportJob{CreatedBy: creatorID}
+	entry := importEntry{
+		Title:           "Hello",
+		Slug:            "hello",
+		Type:            "post",
+		Status:          "published",
+		Language:        "zh",
+		Body:            "new body",
+		Categories:      []string{"docs"},
+		FrontMatterTags: []string{"hugo"},
+	}
+
+	action, targetID, _, err := svc.importOneEntry(context.Background(), db, job, tenantID, "overwrite", entry, map[string]string{"docs": "Docs"}, nil)
+	if err != nil {
+		t.Fatalf("import overwrite: %v", err)
+	}
+	if action != "updated" || targetID == nil || *targetID != 901 {
+		t.Fatalf("unexpected import result action=%s targetID=%v", action, targetID)
+	}
+
+	var oldCount int64
+	if err := db.Table("content_categories cc").
+		Joins("JOIN categories c ON c.id = cc.category_id").
+		Where("cc.content_id = ? AND c.slug = ?", 901, "old").
+		Count(&oldCount).Error; err != nil {
+		t.Fatalf("count old category: %v", err)
+	}
+	if oldCount != 0 {
+		t.Fatalf("old category should be replaced, got %d rows", oldCount)
+	}
+
+	var newCount int64
+	if err := db.Table("content_categories cc").
+		Joins("JOIN categories c ON c.id = cc.category_id").
+		Where("cc.content_id = ? AND c.slug = ? AND c.name = ?", 901, "docs", "Docs").
+		Count(&newCount).Error; err != nil {
+		t.Fatalf("count new category: %v", err)
+	}
+	if newCount != 1 {
+		t.Fatalf("expected new category relation, got %d", newCount)
+	}
+
+	var tagCount int64
+	if err := db.Table("content_tags ct").
+		Joins("JOIN tags t ON t.id = ct.tag_id").
+		Where("ct.content_id = ? AND t.slug = ?", 901, "hugo").
+		Count(&tagCount).Error; err != nil {
+		t.Fatalf("count tag: %v", err)
+	}
+	if tagCount != 1 {
+		t.Fatalf("expected new tag relation, got %d", tagCount)
+	}
+}
+
 func TestServiceExecute_FullSiteComplexWorkspacePreservesBaseAndQueuesBuild(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open("file:importer-fullsite-complex?mode=memory&cache=shared"), &gorm.Config{})
 	if err != nil {

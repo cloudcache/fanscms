@@ -1271,6 +1271,9 @@ func (s *Service) importOneEntry(ctx context.Context, tx *gorm.DB, job *ImportJo
 		if err := tx.Unscoped().Model(&contentRow{}).Where("id = ?", existing.ID).Updates(updates).Error; err != nil {
 			return "", nil, nil, err
 		}
+		if err := s.syncEntryTaxonomies(ctx, tx, tenantID, existing.ID, entry, sectionNames); err != nil {
+			return "", nil, nil, err
+		}
 		tid := existing.ID
 		ts := existing.Slug
 		return "updated", &tid, &ts, nil
@@ -1327,8 +1330,23 @@ func (s *Service) importOneEntry(ctx context.Context, tx *gorm.DB, job *ImportJo
 	if err := tx.Create(row).Error; err != nil {
 		return "", nil, nil, err
 	}
+	if err := s.syncEntryTaxonomies(ctx, tx, tenantID, row.ID, entry, sectionNames); err != nil {
+		return "", nil, nil, err
+	}
 
-	// Associate imported categories (from front matter + directory section).
+	tid := row.ID
+	ts := row.Slug
+	return "created", &tid, &ts, nil
+}
+
+func (s *Service) syncEntryTaxonomies(ctx context.Context, tx *gorm.DB, tenantID uint64, contentID uint64, entry importEntry, sectionNames map[string]string) error {
+	if err := tx.WithContext(ctx).Exec("DELETE FROM content_categories WHERE content_id = ?", contentID).Error; err != nil {
+		return err
+	}
+	if err := tx.WithContext(ctx).Exec("DELETE FROM content_tags WHERE content_id = ?", contentID).Error; err != nil {
+		return err
+	}
+
 	if len(entry.Categories) > 0 {
 		for _, catName := range entry.Categories {
 			catSlug := normalizeSlug(catName)
@@ -1349,13 +1367,12 @@ func (s *Service) importOneEntry(ctx context.Context, tx *gorm.DB, job *ImportJo
 				Table("content_categories").
 				Clauses(clause.OnConflict{DoNothing: true}).
 				Create(map[string]interface{}{
-					"content_id":  row.ID,
+					"content_id":  contentID,
 					"category_id": catID,
 				}).Error
 		}
 	}
 
-	// Associate imported tags from front matter.
 	if len(entry.FrontMatterTags) > 0 {
 		for _, tagName := range entry.FrontMatterTags {
 			tagSlug := normalizeSlug(tagName)
@@ -1370,15 +1387,12 @@ func (s *Service) importOneEntry(ctx context.Context, tx *gorm.DB, job *ImportJo
 				Table("content_tags").
 				Clauses(clause.OnConflict{DoNothing: true}).
 				Create(map[string]interface{}{
-					"content_id": row.ID,
+					"content_id": contentID,
 					"tag_id":     tagID,
 				}).Error
 		}
 	}
-
-	tid := row.ID
-	ts := row.Slug
-	return "created", &tid, &ts, nil
+	return nil
 }
 
 func (s *Service) findContentBySlug(ctx context.Context, tx *gorm.DB, tenantID uint64, slug string) (*contentRow, error) {
