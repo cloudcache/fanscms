@@ -1,0 +1,103 @@
+{{ $siteTitle := .Site.Title }}
+{{ $title := cond .IsHome .Site.Title (print .Title " | " .Site.Title)  }}
+{{ $description := "" }}
+{{ $tags := "" }}
+{{ with .Description }} {{ $description = . }} {{ else }} {{ $description = cond .IsPage .Summary (.Site.Params.description | default "") }} {{ end }}
+{{ with .Keywords }} {{ $tags = (delimit . ", ") }} {{ else }} {{ $tags = delimit (.Params.tags | default (slice) ) ", " }} {{ end }}
+{{ $ogType := cond .IsPage "article" "website"}}
+<!DOCTYPE html>
+<head lang="{{ .Site.LanguageCode }}">
+  <meta charset="utf-8" />
+  <meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1" />
+  <meta name="HandheldFriendly" content="True" />
+  <meta name="MobileOptimized" content="320" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark light">
+  <meta name="description" content="{{ $description }}" />
+  <meta name="author" content="{{ (partial "utils/author.html" . ) }}">
+  <meta name="keywords" content="{{ $tags }}">
+  <title>{{ $title }}</title>
+  <link rel="canonical" href="{{ .Permalink }}" />
+  {{ with .OutputFormats.Get "RSS" }}
+    <link
+      href="{{ .RelPermalink }}"
+      rel="alternate"
+      type="application/rss+xml"
+      title="{{ $siteTitle }}"
+    />
+  {{ end }}
+
+  <!-- open graph -->
+  <meta property="og:type" content="{{ $ogType }}" />
+  <meta property="og:description" content="{{ $description }}" />
+  <meta property="og:title" content="{{ .Title }}" />
+  <meta property="og:site_name" content="{{ $siteTitle }}" />
+  <meta property="og:image:type" content="image/jpeg" />
+  <meta property="og:url" content="{{ .Permalink }}" />
+  <meta property="og:locale" content="{{ .Site.LanguageCode }}" />
+
+  {{ if .IsPage }}
+    <meta property="article:published_time" content="{{ (cond .PublishDate.IsZero .Date .PublishDate).Format "2006-01-02"}}" />
+    {{ if not .Lastmod.IsZero }}<meta property="article:modified_time" content="{{ .Lastmod.Format "2006-01-02"}}" />{{ end }}
+    {{ with (.Keywords | default .Params.tags) }} {{ range first 5 . }}
+      <meta property="article:tag" content="{{ . }}" />
+    {{ end }} {{ end }}
+  {{ end }}
+
+
+  <!-- icon meta -->
+
+    <link rel="icon" href="/images/cll-logo.ico">
+
+  
+
+  <!-- Use Hugo Pipes to process the Sass file (convert to CSS, minify, and add a hash) -->
+  {{ $base_style := resources.Get "css/basic.scss" | toCSS }}
+  {{ $main_style := resources.Get "css/main.scss" | toCSS }}
+
+  {{ $CSS := slice $base_style $main_style | resources.Concat "style.css" }}
+
+  {{ if not .Site.IsServer }}
+    {{ $CSS := $CSS | minify | fingerprint }}
+  <link rel="stylesheet" href="{{ $CSS.RelPermalink }}" integrity="{{ $CSS.Data.Integrity }}" rel="preload stylesheet" as="style"/>
+{{ else }}
+  <link rel="stylesheet" href="{{ $CSS.RelPermalink }}" rel="preload stylesheet" as="style"/>
+{{ end }}
+ <script src="/js/jquery-1.9.1.js"></script>
+
+ <script src="/js/jquery-migrate-1.1.0.js"></script>
+   <script src="https://cdn.jsdelivr.net/npm/typed.js@2.0.12"></script>
+
+  <!-- misc -->
+  {{ if not .Site.IsServer }}
+    {{ template "_internal/google_analytics_async.html" . }}
+  {{ end }}
+</head>
+
+<header id="header">
+    <div class="container has-padding nav">
+      <div class="row pang-nav">
+      <button id="navbar-toggler" class="navbar-button" aria-hidden="true">{{ partial "utils/icons" "menu-sharp" }}</button>
+      <div class="navbar-brand">
+        <a class="logo navbar-button" href="{{ .Site.BaseURL }}" title="{{ .Site.Title }}">
+          <svg class="logo-c" focusable="false" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.08 10.86c.05-.33.16-.62.3-.87s.34-.46.59-.62c.24-.15.54-.22.91-.23.23.01.44.05.63.13.2.09.38.21.52.36s.25.33.34.53.13.42.14.64h1.79c-.02-.47-.11-.9-.28-1.29s-.4-.73-.7-1.01-.66-.5-1.08-.66-.88-.23-1.39-.23c-.65 0-1.22.11-1.7.34s-.88.53-1.2.92-.56.84-.71 1.36S8 11.29 8 11.87v.27c0 .58.08 1.12.23 1.64s.39.97.71 1.35.72.69 1.2.91c.48.22 1.05.34 1.7.34.47 0 .91-.08 1.32-.23s.77-.36 1.08-.63.56-.58.74-.94.29-.74.3-1.15h-1.79c-.01.21-.06.4-.15.58s-.21.33-.36.46-.32.23-.52.3c-.19.07-.39.09-.6.1-.36-.01-.66-.08-.89-.23-.25-.16-.45-.37-.59-.62s-.25-.55-.3-.88-.08-.67-.08-1v-.27c0-.35.03-.68.08-1.01zM12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z"></path></svg><span>{{ .Site.Title }}</span>
+        </a>
+      </div>
+      <nav class="navbar" role="navigation">
+        <ul>
+          {{ $currentPage := . }}
+          {{ range .Site.Menus.main }}
+            <li class="nav-bar-item">
+              <a class="nav-link navbar-button" href="{{ .URL | relLangURL }}" title="{{ or .Title .Name }}">
+                <span>{{ .Name | lower }}</span>
+              </a>
+            </li>
+          {{ end }}
+        </ul>
+      </nav>
+     
+      </div>
+ 
+  </div>
+</header>
+

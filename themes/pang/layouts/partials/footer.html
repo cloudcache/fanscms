@@ -1,0 +1,67 @@
+{{ if or .IsHome (and .IsPage (in (slice "网络工程" "合规咨询" "运维托管" "规划实施") .Params.title)) }}
+
+<div class="container has-padding">
+  <div class="bgp join">
+  <h1 class="why-title"><span>如何联系李粮</span></h1>
+    {{ $join := site.GetPage "page" "join" }}
+  {{ with $join }}
+  {{ $content := .Content }}
+    <div class="friends box-shadow">
+      <div class="right-line"></div>
+      <div class="left-line"></div>
+      <div class="position-absolute blue" style="top:2.8125rem;left:0"></div><div class="position-absolute grey" style="top:4.375rem;left:0"></div>
+      <h1>{{ $join.Params.Title}}</h1>
+      <canvas id="contactCanvas" width="300" height="100"></canvas>
+      {{ $join.Content }}
+      <div class="position-absolute blue" style="bottom:8.4375rem;right:0"></div><div class="position-absolute grey" style="bottom:2.5rem;right:0"></div>
+    </div>
+    {{ end }}
+  </div>
+  </div>
+<script>
+        $(document).ready(function() {
+            const phoneNumber = '{{ .Site.Params.author.phone }}';
+            const email = '{{ .Site.Params.author.email }}';
+            const canvas = $('#contactCanvas')[0];
+            const ctx = canvas.getContext('2d');
+
+            ctx.font = '24px Arial';
+            ctx.fillStyle = '#0facf3';
+            const phoneNumberWidth = ctx.measureText(phoneNumber).width;
+            const emailWidth = ctx.measureText(email).width;
+
+            const canvasCenterX = canvas.width / 2;
+            const canvasCenterY = canvas.height / 2;
+
+            ctx.fillText(phoneNumber, canvasCenterX - phoneNumberWidth / 2, canvasCenterY - 12);
+            ctx.fillText(email, canvasCenterX - emailWidth / 2, canvasCenterY + 24);
+        });
+    </script>
+{{ end }}  
+<footer id="footer">
+  <div class="container has-padding is-flex">
+    <ul class="links">
+      {{ range .Site.Menus.footer }}
+      <li>
+        {{ $targetURL := .URL | relURL }}
+        <a {{ if hasPrefix $targetURL "http" }}rel="nofollow" target="_blank"{{ end }} href="{{ .URL | relURL }}" title="{{ or .Title .Name }}">{{ .Name }}</a>
+      </li>
+      {{ end }}
+      <li>
+        <a class="nav-link navbar-button" href="{{ .Site.RSSLink }}" type="application/rss+xml">RSS</a>
+      </li>
+      <li>
+        <a target="_blank" href="https://v7stack.com" title="感谢V7提供的支持">V7Stack为本站提供云服务</a>
+      </li>
+      <li>由chatgpt强力驱动</li>
+      <li> <a class="icp" target="_blank" href="https://beian.miit.gov.cn/">浙ICP备2022016714号-1</a></li>
+    </ul>
+    <div class="copyright">
+      {{ with .Site.Params.copyright }}
+        {{ . | safeHTML }} {{ else }} &copy; {{ now.Format "2006"}} {{ .Site.Title }}
+      {{ end }}
+    </div>
+  </div>
+</footer>
+
+{{ partial "scripts.html" . }}

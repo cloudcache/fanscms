@@ -1,0 +1,25 @@
+{{ $faq := site.GetPage "page" "faq" }}
+{{ with $faq }}
+    {{ $content := .Content }}
+    {{ $questions := findRE "<h1[^>]*>([^<]+)</h1>" $content }}
+    {{ $answers := findRE "<p[^>]*>([^<]+)</p>" $content }}
+    <div class="panel-group faq-block" id="faq-block">
+    <h1 class="why-title"><span>还有一些问题?</span></h1>
+<p class="title_intro">您可能对聘用小弟尚存疑虑,无需担心,我将一一为您解答</p>
+ {{ range $index, $question := $questions }}
+    {{ $answer := index $answers $index }}
+    <div class="panel panel-default">
+        <div class="panel-heading">
+            <a href="#collapse{{ $index }}" data-toggle="collapse" data-parent="#faq-block" class="collapsed" role="button">
+                {{ $question | safeHTML }}
+            </a>
+        </div>
+        <div id="collapse{{ $index }}" class="panel-collapse collapse{{ if eq $index 0 }} in{{ end }}" role="tabpanel" aria-labelledby="heading{{ $index }}">
+            {{ $answer | safeHTML }}
+        </div>
+    </div>
+{{ end }}
+
+
+    </div>
+{{ end }}

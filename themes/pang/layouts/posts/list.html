@@ -1,0 +1,55 @@
+{{ define "main" }}
+<main id="main" class="list">
+    <div class="container has-padding">
+      <div class="post-banner blog-banner">笔记</div>
+    </div>
+  <div class="container has-padding">
+       <h2> {{ partial "breadcrumb.html" . }}</h2>
+    <div class="list">
+{{ $currentSectionPages := where .Site.RegularPages "Section" .Section }}
+{{ $pageSize := site.Params.pageSize.list | default 10 }}
+{{ $paginator := .Paginate $currentSectionPages $pageSize }}
+
+{{ range $paginator.Pages }}
+      <div class="post">
+        <div class="right-line"></div>
+        <div class="left-line"></div>
+        <div class="post-title">
+        <a href="{{ .Permalink}}" class="title">{{ .Title }}</a>
+        <time class="date">发布时间:{{ .PublishDate.Format "2006-01-02" }}</time>
+        </div>
+        <div class="post-meta">
+        {{ with .Params.tags }}
+          <ul class="tags">
+          {{ range . }}
+            <li class="hashed-tag"><a href="{{ "tags/" | absURL }}{{ . | urlize }}">{{ . }}</a></li>
+          {{ end }}  
+          </ul>
+        {{ end }}
+        </div>
+        <div class="post-inner">  
+        {{ if .Params.image }}
+        <p class="post-image fit"><img src="{{ .Params.image | relURL }}" alt="" /></p>
+        {{ else }}
+         <p class="post-placehold fit">此处应该有图片</p>
+        {{ end }}
+        <p class="post-sum">
+        {{ if .Description }}
+        <span><a href="{{ .RelPermalink }}">{{ .Description }}</a>
+        </span>
+        {{ else }}
+        <span><a href="{{ .RelPermalink }}">{{ .Summary |truncate 360 }}</a>
+        </span>
+        {{ end }}
+        <br />
+        <a href="{{ .RelPermalink }}" class="read_more">阅读原文 <svg xmlns="http://www.w3.org/2000/svg" height="24px" viewBox="0 0 24 24" width="24px" fill="#666"><path d="M0 0h24v24H0V0z" fill="none"/><path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6-6-6z"/></svg></a>
+        </p>
+        </div> 
+      </div>
+      {{ end }}
+    </div>
+    {{ partial "pagination.html" . }}
+  </div>
+</main>
+{{ end }}
+
