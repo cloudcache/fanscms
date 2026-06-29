@@ -104,6 +104,7 @@ type importEntry struct {
 	Layout            string
 	Excerpt           string
 	CoverImageURL     string
+	MetaJSON          string
 	// Section is the Hugo content section derived from the source directory
 	// path (e.g. "posts" from content/posts/my-article/index.md).
 	// Empty for root-level pages.
@@ -579,11 +580,47 @@ func parseHugoContentFile(path string, raw string) (importEntry, bool) {
 		Layout:            layout,
 		Excerpt:           excerpt,
 		CoverImageURL:     coverImage,
+		MetaJSON:          importMetaJSON(meta),
 		Section:           section,
 		Categories:        fmCategories,
 		FrontMatterTags:   fmTags,
 		PublishedAt:       publishedAt,
 	}, true
+}
+
+func importMetaJSON(meta map[string]interface{}) string {
+	if len(meta) == 0 {
+		return ""
+	}
+	out := map[string]interface{}{}
+	for k, v := range meta {
+		key := strings.ToLower(strings.TrimSpace(k))
+		if key == "" || isImportControlledFrontMatterKey(key) {
+			continue
+		}
+		out[k] = v
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func isImportControlledFrontMatterKey(key string) bool {
+	switch key {
+	case "title", "slug", "type", "draft", "date", "publishdate", "published", "lastmod",
+		"lang", "language", "layout", "description", "summary",
+		"image", "images", "cover", "featured_image", "thumbnail",
+		"categories", "category", "tags", "tag",
+		"author", "authors", "aliases", "url":
+		return true
+	default:
+		return false
+	}
 }
 
 func inferHugoBundleKind(path string) string {

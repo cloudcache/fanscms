@@ -1249,6 +1249,9 @@ func (s *Service) importOneEntry(ctx context.Context, tx *gorm.DB, job *ImportJo
 		if entry.SourceFrontMatter != "" {
 			updates["source_front_matter"] = entry.SourceFrontMatter
 		}
+		if entry.MetaJSON != "" {
+			updates["meta_json"] = entry.MetaJSON
+		}
 		// Preserve imported metadata fields when non-empty.
 		if entry.Layout != "" {
 			updates["layout"] = entry.Layout
@@ -1312,6 +1315,7 @@ func (s *Service) importOneEntry(ctx context.Context, tx *gorm.DB, job *ImportJo
 		Layout:              entry.Layout,
 		Excerpt:             entry.Excerpt,
 		CoverImageURL:       entry.CoverImageURL,
+		MetaJSON:            nullableString(entry.MetaJSON),
 		SourcePath:          nullableString(entry.SourcePath),
 		LogicalPath:         nullableString(entry.LogicalPath),
 		BundleKind:          nullableString(entry.BundleKind),
@@ -1385,6 +1389,16 @@ func (s *Service) syncEntryTaxonomies(ctx context.Context, tx *gorm.DB, tenantID
 		}
 	}
 	return nil
+}
+
+func (s *Service) syncEntryMetaJSON(ctx context.Context, tx *gorm.DB, contentID uint64, entry importEntry) (bool, error) {
+	if strings.TrimSpace(entry.MetaJSON) == "" {
+		return false, nil
+	}
+	if err := tx.WithContext(ctx).Model(&contentRow{}).Where("id = ?", contentID).Update("meta_json", entry.MetaJSON).Error; err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func insertIgnoreRelation(ctx context.Context, tx *gorm.DB, table, leftColumn string, leftValue uint64, rightColumn string, rightValue uint64) error {
@@ -2050,6 +2064,7 @@ type contentRow struct {
 	Layout              string         `gorm:"column:layout"`
 	Excerpt             string         `gorm:"column:excerpt"`
 	CoverImageURL       string         `gorm:"column:cover_image_url"`
+	MetaJSON            *string        `gorm:"column:meta_json"`
 	SourcePath          *string        `gorm:"column:source_path"`
 	LogicalPath         *string        `gorm:"column:logical_path"`
 	BundleKind          *string        `gorm:"column:bundle_kind"`

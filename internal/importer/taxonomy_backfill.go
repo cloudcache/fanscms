@@ -23,6 +23,7 @@ type TaxonomyBackfillReport struct {
 	Entries         int
 	Matched         int
 	Changed         int
+	MetadataChanged int
 	SkippedExisting int
 	SkippedNoSlug   int
 	SkippedMissing  int
@@ -77,6 +78,7 @@ func (s *Service) BackfillTaxonomiesFromArtifact(ctx context.Context, opts Taxon
 			}
 			report.Matched++
 
+			taxonomyChanged := false
 			if !opts.ReplaceExisting {
 				hasRelations, relErr := contentHasTaxonomyRelations(ctx, db, row.ID)
 				if relErr != nil {
@@ -84,14 +86,28 @@ func (s *Service) BackfillTaxonomiesFromArtifact(ctx context.Context, opts Taxon
 				}
 				if hasRelations {
 					report.SkippedExisting++
-					continue
+				} else {
+					if err := s.syncEntryTaxonomies(ctx, db, opts.TenantID, row.ID, entry, sectionNames); err != nil {
+						return err
+					}
+					taxonomyChanged = true
 				}
+			} else {
+				if err := s.syncEntryTaxonomies(ctx, db, opts.TenantID, row.ID, entry, sectionNames); err != nil {
+					return err
+				}
+				taxonomyChanged = true
 			}
-
-			if err := s.syncEntryTaxonomies(ctx, db, opts.TenantID, row.ID, entry, sectionNames); err != nil {
-				return err
+			metaChanged, metaErr := s.syncEntryMetaJSON(ctx, db, row.ID, entry)
+			if metaErr != nil {
+				return metaErr
 			}
-			report.Changed++
+			if metaChanged {
+				report.MetadataChanged++
+			}
+			if taxonomyChanged || metaChanged {
+				report.Changed++
+			}
 		}
 		if opts.DryRun {
 			return errDryRunTaxonomyBackfill

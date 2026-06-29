@@ -52,12 +52,13 @@ func main() {
 	}
 
 	fmt.Printf(
-		"import-taxonomy-backfill tenant=%d artifact=%d entries=%d matched=%d changed=%d skipped_existing=%d skipped_missing=%d skipped_no_slug=%d dry_run=%t replace_existing=%t\n",
+		"import-taxonomy-backfill tenant=%d artifact=%d entries=%d matched=%d changed=%d metadata_changed=%d skipped_existing=%d skipped_missing=%d skipped_no_slug=%d dry_run=%t replace_existing=%t\n",
 		report.TenantID,
 		report.ArtifactID,
 		report.Entries,
 		report.Matched,
 		report.Changed,
+		report.MetadataChanged,
 		report.SkippedExisting,
 		report.SkippedMissing,
 		report.SkippedNoSlug,

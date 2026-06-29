@@ -58,6 +58,7 @@ func TestParseHugoArchive_MultiLanguage(t *testing.T) {
 title: "你好"
 slug: "ni-hao"
 lang: "zh-CN"
+weight: 7
 ---
 hello zh
 `,
@@ -83,6 +84,15 @@ hello en
 	}
 	if got.LanguageCounts["zh-cn"] != 1 || got.LanguageCounts["en"] != 1 {
 		t.Fatalf("language counts = %#v, want zh-cn=1 en=1", got.LanguageCounts)
+	}
+	weightPreserved := false
+	for _, entry := range got.Entries {
+		if entry.Slug == "ni-hao" && strings.Contains(entry.MetaJSON, `"weight":7`) {
+			weightPreserved = true
+		}
+	}
+	if !weightPreserved {
+		t.Fatalf("expected Hugo weight preserved in meta_json, entries=%#v", got.Entries)
 	}
 }
 
@@ -953,6 +963,7 @@ func mustCreateImporterExecutionSchema(t *testing.T, db *gorm.DB) {
 			layout TEXT,
 			excerpt TEXT,
 			cover_image_url TEXT,
+			meta_json TEXT,
 			source_path TEXT,
 			logical_path TEXT,
 			bundle_kind TEXT,
@@ -1204,6 +1215,7 @@ func TestBackfillTaxonomiesFromArtifact(t *testing.T) {
 		"content/posts/hello.md": `---
 title: "Hello"
 slug: "hello"
+weight: 42
 tags: ["hugo", "cms"]
 ---
 hello body
@@ -1239,6 +1251,13 @@ hello body
 	if hasRelations {
 		t.Fatalf("dry-run should not persist taxonomy relations")
 	}
+	var dryMeta string
+	if err := db.Raw(`SELECT COALESCE(meta_json, '') FROM contents WHERE id = ?`, 902).Scan(&dryMeta).Error; err != nil {
+		t.Fatalf("query dry-run meta_json: %v", err)
+	}
+	if dryMeta != "" {
+		t.Fatalf("dry-run should not persist meta_json, got %s", dryMeta)
+	}
 
 	report, err = svc.BackfillTaxonomiesFromArtifact(context.Background(), TaxonomyBackfillOptions{
 		TenantID:   tenantID,
@@ -1249,6 +1268,9 @@ hello body
 	}
 	if report.Changed != 1 || report.Matched != 1 {
 		t.Fatalf("unexpected report: %#v", report)
+	}
+	if report.MetadataChanged != 1 {
+		t.Fatalf("metadata changed = %d, want 1", report.MetadataChanged)
 	}
 
 	var catCount int64
@@ -1271,6 +1293,14 @@ hello body
 	}
 	if tagCount != 2 {
 		t.Fatalf("expected two tag relations, got %d", tagCount)
+	}
+
+	var metaJSON string
+	if err := db.Raw(`SELECT COALESCE(meta_json, '') FROM contents WHERE id = ?`, 902).Scan(&metaJSON).Error; err != nil {
+		t.Fatalf("query meta_json: %v", err)
+	}
+	if !strings.Contains(metaJSON, `"weight":42`) {
+		t.Fatalf("expected imported weight in meta_json, got %s", metaJSON)
 	}
 }
 
