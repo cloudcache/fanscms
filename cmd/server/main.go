@@ -14,9 +14,9 @@ import (
 	"cms/internal/block"
 	"cms/internal/build"
 	"cms/internal/caddy"
+	"cms/internal/collab"
 	"cms/internal/comment"
 	appconfig "cms/internal/config"
-	"cms/internal/collab"
 	"cms/internal/content"
 	"cms/internal/creator"
 	"cms/internal/curation"
@@ -351,13 +351,17 @@ func main() {
 		if buildPublisher == nil {
 			return
 		}
-		opts := []build.BuildOption{
-			build.WithContentIDs(contentIDs),
+		opts := make([]build.BuildOption, 0, 3)
+		if len(contentIDs) > 0 {
+			opts = append(opts, build.WithContentIDs(contentIDs))
+		} else {
+			opts = append(opts, build.WithFullRebuild())
 		}
 		if revisionID != nil && *revisionID > 0 {
 			opts = append(opts,
 				build.WithWorkspaceRevision(*revisionID),
 				build.WithBuildInputMode(build.BuildInputModeOverlay),
+				build.WithFullRebuild(),
 			)
 		}
 		buildPublisher.PublishBuild(ctx, tenantID, reason, opts...)

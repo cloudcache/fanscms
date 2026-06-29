@@ -140,7 +140,7 @@ func (h *MarkdownHandler) SaveMarkdown(c *gin.Context) {
 				if rev != nil {
 					revisionID = &rev.ID
 				}
-				h.publishBuild(c.Request.Context(), row.TenantID, "markdown_save", []uint64{contentID}, revisionID)
+				h.publishBuild(c.Request.Context(), row.TenantID, "markdown_save", nil, revisionID)
 			}
 		}
 	}

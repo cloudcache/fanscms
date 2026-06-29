@@ -348,3 +348,43 @@ func TestPublishBuildFullRebuildAllowsExplicitWorkspaceRevision(t *testing.T) {
 		t.Fatalf("workspace_revision_id = %#v, want 10", row.WorkspaceRevisionID)
 	}
 }
+
+func TestPublishBuildFullRebuildAllowsOlderRevisionContent(t *testing.T) {
+	t.Parallel()
+
+	db, err := gorm.Open(sqlite.Open("file:publisher-older-workspace?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	mustCreatePublisherWorkspaceSchema(t, db)
+	if err := db.Exec(`CREATE TABLE contents (
+		id INTEGER PRIMARY KEY,
+		tenant_id INTEGER,
+		title TEXT,
+		slug TEXT,
+		status TEXT,
+		workspace_revision_id INTEGER,
+		updated_at DATETIME,
+		deleted_at DATETIME
+	);`).Error; err != nil {
+		t.Fatalf("create contents: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO tenant_site_workspaces (id, tenant_id, mode, source_type, active_revision_id, workspace_status)
+		VALUES (1, 1, 'managed_theme', 'platform_theme', 10, 'active')`).Error; err != nil {
+		t.Fatalf("seed workspace: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO tenant_workspace_revisions (id, workspace_id, tenant_id, revision_no, parent_revision_id, source, storage_path, status, created_at)
+		VALUES (9, 1, 1, 7, NULL, 'editor', '/tmp/rev9', 'archived', CURRENT_TIMESTAMP),
+		       (10, 1, 1, 8, 9, 'editor', '/tmp/rev10', 'published', CURRENT_TIMESTAMP)`).Error; err != nil {
+		t.Fatalf("seed revisions: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO contents (id, tenant_id, title, slug, status, workspace_revision_id, updated_at)
+		VALUES (15, 1, 'Old', 'old-post', 'published', 9, CURRENT_TIMESTAMP)`).Error; err != nil {
+		t.Fatalf("seed content: %v", err)
+	}
+
+	publisher := NewBuildPublisher(db, nil)
+	if _, err := publisher.PublishBuild(context.Background(), 1, "full_rebuild", WithFullRebuild()); err != nil {
+		t.Fatalf("PublishBuild should allow older revision content: %v", err)
+	}
+}

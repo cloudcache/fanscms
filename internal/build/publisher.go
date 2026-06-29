@@ -704,15 +704,17 @@ func (p *BuildPublisher) validateFullRebuildWorkspaceFreshness(ctx context.Conte
 	err = p.db.WithContext(ctx).Raw(`
 		SELECT c.id, c.slug, c.workspace_revision_id, COALESCE(r.status, '') AS revision_status
 		FROM contents c
-		LEFT JOIN tenant_workspace_revisions r ON r.id = c.workspace_revision_id
+		JOIN tenant_workspace_revisions r ON r.id = c.workspace_revision_id
+		JOIN tenant_workspace_revisions active ON active.id = ? AND active.workspace_id = r.workspace_id
 		WHERE c.tenant_id = ?
 		  AND c.status = 'published'
 		  AND c.deleted_at IS NULL
 		  AND c.workspace_revision_id IS NOT NULL
 		  AND c.workspace_revision_id NOT IN ?
+		  AND r.revision_no > active.revision_no
 		ORDER BY c.updated_at DESC, c.id DESC
 		LIMIT 5
-	`, tenantID, revisionIDs).Scan(&rows).Error
+	`, activeRevisionID, tenantID, revisionIDs).Scan(&rows).Error
 	if err != nil {
 		if isMissingContentTableErr(err) || isMissingWorkspaceRevisionTableErr(err) {
 			return nil

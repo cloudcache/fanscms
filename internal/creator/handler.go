@@ -531,16 +531,11 @@ func (h *CreatorHandler) UpdateMyContent(c *gin.Context) {
 	// Rebuild if the content is already published — meta changes (title, slug,
 	// visibility, etc.) must be reflected in the static output.
 	if ct.Status == "published" && h.buildPublisher != nil {
-		opts := []build.BuildOption{build.WithContentIDs([]uint64{ct.ID})}
+		var revisionID *uint64
 		if rev != nil {
-			opts = append(opts,
-				build.WithWorkspaceRevision(rev.ID),
-				build.WithBuildInputMode(build.BuildInputModeOverlay),
-			)
+			revisionID = &rev.ID
 		}
-		if _, err := h.buildPublisher.PublishBuild(c.Request.Context(), ct.TenantID, "content_update", opts...); err != nil {
-			log.Printf("[creator] build enqueue failed: tenant=%d reason=content_update err=%v", ct.TenantID, err)
-		}
+		h.publishWorkspaceBuild(c, ct.TenantID, "content_update", revisionID, build.WithFullRebuild())
 	}
 
 	response.Success(c, ct)
@@ -620,7 +615,7 @@ func (h *CreatorHandler) UpdateMyContentStatus(c *gin.Context) {
 		if wasPublished && !isPublished {
 			h.publishWorkspaceBuild(c, ct.TenantID, "unpublish", revisionID, build.WithFullRebuild())
 		} else {
-			h.publishWorkspaceBuild(c, ct.TenantID, "publish", revisionID, build.WithContentIDs([]uint64{ct.ID}))
+			h.publishWorkspaceBuild(c, ct.TenantID, "publish", revisionID, build.WithFullRebuild())
 		}
 	}
 
@@ -771,7 +766,7 @@ func (h *CreatorHandler) RollbackMyContent(c *gin.Context) {
 		if rev != nil {
 			revisionID = &rev.ID
 		}
-		h.publishWorkspaceBuild(c, ct.TenantID, "content_rollback", revisionID, build.WithContentIDs([]uint64{ct.ID}))
+		h.publishWorkspaceBuild(c, ct.TenantID, "content_rollback", revisionID, build.WithFullRebuild())
 	}
 
 	response.Success(c, ct)
@@ -919,19 +914,14 @@ func (h *CreatorHandler) SaveMyMarkdown(c *gin.Context) {
 		}
 	}
 
-	// Trigger incremental build on explicit save (not auto_save) when published.
+	// Trigger a publish build on explicit save (not auto_save) when published.
 	// Auto-saves are too frequent to build on every keystroke.
 	if !req.AutoSave && ct.Status == "published" && h.buildPublisher != nil {
-		opts := []build.BuildOption{build.WithContentIDs([]uint64{ct.ID})}
+		var revisionID *uint64
 		if rev != nil {
-			opts = append(opts,
-				build.WithWorkspaceRevision(rev.ID),
-				build.WithBuildInputMode(build.BuildInputModeOverlay),
-			)
+			revisionID = &rev.ID
 		}
-		if _, err := h.buildPublisher.PublishBuild(c.Request.Context(), ct.TenantID, "markdown_save", opts...); err != nil {
-			log.Printf("[creator] build enqueue failed: tenant=%d reason=markdown_save err=%v", ct.TenantID, err)
-		}
+		h.publishWorkspaceBuild(c, ct.TenantID, "markdown_save", revisionID, build.WithFullRebuild())
 	}
 
 	response.Success(c, nil)
@@ -998,7 +988,7 @@ func (h *CreatorHandler) updateMyVisualEditorFrontMatterComponent(c *gin.Context
 		if rev != nil {
 			revisionID = &rev.ID
 		}
-		h.publishWorkspaceBuild(c, ct.TenantID, "visual_editor_component_save", revisionID, build.WithContentIDs([]uint64{ct.ID}))
+		h.publishWorkspaceBuild(c, ct.TenantID, "visual_editor_component_save", revisionID, build.WithFullRebuild())
 	}
 	h.respondVisualEditorProfile(c, ct)
 }
@@ -1045,7 +1035,7 @@ func (h *CreatorHandler) updateMyVisualEditorMarkdownComponent(c *gin.Context, c
 		if rev != nil {
 			revisionID = &rev.ID
 		}
-		h.publishWorkspaceBuild(c, ct.TenantID, "visual_editor_markdown_save", revisionID, build.WithContentIDs([]uint64{ct.ID}))
+		h.publishWorkspaceBuild(c, ct.TenantID, "visual_editor_markdown_save", revisionID, build.WithFullRebuild())
 	}
 	h.respondVisualEditorProfile(c, ct)
 }
@@ -1074,6 +1064,7 @@ func (h *CreatorHandler) publishWorkspaceBuild(c *gin.Context, tenantID uint64, 
 		opts = append(opts,
 			build.WithWorkspaceRevision(*revisionID),
 			build.WithBuildInputMode(build.BuildInputModeOverlay),
+			build.WithFullRebuild(),
 		)
 	}
 	if _, err := h.buildPublisher.PublishBuild(c.Request.Context(), tenantID, reason, opts...); err != nil {
@@ -1311,6 +1302,7 @@ func (h *CreatorHandler) ListInvitations(c *gin.Context) {
 // canAccessContent enforces the per-tenant write split (report 11 §B):
 //   - owner / admin / editor (member or platform) → any content in the tenant;
 //   - author → only own content.
+//
 // Tenant isolation is already guaranteed upstream (GetByUUIDForTenant), so this
 // only decides the owner-vs-author authority within the resolved tenant.
 func (h *CreatorHandler) canAccessContent(c *gin.Context, ct *content.Content, userID uint64) bool {
@@ -1463,7 +1455,7 @@ func (h *CreatorHandler) BatchUpdateMyContentStatus(c *gin.Context) {
 		if rev != nil {
 			revisionID = &rev.ID
 		}
-		h.publishWorkspaceBuild(c, tenantID, "batch_publish", revisionID, build.WithContentIDs(publishedIDs))
+		h.publishWorkspaceBuild(c, tenantID, "batch_publish", revisionID, build.WithFullRebuild())
 	}
 	// Full rebuild when moving content OUT of published state (draft/hidden/archived/scheduled)
 	// so that stale single-page files are removed from the static output via atomic swap.

@@ -320,14 +320,11 @@ func (h *ContentHandler) UpdateContent(c *gin.Context) {
 	}
 
 	if content.Status == "published" && h.buildPublisher != nil {
-		opts := []build.BuildOption{build.WithContentIDs([]uint64{content.ID})}
+		var revisionID *uint64
 		if rev != nil {
-			opts = append(opts,
-				build.WithWorkspaceRevision(rev.ID),
-				build.WithBuildInputMode(build.BuildInputModeOverlay),
-			)
+			revisionID = &rev.ID
 		}
-		h.buildPublisher.PublishBuild(c.Request.Context(), content.TenantID, "content_update", opts...)
+		h.publishWorkspaceBuild(c, content.TenantID, "content_update", revisionID, build.WithFullRebuild())
 	}
 
 	response.Success(c, content)
@@ -389,7 +386,7 @@ func (h *ContentHandler) UpdateContentStatus(c *gin.Context) {
 		if wasPublished && !isPublished {
 			h.publishWorkspaceBuild(c, content.TenantID, "unpublish", revisionID, build.WithFullRebuild())
 		} else {
-			h.publishWorkspaceBuild(c, content.TenantID, "publish", revisionID, build.WithContentIDs([]uint64{content.ID}))
+			h.publishWorkspaceBuild(c, content.TenantID, "publish", revisionID, build.WithFullRebuild())
 		}
 	}
 
@@ -494,7 +491,7 @@ func (h *ContentHandler) BatchUpdateContentStatus(c *gin.Context) {
 			if anyUnpublished {
 				h.publishWorkspaceBuild(c, tenantID, "batch_unpublish", revisionID, build.WithFullRebuild())
 			} else {
-				h.publishWorkspaceBuild(c, tenantID, "batch_publish", revisionID, build.WithContentIDs(contentIDs))
+				h.publishWorkspaceBuild(c, tenantID, "batch_publish", revisionID, build.WithFullRebuild())
 			}
 		}
 	}
@@ -713,7 +710,7 @@ func (h *ContentHandler) RollbackVersion(c *gin.Context) {
 		if rev != nil {
 			revisionID = &rev.ID
 		}
-		h.publishWorkspaceBuild(c, content.TenantID, "content_rollback", revisionID, build.WithContentIDs([]uint64{content.ID}))
+		h.publishWorkspaceBuild(c, content.TenantID, "content_rollback", revisionID, build.WithFullRebuild())
 	}
 
 	response.Success(c, content)
@@ -848,7 +845,7 @@ func (h *ContentHandler) updateVisualEditorFrontMatterComponent(c *gin.Context, 
 		if rev != nil {
 			revisionID = &rev.ID
 		}
-		h.publishWorkspaceBuild(c, content.TenantID, "visual_editor_component_save", revisionID, build.WithContentIDs([]uint64{content.ID}))
+		h.publishWorkspaceBuild(c, content.TenantID, "visual_editor_component_save", revisionID, build.WithFullRebuild())
 	}
 	h.respondVisualEditorProfile(c, content)
 }
@@ -895,7 +892,7 @@ func (h *ContentHandler) updateVisualEditorMarkdownComponent(c *gin.Context, con
 		if rev != nil {
 			revisionID = &rev.ID
 		}
-		h.publishWorkspaceBuild(c, content.TenantID, "visual_editor_markdown_save", revisionID, build.WithContentIDs([]uint64{content.ID}))
+		h.publishWorkspaceBuild(c, content.TenantID, "visual_editor_markdown_save", revisionID, build.WithFullRebuild())
 	}
 	h.respondVisualEditorProfile(c, content)
 }
@@ -924,6 +921,7 @@ func (h *ContentHandler) publishWorkspaceBuild(c *gin.Context, tenantID uint64, 
 		opts = append(opts,
 			build.WithWorkspaceRevision(*revisionID),
 			build.WithBuildInputMode(build.BuildInputModeOverlay),
+			build.WithFullRebuild(),
 		)
 	}
 	h.buildPublisher.PublishBuild(c.Request.Context(), tenantID, reason, opts...)
