@@ -205,8 +205,8 @@ func TestPatchThemeCompat_TaxonomyAndPagerCurrent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PatchThemeCompat: %v", err)
 	}
-	if len(report.PatchesApplied) != 2 {
-		t.Fatalf("PatchesApplied = %d, want 2: %+v", len(report.PatchesApplied), report.PatchesApplied)
+	if len(report.PatchesApplied) != 3 {
+		t.Fatalf("PatchesApplied = %d, want 3: %+v", len(report.PatchesApplied), report.PatchesApplied)
 	}
 
 	listPatched, _ := os.ReadFile(filepath.Join(listDir, "list.html"))
@@ -214,8 +214,49 @@ func TestPatchThemeCompat_TaxonomyAndPagerCurrent(t *testing.T) {
 		t.Fatalf("unexpected list patch:\n%s", listPatched)
 	}
 	pagerPatched, _ := os.ReadFile(filepath.Join(layoutsDir, "pagination.html"))
-	if strings.Contains(string(pagerPatched), ".IsCurrent") || !strings.Contains(string(pagerPatched), `eq .PageNumber $.PageNumber`) {
+	if strings.Contains(string(pagerPatched), ".IsCurrent") ||
+		strings.Contains(string(pagerPatched), ".Number") ||
+		!strings.Contains(string(pagerPatched), `eq .PageNumber $.PageNumber`) {
 		t.Fatalf("unexpected pager patch:\n%s", pagerPatched)
+	}
+}
+
+func TestPatchThemeCompat_PagerNumberAndGetPageRootPath(t *testing.T) {
+	workDir := t.TempDir()
+	themeName := "mixed-theme"
+	layoutsDir := filepath.Join(workDir, "themes", themeName, "layouts", "partials")
+	if err := os.MkdirAll(layoutsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	tmpl := `{{ range .Pagers }}{{ .Number }}{{ end }}
+{{ $faq := site.GetPage "page" "bgp" }}`
+	if err := os.WriteFile(filepath.Join(layoutsDir, "legacy.html"), []byte(tmpl), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := PatchThemeCompat(PatchThemeCompatOptions{
+		WorkDir:   workDir,
+		ThemeName: themeName,
+	})
+	if err != nil {
+		t.Fatalf("PatchThemeCompat: %v", err)
+	}
+	if len(report.PatchesApplied) != 2 {
+		t.Fatalf("PatchesApplied = %d, want 2", len(report.PatchesApplied))
+	}
+
+	patched, _ := os.ReadFile(filepath.Join(layoutsDir, "legacy.html"))
+	content := string(patched)
+	for _, old := range []string{".Number", `site.GetPage "page" "bgp"`} {
+		if strings.Contains(content, old) {
+			t.Fatalf("patched file still contains %s:\n%s", old, content)
+		}
+	}
+	for _, want := range []string{".PageNumber", `site.GetPage "/bgp"`} {
+		if !strings.Contains(content, want) {
+			t.Fatalf("patched file missing %s:\n%s", want, content)
+		}
 	}
 }
 
@@ -255,9 +296,43 @@ func TestPatchThemeCompat_PlatformDocsFixture(t *testing.T) {
 			t.Fatalf("read patched %s: %v", rel, err)
 		}
 		text := string(body)
-		if strings.Contains(text, ".Taxonomy") || strings.Contains(text, ".IsCurrent") {
+		if strings.Contains(text, ".Taxonomy") || strings.Contains(text, ".IsCurrent") || strings.Contains(text, ".Number") {
 			t.Fatalf("platform-docs fixture still has legacy fields in %s:\n%s", rel, text)
 		}
+	}
+}
+
+func TestPatchThemeCompatForBuildErrorAppliesGetPageAmbiguityRule(t *testing.T) {
+	workDir := t.TempDir()
+	themeName := "pang"
+	layoutsDir := filepath.Join(workDir, "themes", themeName, "layouts", "status")
+	if err := os.MkdirAll(layoutsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	tmpl := `{{ $faq := site.GetPage "page" "bgp" }}`
+	if err := os.WriteFile(filepath.Join(layoutsDir, "network.html"), []byte(tmpl), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := PatchThemeCompatForBuildError(PatchThemeCompatOptions{
+		WorkDir:   workDir,
+		ThemeName: themeName,
+	}, `error calling GetPage: page reference "bgp" is ambiguous`)
+	if err != nil {
+		t.Fatalf("PatchThemeCompatForBuildError: %v", err)
+	}
+	if len(report.PatchesApplied) != 1 {
+		t.Fatalf("PatchesApplied = %d, want 1", len(report.PatchesApplied))
+	}
+	if report.PatchesApplied[0].PatchID != "site-getpage-page-root-path" {
+		t.Fatalf("PatchID = %q, want site-getpage-page-root-path", report.PatchesApplied[0].PatchID)
+	}
+
+	patched, _ := os.ReadFile(filepath.Join(layoutsDir, "network.html"))
+	content := string(patched)
+	if strings.Contains(content, `site.GetPage "page" "bgp"`) || !strings.Contains(content, `site.GetPage "/bgp"`) {
+		t.Fatalf("GetPage lookup was not repaired:\n%s", content)
 	}
 }
 

@@ -255,6 +255,33 @@ var knownPatches = []ThemeCompatPatch{
 		),
 	},
 	{
+		// Older pager templates may render each pager's .Number. Hugo's pager
+		// page objects expose .PageNumber in current releases.
+		ID:          "pager-number-page-number",
+		Description: "Replace pager .Number with .PageNumber",
+		Source:      "Hugo pager API: page objects expose PageNumber",
+		Risk:        "low",
+		Pattern:     regexp.MustCompile(`{{-?\s*\.\s*Number\s*-?}}`),
+		Replacement: `{{ .PageNumber }}`,
+		ErrorPattern: regexp.MustCompile(
+			`(?i)(can't evaluate field Number|\.Number)`,
+		),
+	},
+	{
+		// Older Hugo themes often used site.GetPage "page" "slug". With
+		// branch bundles and duplicate slugs, current Hugo can treat that
+		// reference as ambiguous. A leading slash keeps root content pages exact.
+		ID:          "site-getpage-page-root-path",
+		Description: `Replace site.GetPage "page" "slug" with absolute root page paths`,
+		Source:      "Hugo page lookup: absolute paths avoid ambiguous page references",
+		Risk:        "medium",
+		Pattern:     regexp.MustCompile(`site\s*\.\s*GetPage\s+"page"\s+"([^"/]+)"`),
+		Replacement: `site.GetPage "/${1}"`,
+		ErrorPattern: regexp.MustCompile(
+			`(?i)(page reference .* ambiguous|error calling GetPage|site\.GetPage)`,
+		),
+	},
+	{
 		// CMS exports per-page author as a string for PaperMod compatibility.
 		// Themes that expect an object can read the flat alias instead.
 		ID:          "params-author-avatar",
