@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS `users` (
     `last_login_at`       DATETIME        NULL DEFAULT NULL,
     `login_fail_count`    TINYINT         NOT NULL DEFAULT 0,
     `locked_until`        DATETIME        NULL DEFAULT NULL,
+    `token_version`       INT UNSIGNED    NOT NULL DEFAULT 0 COMMENT 'bumped on password change/reset to revoke refresh tokens',
     `created_at`          DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
     `updated_at`          DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     `deleted_at`          DATETIME        NULL DEFAULT NULL,
@@ -39,6 +40,22 @@ CREATE TABLE IF NOT EXISTS `users` (
     UNIQUE KEY `uk_users_email` (`email`),
     INDEX `idx_users_email` (`email`),
     INDEX `idx_users_status` (`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- 1b. password_reset_tokens (forgot-password flow)
+-- ─────────────────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS `password_reset_tokens` (
+    `id`         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `user_id`    BIGINT          NOT NULL,
+    `token_hash` CHAR(64)        NOT NULL COMMENT 'sha256 hex of the emailed token',
+    `expires_at` DATETIME        NOT NULL,
+    `used_at`    DATETIME        NULL DEFAULT NULL,
+    `created_at` DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_prt_token` (`token_hash`),
+    INDEX `idx_prt_user` (`user_id`),
+    CONSTRAINT `fk_prt_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ─────────────────────────────────────────────────────────────────────────────
@@ -110,7 +127,7 @@ CREATE TABLE IF NOT EXISTS `subscription_products` (
     `name`          VARCHAR(255)    NOT NULL,
     `description`   TEXT            NULL,
     `type`          ENUM('one_time','recurring') NOT NULL,
-    `price`         DECIMAL(10,2)   NOT NULL,
+    `price`         BIGINT          NOT NULL,
     `currency`      VARCHAR(8)      NOT NULL DEFAULT 'CNY',
     `duration_days` INT             NULL DEFAULT NULL,
     `billing_cycle` ENUM('monthly','quarterly','yearly') NULL DEFAULT NULL,
@@ -132,7 +149,7 @@ CREATE TABLE IF NOT EXISTS `orders` (
     `user_id`          BIGINT          NOT NULL,
     `tenant_id`        BIGINT UNSIGNED NULL DEFAULT NULL,
     `product_id`       INT             NOT NULL,
-    `amount`           DECIMAL(10,2)   NOT NULL,
+    `amount`           BIGINT          NOT NULL,
     `currency`         VARCHAR(8)      NOT NULL DEFAULT 'CNY',
     `status`           ENUM('pending','paid','failed','refunded','cancelled') NOT NULL DEFAULT 'pending',
     `payment_channel`  VARCHAR(64)     NULL DEFAULT NULL,
@@ -257,7 +274,7 @@ CREATE TABLE IF NOT EXISTS `contents` (
     `admin_note`      TEXT            NULL COMMENT '管理员隐藏/关闭理由 (创作者可见)',
     `access_policy`   JSON            NULL,
     `pricing_rule`    JSON            NULL,
-    `single_price`    DECIMAL(10,2)   DEFAULT NULL,
+    `single_price`    BIGINT          DEFAULT NULL,
     `single_currency` VARCHAR(8)      DEFAULT 'CNY',
     `block_file_path` VARCHAR(512)    NULL DEFAULT NULL,
     `content_hash`    VARCHAR(64)     NULL DEFAULT NULL,
@@ -336,6 +353,71 @@ CREATE TABLE IF NOT EXISTS `content_tags` (
     PRIMARY KEY (`content_id`, `tag_id`),
     CONSTRAINT `fk_content_tags_content` FOREIGN KEY (`content_id`) REFERENCES `contents` (`id`) ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT `fk_content_tags_tag`     FOREIGN KEY (`tag_id`)     REFERENCES `tags` (`id`)     ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- 15b. content_curations — editorial featured/recommended/pinned (see report 11 §C)
+-- ─────────────────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS `content_curations` (
+    `id`          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `content_id`  BIGINT          NOT NULL,
+    `owner_type`  VARCHAR(16)     NOT NULL COMMENT 'creator | platform',
+    `tenant_id`   BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'creator: site; platform: 0',
+    `kind`        VARCHAR(16)     NOT NULL COMMENT 'featured | recommended | pinned',
+    `scope_type`  VARCHAR(16)     NOT NULL COMMENT 'global | category | tag',
+    `scope_id`    INT UNSIGNED    NOT NULL DEFAULT 0 COMMENT 'creator: local category/tag id; 0 for global',
+    `scope_key`   VARCHAR(128)    NOT NULL DEFAULT '' COMMENT 'slug for the scope term; platform matches across tenants by slug',
+    `sort_order`  INT             NOT NULL DEFAULT 0,
+    `starts_at`   DATETIME        NULL DEFAULT NULL,
+    `ends_at`     DATETIME        NULL DEFAULT NULL,
+    `created_by`  BIGINT          NOT NULL DEFAULT 0,
+    `created_at`  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `updated_at`  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_curation` (`content_id`, `owner_type`, `tenant_id`, `kind`, `scope_type`, `scope_id`, `scope_key`),
+    INDEX `idx_curation_lookup` (`owner_type`, `tenant_id`, `kind`, `scope_type`, `scope_id`, `sort_order`),
+    INDEX `idx_curation_scope_key` (`owner_type`, `kind`, `scope_type`, `scope_key`, `sort_order`),
+    INDEX `idx_curation_content` (`content_id`),
+    CONSTRAINT `fk_curation_content` FOREIGN KEY (`content_id`) REFERENCES `contents` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- 15c. tenant_members / tenant_member_invites — collaborators (report 11 §B)
+-- ─────────────────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS `tenant_members` (
+    `id`          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `tenant_id`   BIGINT UNSIGNED NOT NULL,
+    `user_id`     BIGINT          NOT NULL,  -- matches users.id (signed)
+    `role`        ENUM('admin','editor','author') NOT NULL DEFAULT 'author',
+    `status`      ENUM('active','suspended','revoked') NOT NULL DEFAULT 'active',
+    `invited_by`  BIGINT          NOT NULL DEFAULT 0,
+    `created_at`  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `updated_at`  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_tenant_user` (`tenant_id`, `user_id`),
+    INDEX `idx_member_user` (`user_id`),
+    INDEX `idx_member_tenant` (`tenant_id`),
+    CONSTRAINT `fk_member_tenant` FOREIGN KEY (`tenant_id`) REFERENCES `tenants` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `fk_member_user`   FOREIGN KEY (`user_id`)   REFERENCES `users` (`id`)   ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `tenant_member_invites` (
+    `id`          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `tenant_id`   BIGINT UNSIGNED NOT NULL,
+    `email`       VARCHAR(255) NOT NULL,
+    `role`        ENUM('admin','editor','author') NOT NULL DEFAULT 'author',
+    `token`       VARCHAR(64) NOT NULL,
+    `status`      ENUM('pending','accepted','revoked','expired') NOT NULL DEFAULT 'pending',
+    `expires_at`  DATETIME NOT NULL,
+    `accepted_at` DATETIME NULL DEFAULT NULL,
+    `accepted_by` BIGINT       NULL DEFAULT NULL,  -- matches users.id (signed)
+    `invited_by`  BIGINT       NOT NULL DEFAULT 0,
+    `created_at`  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_invite_token` (`token`),
+    INDEX `idx_invite_tenant` (`tenant_id`),
+    INDEX `idx_invite_email` (`email`),
+    CONSTRAINT `fk_invite_tenant` FOREIGN KEY (`tenant_id`) REFERENCES `tenants` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ─────────────────────────────────────────────────────────────────────────────
@@ -460,7 +542,7 @@ CREATE TABLE IF NOT EXISTS `creator_plans` (
     `name`             VARCHAR(64)     NOT NULL,
     `slug`             VARCHAR(64)     NOT NULL UNIQUE,
     `description`      TEXT            NULL,
-    `price`            DECIMAL(10,2)   NOT NULL DEFAULT 0,
+    `price`            BIGINT          NOT NULL DEFAULT 0,
     `currency`         VARCHAR(8)      NOT NULL DEFAULT 'CNY',
     `billing_cycle`    ENUM('monthly','quarterly','yearly','lifetime','free') NOT NULL DEFAULT 'free',
     `trial_days`       INT UNSIGNED    NOT NULL DEFAULT 0,
@@ -619,7 +701,7 @@ CREATE TABLE IF NOT EXISTS `tenant_workspace_revisions` (
     `summary_json`       JSON            NULL,
     `manifest_json`      JSON            NULL,
     `status`             VARCHAR(32)     NOT NULL DEFAULT 'draft',
-    `created_by`         BIGINT UNSIGNED NULL DEFAULT NULL,
+    `created_by`         BIGINT          NULL DEFAULT NULL,  -- matches users.id (signed); FK fails on MySQL 8.x if UNSIGNED
     `created_at`         DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_workspace_revision_no` (`workspace_id`, `revision_no`),
@@ -684,7 +766,7 @@ CREATE TABLE IF NOT EXISTS `theme_marketplace` (
     `category`         VARCHAR(64)     DEFAULT 'blog',
     `tags`             JSON            NULL,
     `pricing`          ENUM('free','paid','freemium') DEFAULT 'free',
-    `price`            DECIMAL(10,2)   DEFAULT 0,
+    `price`            BIGINT          DEFAULT 0,
     `currency`         VARCHAR(8)      DEFAULT 'CNY',
     `screenshots`      JSON            NULL,
     `preview_url`      VARCHAR(512)    NULL,
@@ -782,7 +864,7 @@ CREATE TABLE IF NOT EXISTS `visitor_plans` (
     `name`          VARCHAR(128)    NOT NULL,
     `slug`          VARCHAR(128)    NOT NULL,
     `description`   TEXT            NULL,
-    `price`         DECIMAL(10,2)   NOT NULL DEFAULT 0,
+    `price`         BIGINT          NOT NULL DEFAULT 0,
     `currency`      VARCHAR(8)      NOT NULL DEFAULT 'CNY',
     `billing_cycle` ENUM('monthly','quarterly','yearly','lifetime','free') NOT NULL DEFAULT 'monthly',
     `trial_days`    INT UNSIGNED    NOT NULL DEFAULT 0,
@@ -831,7 +913,7 @@ CREATE TABLE IF NOT EXISTS `content_purchases` (
     `content_id`   BIGINT UNSIGNED NOT NULL,
     `user_id`      BIGINT UNSIGNED NOT NULL,
     `order_id`     BIGINT UNSIGNED NULL,
-    `amount`       DECIMAL(10,2)   NOT NULL,
+    `amount`       BIGINT          NOT NULL,
     `currency`     VARCHAR(8)      DEFAULT 'CNY',
     `status`       VARCHAR(20)     DEFAULT 'completed',
     `purchased_at` DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
@@ -1099,14 +1181,17 @@ CREATE TABLE IF NOT EXISTS `import_warnings` (
 -- ─────────────────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS `user_wallets` (
     `id`              BIGINT UNSIGNED  AUTO_INCREMENT PRIMARY KEY,
-    `user_id`         BIGINT UNSIGNED  NOT NULL UNIQUE,
+    -- user_id is signed BIGINT to match users.id (the schema-wide id convention),
+    -- which lets us enforce a foreign key against it.
+    `user_id`         BIGINT           NOT NULL UNIQUE,
     `balance`         BIGINT UNSIGNED  NOT NULL DEFAULT 0,
     `frozen_balance`  BIGINT UNSIGNED  NOT NULL DEFAULT 0,
     `total_recharged` BIGINT UNSIGNED  NOT NULL DEFAULT 0,
     `total_spent`     BIGINT UNSIGNED  NOT NULL DEFAULT 0,
     `created_at`      DATETIME(3)      NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     `updated_at`      DATETIME(3)      NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-    INDEX `idx_uw_user` (`user_id`)
+    INDEX `idx_uw_user` (`user_id`),
+    CONSTRAINT `fk_uw_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ─────────────────────────────────────────────────────────────────────────────
@@ -1114,7 +1199,7 @@ CREATE TABLE IF NOT EXISTS `user_wallets` (
 -- ─────────────────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS `wallet_transactions` (
     `id`            BIGINT UNSIGNED  AUTO_INCREMENT PRIMARY KEY,
-    `user_id`       BIGINT UNSIGNED  NOT NULL,
+    `user_id`       BIGINT           NOT NULL,
     `type`          VARCHAR(32)      NOT NULL,
     `amount`        BIGINT           NOT NULL,
     `balance_after` BIGINT UNSIGNED  NOT NULL,
@@ -1123,8 +1208,11 @@ CREATE TABLE IF NOT EXISTS `wallet_transactions` (
     `remark`        VARCHAR(256)     NULL,
     `created_at`    DATETIME(3)      NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     INDEX `idx_wt_user` (`user_id`, `created_at`),
-    INDEX `idx_wt_ref`  (`ref_type`, `ref_id`),
-    INDEX `idx_wt_type` (`type`)
+    -- Enforce ledger idempotency at the DB level: app code dedupes on
+    -- (ref_type, ref_id, type); NULL refs are allowed multiple times (manual adjustments).
+    UNIQUE KEY `uk_wt_ref` (`ref_type`, `ref_id`, `type`),
+    INDEX `idx_wt_type` (`type`),
+    CONSTRAINT `fk_wt_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ─────────────────────────────────────────────────────────────────────────────
@@ -1133,8 +1221,8 @@ CREATE TABLE IF NOT EXISTS `wallet_transactions` (
 CREATE TABLE IF NOT EXISTS `recharge_orders` (
     `id`               BIGINT UNSIGNED  AUTO_INCREMENT PRIMARY KEY,
     `order_no`         VARCHAR(64)      NOT NULL UNIQUE,
-    `user_id`          BIGINT UNSIGNED  NOT NULL,
-    `fiat_amount`      DECIMAL(10,2)    NOT NULL,
+    `user_id`          BIGINT           NOT NULL,
+    `fiat_amount`      BIGINT           NOT NULL,
     `fiat_currency`    VARCHAR(8)       NOT NULL DEFAULT 'CNY',
     `ling_amount`      BIGINT UNSIGNED  NOT NULL,
     `exchange_rate`    DECIMAL(10,4)    NOT NULL DEFAULT 1.0000,
@@ -1145,7 +1233,8 @@ CREATE TABLE IF NOT EXISTS `recharge_orders` (
     `created_at`       DATETIME(3)      NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     `updated_at`       DATETIME(3)      NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
     INDEX `idx_ro_user`   (`user_id`, `status`),
-    INDEX `idx_ro_status` (`status`, `created_at`)
+    INDEX `idx_ro_status` (`status`, `created_at`),
+    CONSTRAINT `fk_ro_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ─────────────────────────────────────────────────────────────────────────────
@@ -1154,7 +1243,7 @@ CREATE TABLE IF NOT EXISTS `recharge_orders` (
 CREATE TABLE IF NOT EXISTS `creator_earnings` (
     `id`                   BIGINT UNSIGNED  AUTO_INCREMENT PRIMARY KEY,
     `tenant_id`            BIGINT UNSIGNED  NOT NULL UNIQUE,
-    `creator_id`           BIGINT UNSIGNED  NOT NULL,
+    `creator_id`           BIGINT           NOT NULL,
     `available_ling`       BIGINT UNSIGNED  NOT NULL DEFAULT 0,
     `frozen_ling`          BIGINT UNSIGNED  NOT NULL DEFAULT 0,
     `total_earned_ling`    BIGINT UNSIGNED  NOT NULL DEFAULT 0,
@@ -1163,7 +1252,8 @@ CREATE TABLE IF NOT EXISTS `creator_earnings` (
     `created_at`           DATETIME(3)      NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     `updated_at`           DATETIME(3)      NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
     INDEX `idx_ce_creator` (`creator_id`),
-    CONSTRAINT `fk_ce_tenant` FOREIGN KEY (`tenant_id`) REFERENCES `tenants` (`id`)
+    CONSTRAINT `fk_ce_tenant` FOREIGN KEY (`tenant_id`) REFERENCES `tenants` (`id`),
+    CONSTRAINT `fk_ce_creator` FOREIGN KEY (`creator_id`) REFERENCES `users` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ─────────────────────────────────────────────────────────────────────────────
@@ -1172,20 +1262,24 @@ CREATE TABLE IF NOT EXISTS `creator_earnings` (
 CREATE TABLE IF NOT EXISTS `creator_earning_records` (
     `id`            BIGINT UNSIGNED  AUTO_INCREMENT PRIMARY KEY,
     `tenant_id`     BIGINT UNSIGNED  NOT NULL,
-    `creator_id`    BIGINT UNSIGNED  NOT NULL,
+    `creator_id`    BIGINT           NOT NULL,
     `type`          VARCHAR(32)      NOT NULL,
     `gross_ling`    BIGINT UNSIGNED  NOT NULL,
     `fee_ling`      BIGINT UNSIGNED  NOT NULL,
     `fee_rate`      DECIMAL(5,4)     NOT NULL,
     `net_ling`      BIGINT UNSIGNED  NOT NULL,
-    `payer_user_id` BIGINT UNSIGNED  NULL,
+    `payer_user_id` BIGINT           NULL,
     `ref_type`      VARCHAR(32)      NULL,
     `ref_id`        BIGINT UNSIGNED  NULL,
     `created_at`    DATETIME(3)      NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     INDEX `idx_cer_tenant`  (`tenant_id`, `created_at`),
     INDEX `idx_cer_creator` (`creator_id`, `created_at`),
     INDEX `idx_cer_payer`   (`payer_user_id`),
-    INDEX `idx_cer_ref`     (`ref_type`, `ref_id`)
+    -- Enforce earnings idempotency at the DB level: app code dedupes on (ref_type, ref_id).
+    UNIQUE KEY `uk_cer_ref`  (`ref_type`, `ref_id`),
+    CONSTRAINT `fk_cer_tenant`  FOREIGN KEY (`tenant_id`)     REFERENCES `tenants` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT `fk_cer_creator` FOREIGN KEY (`creator_id`)    REFERENCES `users` (`id`)   ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT `fk_cer_payer`   FOREIGN KEY (`payer_user_id`) REFERENCES `users` (`id`)   ON DELETE SET NULL ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ─────────────────────────────────────────────────────────────────────────────
@@ -1193,27 +1287,30 @@ CREATE TABLE IF NOT EXISTS `creator_earning_records` (
 -- ─────────────────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS `withdrawal_requests` (
     `id`                  BIGINT UNSIGNED  AUTO_INCREMENT PRIMARY KEY,
-    `creator_id`          BIGINT UNSIGNED  NOT NULL,
+    `creator_id`          BIGINT           NOT NULL,
     `tenant_id`           BIGINT UNSIGNED  NOT NULL,
     `ling_amount`         BIGINT UNSIGNED  NOT NULL,
     `exchange_rate`       DECIMAL(10,4)    NOT NULL,
-    `fiat_amount_gross`   DECIMAL(10,2)    NOT NULL,
+    `fiat_amount_gross`   BIGINT           NOT NULL,
     `withdrawal_fee_rate` DECIMAL(5,4)     NOT NULL,
-    `withdrawal_fee_fiat` DECIMAL(10,2)    NOT NULL,
-    `fiat_amount_net`     DECIMAL(10,2)    NOT NULL,
+    `withdrawal_fee_fiat` BIGINT           NOT NULL,
+    `fiat_amount_net`     BIGINT           NOT NULL,
     `fiat_currency`       VARCHAR(8)       NOT NULL DEFAULT 'CNY',
     `payment_channel`     VARCHAR(32)      NULL,
     `payment_account`     VARCHAR(512)     NULL,
     `status`              VARCHAR(20)      NOT NULL DEFAULT 'pending',
     `auto_approved`       TINYINT(1)       NOT NULL DEFAULT 0,
     `admin_note`          VARCHAR(512)     NULL,
-    `processed_by`        BIGINT UNSIGNED  NULL,
+    `processed_by`        BIGINT           NULL,
     `processed_at`        DATETIME(3)      NULL,
     `created_at`          DATETIME(3)      NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     `updated_at`          DATETIME(3)      NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
     INDEX `idx_wr_creator` (`creator_id`, `status`),
     INDEX `idx_wr_tenant`  (`tenant_id`),
-    INDEX `idx_wr_status`  (`status`, `created_at`)
+    INDEX `idx_wr_status`  (`status`, `created_at`),
+    CONSTRAINT `fk_wr_creator`      FOREIGN KEY (`creator_id`)   REFERENCES `users` (`id`)   ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT `fk_wr_tenant`       FOREIGN KEY (`tenant_id`)    REFERENCES `tenants` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT `fk_wr_processed_by` FOREIGN KEY (`processed_by`) REFERENCES `users` (`id`)   ON DELETE SET NULL ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ─────────────────────────────────────────────────────────────────────────────
@@ -1324,7 +1421,8 @@ INSERT IGNORE INTO `roles` (`name`, `display_name`, `description`) VALUES
     ('editor',      'Editor',      'Can manage and publish all content'),
     ('author',      'Author',      'Can create and manage own content'),
     ('member',      'Member',      'Registered member with basic access'),
-    ('creator',     'Creator',     '创作者：可创建和管理自己的内容');
+    ('creator',     'Creator',     '创作者：可创建和管理自己的内容'),
+    ('finance',     'Finance',     '财务：查看资金/订单/收益、审批提现，不可改内容与权限');
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- creator_plans  (Free plan — migration 008)
@@ -1383,6 +1481,37 @@ VALUES
 -- migration 013: localization
 ('menu.creator.settings.localization','多语言设置菜单',       'menu',   'creator_menu', 'view',               'tenant', 'multi_language', '显示多语言设置入口',        'active'),
 ('action.site.localization.update',   '更新站点多语言配置',   'action', 'site',         'update_localization','tenant', 'multi_language', '更新 default_language/auto_detect/home_slugs', 'active');
+
+-- report 11 §C: content curation (featured/recommended/pinned)
+INSERT IGNORE INTO `capability_catalog`
+    (`code`, `name`, `layer`, `resource`, `operation`, `scope`, `quota_key`, `description`, `status`)
+VALUES
+('action.curation.manage',            '内容运营(精华/推荐/置顶)', 'action', 'curation',     'manage',             'tenant', NULL,             '创作者站内运营标记与排序',  'active');
+
+-- report 11 §A: admin-domain capabilities (finance role + RBAC 职能化)
+INSERT IGNORE INTO `capability_catalog`
+    (`code`, `name`, `layer`, `resource`, `operation`, `scope`, `quota_key`, `description`, `status`)
+VALUES
+('admin.action.finance.read',         '查看资金数据',  'action', 'finance',    'read',     'global', NULL, '钱包/订单/充值/收益列表与详情', 'active'),
+('admin.action.finance.export',       '导出资金数据',  'action', 'finance',    'export',   'global', NULL, '导出对账/报表',                'active'),
+('admin.action.withdrawal.review',    '审批提现',      'action', 'withdrawal', 'review',   'global', NULL, '提现批准/拒绝',                'active'),
+('admin.action.content.moderate',     '内容审核/运营', 'action', 'content',    'moderate', 'global', NULL, '隐藏/恢复/审核/精选等',         'active'),
+('admin.action.content.write',        '后台编辑内容',  'action', 'content',    'write',    'global', NULL, '后台代编辑/发布',              'active');
+
+-- report 11 §B: collaborator management capabilities
+INSERT IGNORE INTO `capability_catalog`
+    (`code`, `name`, `layer`, `resource`, `operation`, `scope`, `quota_key`, `description`, `status`)
+VALUES
+('menu.creator.members',       '团队/协作者菜单', 'menu',   'creator_menu', 'view',   'tenant', 'collaborators', '显示团队管理入口', 'active'),
+('action.collaborator.read',   '查看协作者',      'action', 'collaborator', 'read',   'tenant', NULL,            '查看成员与邀请',   'active'),
+('action.collaborator.manage', '管理协作者',      'action', 'collaborator', 'manage', 'tenant', 'collaborators', '邀请/移除/改角色', 'active');
+
+-- report 11 §Git binding: creator Git-sync configuration capabilities
+INSERT IGNORE INTO `capability_catalog`
+    (`code`, `name`, `layer`, `resource`, `operation`, `scope`, `quota_key`, `description`, `status`)
+VALUES
+('menu.creator.settings.git', 'Git 同步菜单',  'menu',   'creator_menu', 'view',   'tenant', NULL, '显示 Git 同步设置入口', 'active'),
+('action.git.config',         '配置 Git 同步', 'action', 'git',          'config', 'tenant', NULL, '绑定仓库/分支、生成 Webhook 密钥、开关同步', 'active');
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- role_capabilities  (migrations 010, 011, 012, 013)
@@ -1452,6 +1581,30 @@ INSERT IGNORE INTO `role_capabilities` (`role_name`, `capability_code`, `effect`
 ('admin',       'action.site.localization.update',    'allow'),
 ('super_admin', 'menu.creator.settings.localization', 'allow'),
 ('super_admin', 'action.site.localization.update',    'allow');
+
+-- report 11 §C: content curation capability
+INSERT IGNORE INTO `role_capabilities` (`role_name`, `capability_code`, `effect`) VALUES
+('creator', 'action.curation.manage', 'allow'),
+('editor',  'action.curation.manage', 'allow');
+
+-- report 11 §A: finance + editor admin-domain capabilities
+INSERT IGNORE INTO `role_capabilities` (`role_name`, `capability_code`, `effect`) VALUES
+('finance', 'admin.action.finance.read',      'allow'),
+('finance', 'admin.action.finance.export',    'allow'),
+('finance', 'admin.action.withdrawal.review', 'allow'),
+('editor',  'admin.action.content.moderate',  'allow'),
+('editor',  'admin.action.content.write',     'allow');
+
+-- report 11 §B: collaborator management (site owner)
+INSERT IGNORE INTO `role_capabilities` (`role_name`, `capability_code`, `effect`) VALUES
+('creator', 'menu.creator.members',       'allow'),
+('creator', 'action.collaborator.read',   'allow'),
+('creator', 'action.collaborator.manage', 'allow');
+
+-- report 11 §Git binding: Git-sync config (site owner)
+INSERT IGNORE INTO `role_capabilities` (`role_name`, `capability_code`, `effect`) VALUES
+('creator', 'menu.creator.settings.git', 'allow'),
+('creator', 'action.git.config',         'allow');
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- site_configs  (migrations 003, 007, 018, 019, 020, 021)

@@ -38,7 +38,7 @@ import {
   PanelLeftOpen,
 } from 'lucide-react';
 
-const ALLOWED_ROLES = ['admin', 'editor', 'super_admin'];
+const ALLOWED_ROLES = ['admin', 'editor', 'super_admin', 'finance'];
 
 type NavItem =
   | { type?: undefined; href: string; label: string; icon: React.ComponentType<{ size?: number; strokeWidth?: number }> }
@@ -73,6 +73,23 @@ const NAV_ITEMS: NavItem[] = [
   { href: '/admin/build', label: '静态构建', icon: Hammer },
   { href: '/admin/audit-logs', label: '审计日志', icon: Shield },
 ];
+
+// Finance role sees only money-related pages (backend enforces the same via
+// admin.action.finance.* capabilities — report 11 §A).
+const FINANCE_NAV: NavItem[] = [
+  { href: '/admin/orders', label: '订单管理', icon: ShoppingCart },
+  { type: 'divider', label: '灵钱包' },
+  { href: '/admin/wallets', label: '用户钱包', icon: Wallet },
+  { href: '/admin/recharge-orders', label: '充值订单', icon: CreditCard },
+  { href: '/admin/withdrawals', label: '提现审核', icon: Bell },
+];
+
+function navItemsForRoles(roles: string[]): NavItem[] {
+  const isFinanceOnly =
+    roles.includes('finance') &&
+    !roles.some((r) => ['admin', 'super_admin', 'editor'].includes(r));
+  return isFinanceOnly ? FINANCE_NAV : NAV_ITEMS;
+}
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
   const { user, isLoading, isLoggedIn, logout } = useAuth();
@@ -194,7 +211,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         </div>
 
         <nav className={`flex-1 overflow-y-auto py-3 ${desktopSidebarCollapsed ? 'px-2' : 'px-3'}`}>
-          {NAV_ITEMS.map((item, idx) => {
+          {navItemsForRoles(user?.roles ?? []).map((item, idx) => {
             if (item.type === 'divider') {
               return (
                 <div key={`divider-${item.label}`} className="mt-3 mb-2">

@@ -125,7 +125,7 @@ func (s *MediaService) Upload(ctx context.Context, tenantID uint64, uploaderID u
 		CreatedAt:   now,
 	}
 
-	if err := s.repo.Create(m); err != nil {
+	if err := s.repo.WithContext(ctx).Create(m); err != nil {
 		return nil, fmt.Errorf("create media record: %w", err)
 	}
 
@@ -140,20 +140,20 @@ func (s *MediaService) List(ctx context.Context, params ListParams) ([]Media, in
 	if params.PerPage < 1 || params.PerPage > 100 {
 		params.PerPage = 20
 	}
-	return s.repo.List(params)
+	return s.repo.WithContext(ctx).List(params)
 }
 
 // GetByID retrieves a media record by internal ID.
 func (s *MediaService) GetByID(ctx context.Context, id uint64) (*Media, error) {
-	return s.repo.FindByID(id)
+	return s.repo.WithContext(ctx).FindByID(id)
 }
 
 // GetByUUID retrieves a media record by UUID.
 func (s *MediaService) GetByUUID(ctx context.Context, uuid string, tenantID uint64) (*Media, error) {
 	if tenantID > 0 {
-		return s.repo.FindByUUIDAndTenant(uuid, tenantID)
+		return s.repo.WithContext(ctx).FindByUUIDAndTenant(uuid, tenantID)
 	}
-	return s.repo.FindByUUID(uuid)
+	return s.repo.WithContext(ctx).FindByUUID(uuid)
 }
 
 // Delete removes a media record. Authors can only delete their own media;
@@ -162,9 +162,9 @@ func (s *MediaService) Delete(ctx context.Context, mediaUUID string, userID uint
 	var m *Media
 	var err error
 	if tenantID > 0 && !middleware.HasMinRole(userRole, "admin") {
-		m, err = s.repo.FindByUUIDAndTenant(mediaUUID, tenantID)
+		m, err = s.repo.WithContext(ctx).FindByUUIDAndTenant(mediaUUID, tenantID)
 	} else {
-		m, err = s.repo.FindByUUID(mediaUUID)
+		m, err = s.repo.WithContext(ctx).FindByUUID(mediaUUID)
 	}
 	if err != nil {
 		return fmt.Errorf("media not found")
@@ -177,7 +177,7 @@ func (s *MediaService) Delete(ctx context.Context, mediaUUID string, userID uint
 	// Remove file from storage.
 	_ = s.storage.Delete(m.StoragePath)
 
-	return s.repo.DeleteByUUID(mediaUUID)
+	return s.repo.WithContext(ctx).DeleteByUUID(mediaUUID)
 }
 
 // GetFileAccess checks whether the requesting user may access the media file
@@ -186,17 +186,17 @@ func (s *MediaService) GetFileAccess(ctx context.Context, mediaUUID string, user
 	var m *Media
 	var err error
 	if tenantID > 0 && !middleware.HasMinRole(userRole, "admin") {
-		m, err = s.repo.FindByUUIDAndTenant(mediaUUID, tenantID)
+		m, err = s.repo.WithContext(ctx).FindByUUIDAndTenant(mediaUUID, tenantID)
 		if err != nil && errors.Is(err, gorm.ErrRecordNotFound) {
 			// Backward compatibility for legacy records created before tenant_id backfill.
-			legacy, legacyErr := s.repo.FindByUUID(mediaUUID)
+			legacy, legacyErr := s.repo.WithContext(ctx).FindByUUID(mediaUUID)
 			if legacyErr == nil && legacy.TenantID == 0 {
 				m = legacy
 				err = nil
 			}
 		}
 	} else {
-		m, err = s.repo.FindByUUID(mediaUUID)
+		m, err = s.repo.WithContext(ctx).FindByUUID(mediaUUID)
 	}
 	if err != nil {
 		return "", "", fmt.Errorf("media not found")

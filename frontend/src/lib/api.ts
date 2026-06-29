@@ -4,6 +4,13 @@ import type {
   Content,
   Category,
   Tag,
+  CurationItem,
+  CurationEntry,
+  TenantMember,
+  TenantMemberInvite,
+  InviteInfo,
+  TenantRef,
+  GitConfig,
   Comment,
   AdminComment,
   SubscriptionProduct,
@@ -113,6 +120,14 @@ class ApiClient {
     const token = this.getToken();
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
+    }
+
+    // Active-site selection for collaborators: send X-Tenant-ID on /creator routes
+    // so the backend resolves the chosen tenant + membership role (report 11 §B).
+    // Owners acting on their own site leave this unset.
+    if (typeof window !== 'undefined' && path.startsWith('/creator/')) {
+      const activeTenant = window.localStorage.getItem('active_tenant_id');
+      if (activeTenant) headers['X-Tenant-ID'] = activeTenant;
     }
 
     // 记住本次请求携带的 token，用于后面判断是否已被别人刷新
@@ -353,6 +368,20 @@ class ApiClient {
     });
   }
 
+  async forgotPassword(email: string) {
+    return this.request<ApiResponse<{ message: string }>>('/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+  }
+
+  async resetPassword(token: string, password: string) {
+    return this.request<ApiResponse<{ message: string }>>('/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify({ token, password }),
+    });
+  }
+
   // ─────────────────────────── User (self) ───────────────────────────
 
   async getMe() {
@@ -443,6 +472,10 @@ class ApiClient {
     });
   }
 
+  async getOrder(orderNo: string) {
+    return this.request<ApiResponse<Order>>(`/orders/${encodeURIComponent(orderNo)}`);
+  }
+
   // ─────────────────────────── Categories & Tags (public) ───────────────────────────
 
   async getCategories() {
@@ -509,6 +542,106 @@ class ApiClient {
 
   async creatorDeleteTag(id: number) {
     return this.request<ApiResponse<null>>(`/creator/tags/${id}`, { method: 'DELETE' });
+  }
+
+  // ─── content curation (featured / recommended / pinned) — report 11 §C ───
+  async creatorGetCurations(contentId: string) {
+    return this.request<ApiResponse<CurationEntry[]>>(`/creator/contents/${contentId}/curations`);
+  }
+
+  async creatorSetCurations(contentId: string, items: CurationItem[]) {
+    return this.request<ApiResponse<null>>(`/creator/contents/${contentId}/curations`, {
+      method: 'PUT',
+      body: JSON.stringify({ items }),
+    });
+  }
+
+  async adminGetCurations(contentId: string) {
+    return this.request<ApiResponse<CurationEntry[]>>(`/admin/contents/${contentId}/curations`);
+  }
+
+  async adminSetCurations(contentId: string, items: CurationItem[]) {
+    return this.request<ApiResponse<null>>(`/admin/contents/${contentId}/curations`, {
+      method: 'PUT',
+      body: JSON.stringify({ items }),
+    });
+  }
+
+  // ─── collaborators / team (report 11 §B) ───
+  async creatorListMembers() {
+    return this.request<ApiResponse<TenantMember[]>>('/creator/members');
+  }
+
+  async creatorListInvites() {
+    return this.request<ApiResponse<TenantMemberInvite[]>>('/creator/invites');
+  }
+
+  async creatorInviteMember(email: string, role: string) {
+    return this.request<ApiResponse<TenantMemberInvite>>('/creator/members/invite', {
+      method: 'POST',
+      body: JSON.stringify({ email, role }),
+    });
+  }
+
+  async creatorUpdateMemberRole(memberId: number, role: string) {
+    return this.request<ApiResponse<null>>(`/creator/members/${memberId}/role`, {
+      method: 'PUT',
+      body: JSON.stringify({ role }),
+    });
+  }
+
+  async creatorRemoveMember(memberId: number) {
+    return this.request<ApiResponse<null>>(`/creator/members/${memberId}`, { method: 'DELETE' });
+  }
+
+  async creatorRevokeInvite(inviteId: number) {
+    return this.request<ApiResponse<null>>(`/creator/invites/${inviteId}`, { method: 'DELETE' });
+  }
+
+  async getInviteInfo(token: string) {
+    return this.request<ApiResponse<InviteInfo>>(`/invite/${token}`);
+  }
+
+  async acceptInvite(token: string) {
+    return this.request<ApiResponse<TenantMember>>('/invite/accept', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    });
+  }
+
+  async myTenants() {
+    return this.request<ApiResponse<TenantRef[]>>('/me/tenants');
+  }
+
+  /** Active collaborator site selection (sent as X-Tenant-ID on /creator routes). */
+  setActiveTenant(id: number | null) {
+    if (typeof window === 'undefined') return;
+    if (id == null) window.localStorage.removeItem('active_tenant_id');
+    else window.localStorage.setItem('active_tenant_id', String(id));
+  }
+
+  getActiveTenant(): number | null {
+    if (typeof window === 'undefined') return null;
+    const v = window.localStorage.getItem('active_tenant_id');
+    return v ? Number(v) : null;
+  }
+
+  // ─── git-sync binding (report 11 §Git binding) ───
+  async getGitConfig() {
+    return this.request<ApiResponse<GitConfig>>('/creator/site/git');
+  }
+
+  async updateGitConfig(data: { repo_url: string; branch: string; sync_enabled: boolean }) {
+    return this.request<ApiResponse<null>>('/creator/site/git', {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async rotateGitSecret() {
+    return this.request<ApiResponse<{ webhook_secret: string; webhook_url: string }>>('/creator/site/git/secret', {
+      method: 'POST',
+    });
   }
 
   // ═══════════════════════════ ADMIN ════════════════════════��══
@@ -1131,6 +1264,13 @@ class ApiClient {
     });
   }
 
+  async creatorPreviewMarkdown(markdown: string) {
+    return this.request<ApiResponse<{ html: string }>>('/creator/preview-markdown', {
+      method: 'POST',
+      body: JSON.stringify({ markdown }),
+    });
+  }
+
   async creatorPreviewContent(id: string, asRole?: string) {
     const qs = asRole ? `?as_role=${asRole}` : '';
     return this.request<ApiResponse<{ content: Content; markdown: string; workspace_id?: number; workspace_revision_id?: number; build_job_id?: number; preview_status_url?: string; preview_url?: string }>>(`/creator/contents/${id}/preview${qs}`);
@@ -1613,6 +1753,20 @@ class ApiClient {
 
   async creatorGetPlan() {
     return this.request<ApiResponse<CreatorPlanInfo>>('/creator/plan');
+  }
+
+  async creatorUpgradePlan(planId: number, returnUrl?: string) {
+    return this.request<ApiResponse<{
+      order_no?: string;
+      amount?: number;
+      currency?: string;
+      checkout_url?: string;
+      payment_channel?: string;
+      message?: string;
+    }>>('/creator/plan/upgrade', {
+      method: 'POST',
+      body: JSON.stringify({ plan_id: planId, return_url: returnUrl || '' }),
+    });
   }
 
   async creatorGetPermissions(includeQuota = true, includeDenied = false) {

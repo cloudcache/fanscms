@@ -6,6 +6,7 @@ import { Check, X, Crown, Sparkles } from 'lucide-react';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import { api } from '@/lib/api';
+import { centsToYuan } from '@/lib/money';
 import type { CreatorPlan, PlanFeatures, ApiResponse } from '@/types';
 
 const BILLING_CYCLE_LABELS: Record<string, string> = {
@@ -175,7 +176,7 @@ export default function PricingPage() {
                           <span className="text-sm text-text-secondary">
                             {plan.currency === 'CNY' ? '¥' : plan.currency === 'USD' ? '$' : plan.currency}
                           </span>
-                          <span className="text-4xl font-extrabold text-text">{plan.price}</span>
+                          <span className="text-4xl font-extrabold text-text">{centsToYuan(plan.price)}</span>
                           <span className="text-sm text-text-secondary">
                             {BILLING_CYCLE_LABELS[plan.billing_cycle] || plan.billing_cycle}
                           </span>

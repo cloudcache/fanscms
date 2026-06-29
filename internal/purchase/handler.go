@@ -1,16 +1,17 @@
 package purchase
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"cms/internal/payment"
+	"cms/internal/plangate"
 	"cms/internal/wallet"
 	"cms/pkg/middleware"
 	"cms/pkg/response"
@@ -24,6 +25,7 @@ type Handler struct {
 	db        *gorm.DB
 	walletSvc *wallet.Service
 	registry  *payment.Registry
+	gate      *plangate.Gate
 }
 
 // NewHandler creates a new purchase Handler.
@@ -39,6 +41,20 @@ func (h *Handler) SetWalletService(svc *wallet.Service) {
 // SetPaymentRegistry wires creator/platform payment gateways for checkout flows.
 func (h *Handler) SetPaymentRegistry(registry *payment.Registry) {
 	h.registry = registry
+}
+
+// SetGate wires the plan gate (used to check the custom_payment feature at checkout).
+func (h *Handler) SetGate(g *plangate.Gate) {
+	h.gate = g
+}
+
+// allowCustomPayment reports whether the tenant's plan grants the custom_payment feature.
+func (h *Handler) allowCustomPayment(ctx context.Context, tenantID uint64) bool {
+	if h.gate == nil {
+		return false
+	}
+	res, err := h.gate.CanUseFeature(ctx, tenantID, "custom_payment")
+	return err == nil && res != nil && res.Allowed
 }
 
 // RegisterRoutes registers purchase-related routes.
@@ -65,7 +81,7 @@ func (h *Handler) RegisterRoutes(creatorGroup, authedGroup, publicGroup *gin.Rou
 
 // UpdatePricingRequest is the payload for updating content single-purchase price.
 type UpdatePricingRequest struct {
-	SinglePrice    *float64 `json:"single_price"`    // nil clears the price
+	SinglePrice    *int64   `json:"single_price"`    // nil clears the price; minor units (cents/分)
 	SingleCurrency string   `json:"single_currency"` // default: CNY
 }
 
@@ -120,6 +136,19 @@ func (h *Handler) CreatorUpdatePricing(c *gin.Context) {
 		"single_price":    req.SinglePrice,
 		"single_currency": currency,
 	}
+	// Couple pricing to the paywall (M-2): a priced content must be purchase-gated so the
+	// build emits a paid_once access rule. Setting a price flips visibility to "purchased";
+	// clearing it reverts a purchase-gated content back to public (leaving subscription/tier
+	// gating untouched). Takes effect on the next publish/build.
+	if req.SinglePrice != nil && *req.SinglePrice > 0 {
+		updates["visibility"] = "purchased"
+	} else {
+		var vis string
+		h.db.Raw("SELECT visibility FROM contents WHERE id = ?", content.ID).Scan(&vis)
+		if vis == "purchased" {
+			updates["visibility"] = "public"
+		}
+	}
 	if err := h.db.Model(&struct{ ID uint64 }{}).
 		Table("contents").
 		Where("id = ?", content.ID).
@@ -131,6 +160,7 @@ func (h *Handler) CreatorUpdatePricing(c *gin.Context) {
 	response.Success(c, gin.H{
 		"single_price":    req.SinglePrice,
 		"single_currency": currency,
+		"visibility":      updates["visibility"],
 	})
 }
 
@@ -152,7 +182,7 @@ func (h *Handler) GetPrice(c *gin.Context) {
 
 	var result struct {
 		ID             uint64   `gorm:"column:id"`
-		SinglePrice    *float64 `gorm:"column:single_price"`
+		SinglePrice    *int64 `gorm:"column:single_price"`
 		SingleCurrency string   `gorm:"column:single_currency"`
 	}
 	if err := h.db.Raw(
@@ -200,7 +230,7 @@ func (h *Handler) Purchase(c *gin.Context) {
 	// Resolve content
 	var content struct {
 		ID             uint64   `gorm:"column:id"`
-		SinglePrice    *float64 `gorm:"column:single_price"`
+		SinglePrice    *int64 `gorm:"column:single_price"`
 		SingleCurrency string   `gorm:"column:single_currency"`
 	}
 	if err := h.db.Raw(
@@ -345,15 +375,20 @@ func (h *Handler) Purchase(c *gin.Context) {
 	}
 
 	if h.registry != nil {
-		if gw, err := h.registry.GetCreatorGateway(tenantID, ""); err == nil {
+		// Pick gateway by permission: creator's own gateway if their plan grants
+		// custom_payment (scope=creator → paid directly, no earnings credit), else the
+		// platform gateway (scope=platform → earnings credited). Scope is recorded on the
+		// order so the webhook verifies + credits against the correct gateway.
+		allowCustom := h.allowCustomPayment(c.Request.Context(), tenantID)
+		if channel, gw, scope, err := h.registry.ResolveSalesGateway(tenantID, allowCustom); err == nil && gw != nil {
 			orderNo := fmt.Sprintf("CPO-%s", strings.ReplaceAll(time.Now().Format("20060102150405.000"), ".", ""))
-			channel := gw.Name()
 			extraJSON, _ := json.Marshal(map[string]interface{}{
-				"source":       "content_purchase",
-				"tenant_id":    tenantID,
-				"content_id":   content.ID,
-				"purchase_id":  purchase.ID,
-				"content_slug": contentIDStr,
+				"source":        "content_purchase",
+				"tenant_id":     tenantID,
+				"content_id":    content.ID,
+				"purchase_id":   purchase.ID,
+				"content_slug":  contentIDStr,
+				"gateway_scope": scope,
 			})
 			extraStr := string(extraJSON)
 
@@ -378,7 +413,7 @@ func (h *Handler) Purchase(c *gin.Context) {
 				successURL := purchaseReturnURL(c, purchase.ID, content.ID, c.Query("return_to"))
 				checkout, checkoutErr := gw.CreateCheckoutSession(&payment.CheckoutParams{
 					OrderNo:       orderNo,
-					Amount:        int64(math.Round(purchase.Amount * 100)),
+					Amount:        purchase.Amount, // already minor units (cents)
 					Currency:      purchase.Currency,
 					ProductName:   fmt.Sprintf("Content #%d", content.ID),
 					SuccessURL:    successURL,
@@ -512,7 +547,7 @@ func (h *Handler) ListPurchases(c *gin.Context) {
 		ContentUUID string    `json:"content_uuid"`
 		ContentSlug string    `json:"content_slug"`
 		Title       string    `json:"title"`
-		Amount      float64   `json:"amount"`
+		Amount      int64     `json:"amount"`
 		Currency    string    `json:"currency"`
 		Status      string    `json:"status"`
 		PurchasedAt time.Time `json:"purchased_at"`
@@ -576,7 +611,7 @@ func (h *Handler) GetPurchase(c *gin.Context) {
 		ContentUUID string    `json:"content_uuid"`
 		ContentSlug string    `json:"content_slug"`
 		Title       string    `json:"title"`
-		Amount      float64   `json:"amount"`
+		Amount      int64     `json:"amount"`
 		Currency    string    `json:"currency"`
 		Status      string    `json:"status"`
 		PurchasedAt time.Time `json:"purchased_at"`

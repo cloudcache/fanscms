@@ -1,6 +1,7 @@
 package taxonomy
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -11,6 +12,15 @@ import (
 type TaxonomyService struct {
 	catRepo *CategoryRepository
 	tagRepo *TagRepository
+}
+
+// WithContext returns a copy of the service whose DB access runs under ctx, so the
+// tenant-isolation plugin scopes category/tag queries to the request's tenant.
+func (s *TaxonomyService) WithContext(ctx context.Context) *TaxonomyService {
+	return &TaxonomyService{
+		catRepo: s.catRepo.WithContext(ctx),
+		tagRepo: s.tagRepo.WithContext(ctx),
+	}
 }
 
 // NewTaxonomyService creates a new TaxonomyService.

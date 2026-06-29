@@ -21,6 +21,14 @@ func NewCommentService(repo *CommentRepository, cfg *config.CommentConfig) *Comm
 	return &CommentService{repo: repo, cfg: cfg}
 }
 
+// WithContext returns a copy of the service whose DB access runs under ctx, so the
+// tenant-isolation plugin scopes comment queries to the request's tenant.
+func (s *CommentService) WithContext(ctx context.Context) *CommentService {
+	cp := *s
+	cp.repo = s.repo.WithContext(ctx)
+	return &cp
+}
+
 // SetModerator injects the moderation resolver (called during server init).
 func (s *CommentService) SetModerator(m *moderation.Resolver) {
 	s.moderator = m

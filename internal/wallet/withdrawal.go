@@ -46,9 +46,13 @@ func (h *Handler) RegisterWithdrawalRoutes(creatorGroup, adminGroup *gin.RouterG
 	creatorGroup.POST("/withdraw", h.CreateWithdrawal)
 	creatorGroup.GET("/withdrawals", h.ListMyWithdrawals)
 
-	adminGroup.GET("/withdrawals", h.AdminListWithdrawals)
-	adminGroup.PUT("/withdrawals/:id/approve", h.AdminApproveWithdrawal)
-	adminGroup.PUT("/withdrawals/:id/reject", h.AdminRejectWithdrawal)
+	adminGroup.GET("/withdrawals", middleware.RequireAdminCapability("admin.action.finance.read"), h.AdminListWithdrawals)
+	// Approving/rejecting payouts moves money. Gated by the withdrawal.review capability
+	// (held by finance; admin/super_admin auto-pass). Creators lack this capability, so
+	// separation of duty (a creator cannot approve their own withdrawal) is preserved.
+	review := middleware.RequireAdminCapability("admin.action.withdrawal.review")
+	adminGroup.PUT("/withdrawals/:id/approve", review, h.AdminApproveWithdrawal)
+	adminGroup.PUT("/withdrawals/:id/reject", review, h.AdminRejectWithdrawal)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -102,8 +106,9 @@ func (h *Handler) CreateWithdrawal(c *gin.Context) {
 		rate = 1.0
 	}
 	feeRate := cfg.WithdrawalFeeRate
-	fiatGross := math.Round(float64(req.LingAmount)/rate*100) / 100
-	fiatFee := math.Round(fiatGross*feeRate*100) / 100
+	// All fiat amounts are integer minor units (cents/分).
+	fiatGross := int64(math.Round(float64(req.LingAmount) / rate * 100))
+	fiatFee := int64(math.Round(float64(fiatGross) * feeRate))
 	fiatNet := fiatGross - fiatFee
 
 	// Create the withdrawal request row.

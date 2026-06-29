@@ -78,6 +78,74 @@ export interface Tag {
   tenant_slug?: string;
 }
 
+// Editorial curation (featured / recommended / pinned) — report 11 §C.
+export type CurationKind = 'featured' | 'recommended' | 'pinned';
+export type CurationScopeType = 'global' | 'category' | 'tag';
+
+export interface CurationItem {
+  kind: CurationKind;
+  scope_type: CurationScopeType;
+  scope_id?: number;   // creator scope: local category/tag id
+  scope_key?: string;  // slug for the scope term ('' for global)
+  sort_order?: number;
+}
+
+export interface CurationEntry extends CurationItem {
+  id: number;
+  content_id: number;
+  owner_type: 'creator' | 'platform';
+  tenant_id: number;
+}
+
+// Tenant collaborators (report 11 §B).
+export type MemberRole = 'admin' | 'editor' | 'author';
+
+export interface TenantMember {
+  id: number;
+  tenant_id: number;
+  user_id: number;
+  role: MemberRole;
+  status: 'active' | 'suspended' | 'revoked';
+  username?: string;
+  email?: string;
+  created_at: string;
+}
+
+export interface TenantMemberInvite {
+  id: number;
+  tenant_id: number;
+  email: string;
+  role: MemberRole;
+  status: 'pending' | 'accepted' | 'revoked' | 'expired';
+  expires_at: string;
+  created_at: string;
+}
+
+export interface InviteInfo {
+  site_name: string;
+  email: string;
+  role: MemberRole;
+  valid: boolean;
+}
+
+export interface TenantRef {
+  tenant_id: number;
+  slug: string;
+  name: string;
+  role: string; // "owner" or member role
+}
+
+// Git-sync binding (report 11 §Git binding).
+export interface GitConfig {
+  repo_url?: string | null;
+  branch: string;
+  sync_enabled: boolean;
+  has_secret: boolean;
+  last_synced_at?: string | null;
+  last_commit?: string | null;
+  webhook_url: string;
+}
+
 export interface Comment {
   id: number;
   content_id: number;

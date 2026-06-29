@@ -20,6 +20,7 @@ type User struct {
 	LastLoginAt     *time.Time     `json:"last_login_at,omitempty"`
 	LoginFailCount  int            `gorm:"default:0" json:"-"`
 	LockedUntil     *time.Time     `json:"-"`
+	TokenVersion    uint           `gorm:"default:0" json:"-"`
 	CreatedAt       time.Time      `json:"created_at"`
 	UpdatedAt       time.Time      `json:"updated_at"`
 	DeletedAt       gorm.DeletedAt `gorm:"index" json:"-"`

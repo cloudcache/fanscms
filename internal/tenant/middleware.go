@@ -4,6 +4,8 @@ import (
 	"net"
 	"strings"
 
+	"cms/pkg/tenantctx"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -123,6 +125,9 @@ func isIPHost(host string) bool {
 func setTenant(c *gin.Context, t *Tenant) {
 	c.Set(ContextKeyTenantID, t.ID)
 	c.Set(ContextKeyTenant, t)
+	// Also carry the tenant on the request context so the GORM tenant-isolation plugin
+	// can scope queries that use db.WithContext(c.Request.Context()).
+	c.Request = c.Request.WithContext(tenantctx.With(c.Request.Context(), t.ID))
 }
 
 // GetTenantID extracts the tenant ID from the gin context.

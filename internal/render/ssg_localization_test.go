@@ -31,7 +31,7 @@ func TestResolveHomeEntry_FromLocalizationSettings(t *testing.T) {
 		{Slug: "home-zh"},
 		{Slug: "home-en"},
 	}
-	homeMap, defaultLang, autoDetect, err := b.resolveHomeEntry(&template.SiteContext{Language: "zh-CN"}, contents)
+	homeMap, defaultLang, autoDetect, err := b.resolveHomeEntry(&template.SiteContext{Language: template.SiteLanguage{Lang: "zh-CN"}}, contents)
 	if err != nil {
 		t.Fatalf("resolveHomeEntry: %v", err)
 	}
@@ -68,7 +68,7 @@ func TestResolveHomeEntry_MissingLocalizationSlugShouldFail(t *testing.T) {
 		{Slug: "home-zh"},
 		{Slug: "home-en"},
 	}
-	_, _, _, err := b.resolveHomeEntry(&template.SiteContext{Language: "zh"}, contents)
+	_, _, _, err := b.resolveHomeEntry(&template.SiteContext{Language: template.SiteLanguage{Lang: "zh"}}, contents)
 	if err == nil {
 		t.Fatalf("expected error")
 	}
@@ -101,7 +101,7 @@ func TestWriteHomeEntryRedirect_ShouldContainPriorityStrategy(t *testing.T) {
 		{Slug: "home-zh"},
 		{Slug: "home-en"},
 	}
-	if err := b.writeHomeEntryRedirect(&template.SiteContext{Title: "Test Site", Language: "zh"}, contents); err != nil {
+	if err := b.writeHomeEntryRedirect(&template.SiteContext{Title: "Test Site", Language: template.SiteLanguage{Lang: "zh"}}, contents); err != nil {
 		t.Fatalf("writeHomeEntryRedirect: %v", err)
 	}
 

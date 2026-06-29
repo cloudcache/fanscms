@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"cms/internal/config"
@@ -43,25 +42,31 @@ type RefreshTokenData struct {
 	UserID    uint64
 	Role      string
 	ExpiresAt time.Time
+	// TokenVersion is the user's token_version at issue time. On refresh it is compared
+	// against the user's current token_version; a mismatch (e.g. after a password change)
+	// invalidates the token. Revokes all of a user's sessions without enumerating tokens.
+	TokenVersion uint
 }
 
 // AuthService provides authentication business logic.
 type AuthService struct {
-	db  *gorm.DB
-	cfg *config.Config
-
-	mu            sync.RWMutex
-	refreshTokens map[string]RefreshTokenData // token string -> data
-	blacklist     map[string]struct{}         // blacklisted token strings
+	db     *gorm.DB
+	cfg    *config.Config
+	store  TokenStore // refresh-token + blacklist persistence (Redis or in-memory)
+	mailer Mailer     // password-reset email delivery (nil → log fallback)
 }
 
-// NewAuthService creates a new AuthService.
+// SetMailer installs an email delivery backend for transactional mail (e.g. SMTP).
+// When unset, a logging fallback is used so the flow works in dev without a provider.
+func (s *AuthService) SetMailer(m Mailer) { s.mailer = m }
+
+// NewAuthService creates a new AuthService. The refresh-token store backend is chosen
+// from cache config (Redis when configured and reachable, else in-memory).
 func NewAuthService(db *gorm.DB, cfg *config.Config) *AuthService {
 	return &AuthService{
-		db:            db,
-		cfg:           cfg,
-		refreshTokens: make(map[string]RefreshTokenData),
-		blacklist:     make(map[string]struct{}),
+		db:    db,
+		cfg:   cfg,
+		store: NewTokenStore(cfg),
 	}
 }
 
@@ -158,6 +163,13 @@ func (s *AuthService) Login(ctx context.Context, req *LoginRequest) (*TokenRespo
 		return nil, newServiceError(ErrCodeUnauthorized, "邮箱或密码错误")
 	}
 
+	// J3: reject non-active accounts (disabled/banned) even with valid credentials,
+	// so an admin suspend/ban actually blocks login. Checked after password
+	// verification to avoid leaking account state to unauthenticated probers.
+	if user.Status != "" && user.Status != "active" {
+		return nil, newServiceError(ErrCodeLocked, "账户已被禁用，请联系管理员")
+	}
+
 	// Successful login: reset fail count, update last_login_at
 	now := time.Now()
 	s.db.WithContext(ctx).Model(&user).Updates(map[string]interface{}{
@@ -194,13 +206,14 @@ func (s *AuthService) Login(ctx context.Context, req *LoginRequest) (*TokenRespo
 	}
 
 	// Store refresh token
-	s.mu.Lock()
-	s.refreshTokens[refreshToken] = RefreshTokenData{
-		UserID:    user.ID,
-		Role:      role,
-		ExpiresAt: time.Now().Add(s.cfg.JWT.RefreshTokenTTL),
+	if err := s.store.SaveRefresh(ctx, refreshToken, RefreshTokenData{
+		UserID:       user.ID,
+		Role:         role,
+		ExpiresAt:    time.Now().Add(s.cfg.JWT.RefreshTokenTTL),
+		TokenVersion: user.TokenVersion,
+	}, s.cfg.JWT.RefreshTokenTTL); err != nil {
+		return nil, newServiceError(ErrCodeInternal, "存储刷新令牌失败")
 	}
-	s.mu.Unlock()
 
 	return &TokenResponse{
 		AccessToken:  accessToken,
@@ -211,10 +224,14 @@ func (s *AuthService) Login(ctx context.Context, req *LoginRequest) (*TokenRespo
 
 // RefreshToken validates an existing refresh token and issues new tokens.
 func (s *AuthService) RefreshToken(ctx context.Context, oldToken string) (*TokenResponse, error) {
-	s.mu.RLock()
-	_, blacklisted := s.blacklist[oldToken]
-	data, exists := s.refreshTokens[oldToken]
-	s.mu.RUnlock()
+	blacklisted, err := s.store.IsBlacklisted(ctx, oldToken)
+	if err != nil {
+		return nil, newServiceError(ErrCodeInternal, "校验刷新令牌失败")
+	}
+	data, exists, err := s.store.GetRefresh(ctx, oldToken)
+	if err != nil {
+		return nil, newServiceError(ErrCodeInternal, "校验刷新令牌失败")
+	}
 
 	if !exists || blacklisted {
 		return nil, newServiceError(ErrCodeInvalidToken, "刷新令牌无效")
@@ -222,10 +239,25 @@ func (s *AuthService) RefreshToken(ctx context.Context, oldToken string) (*Token
 
 	if data.ExpiresAt.Before(time.Now()) {
 		// Clean up expired token
-		s.mu.Lock()
-		delete(s.refreshTokens, oldToken)
-		s.mu.Unlock()
+		_ = s.store.DeleteRefresh(ctx, oldToken)
 		return nil, newServiceError(ErrCodeInvalidToken, "刷新令牌已过期")
+	}
+
+	// J4: reject tokens whose version is stale (password changed / sessions revoked),
+	// and re-check account status so a ban/disable takes effect at refresh too.
+	var u User
+	if err := s.db.WithContext(ctx).Select("token_version", "status").
+		First(&u, data.UserID).Error; err != nil {
+		return nil, newServiceError(ErrCodeInvalidToken, "刷新令牌无效")
+	}
+	if u.TokenVersion != data.TokenVersion {
+		_ = s.store.Blacklist(ctx, oldToken, s.cfg.JWT.RefreshTokenTTL)
+		_ = s.store.DeleteRefresh(ctx, oldToken)
+		return nil, newServiceError(ErrCodeInvalidToken, "刷新令牌已失效，请重新登录")
+	}
+	if u.Status != "" && u.Status != "active" {
+		_ = s.store.DeleteRefresh(ctx, oldToken)
+		return nil, newServiceError(ErrCodeLocked, "账户已被禁用")
 	}
 
 	// Generate new tokens
@@ -244,16 +276,17 @@ func (s *AuthService) RefreshToken(ctx context.Context, oldToken string) (*Token
 		return nil, newServiceError(ErrCodeInternal, "生成刷新令牌失败")
 	}
 
-	// Blacklist old token and store new one
-	s.mu.Lock()
-	s.blacklist[oldToken] = struct{}{}
-	delete(s.refreshTokens, oldToken)
-	s.refreshTokens[newRefreshToken] = RefreshTokenData{
-		UserID:    data.UserID,
-		Role:      data.Role,
-		ExpiresAt: time.Now().Add(s.cfg.JWT.RefreshTokenTTL),
+	// Rotate: blacklist the old token (so it can't be reused) and store the new one.
+	_ = s.store.Blacklist(ctx, oldToken, s.cfg.JWT.RefreshTokenTTL)
+	_ = s.store.DeleteRefresh(ctx, oldToken)
+	if err := s.store.SaveRefresh(ctx, newRefreshToken, RefreshTokenData{
+		UserID:       data.UserID,
+		Role:         data.Role,
+		ExpiresAt:    time.Now().Add(s.cfg.JWT.RefreshTokenTTL),
+		TokenVersion: u.TokenVersion,
+	}, s.cfg.JWT.RefreshTokenTTL); err != nil {
+		return nil, newServiceError(ErrCodeInternal, "存储刷新令牌失败")
 	}
-	s.mu.Unlock()
 
 	return &TokenResponse{
 		AccessToken:  accessToken,
@@ -263,13 +296,9 @@ func (s *AuthService) RefreshToken(ctx context.Context, oldToken string) (*Token
 }
 
 // Logout invalidates the given refresh token.
-func (s *AuthService) Logout(_ context.Context, refreshToken string, _ string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	s.blacklist[refreshToken] = struct{}{}
-	delete(s.refreshTokens, refreshToken)
-	return nil
+func (s *AuthService) Logout(ctx context.Context, refreshToken string, _ string) error {
+	_ = s.store.Blacklist(ctx, refreshToken, s.cfg.JWT.RefreshTokenTTL)
+	return s.store.DeleteRefresh(ctx, refreshToken)
 }
 
 // getUserRole retrieves the highest-priority role name for a user.

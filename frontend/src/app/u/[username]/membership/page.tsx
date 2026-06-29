@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { Crown, Check, Loader2 } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
+import { centsToYuan } from '@/lib/money';
 import { useAuth } from '@/lib/auth-context';
 import type { VisitorPlan, ApiResponse } from '@/types';
 
@@ -192,7 +193,7 @@ export default function MembershipPage() {
                         <span className="text-sm text-text-secondary">
                           {plan.currency === 'CNY' ? '¥' : plan.currency === 'USD' ? '$' : plan.currency}
                         </span>
-                        <span className="text-3xl font-extrabold text-text">{plan.price}</span>
+                        <span className="text-3xl font-extrabold text-text">{centsToYuan(plan.price)}</span>
                         <span className="text-sm text-text-secondary">
                           {BILLING_CYCLE_LABELS[plan.billing_cycle] || plan.billing_cycle}
                         </span>

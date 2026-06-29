@@ -3,6 +3,7 @@ package auth
 import (
 	"net/http"
 	"regexp"
+	"time"
 
 	"cms/pkg/middleware"
 	"cms/pkg/response"
@@ -64,10 +65,17 @@ func NewAuthHandler(svc *AuthService) *AuthHandler {
 func (h *AuthHandler) RegisterRoutes(rg *gin.RouterGroup, jwtSecret string) {
 	auth := rg.Group("/auth")
 	{
-		auth.POST("/register", h.RegisterHandler)
-		auth.POST("/login", h.LoginHandler)
-		auth.POST("/refresh", h.RefreshHandler)
+		// Per-IP throttles to blunt registration spam, credential stuffing/brute force,
+		// and refresh-token grinding. Account-level login lockout is enforced separately
+		// in the service layer; this adds an IP dimension lockout does not cover.
+		auth.POST("/register", middleware.IPRateLimit(5, time.Minute), h.RegisterHandler)
+		auth.POST("/login", middleware.IPRateLimit(10, time.Minute), h.LoginHandler)
+		auth.POST("/refresh", middleware.IPRateLimit(30, time.Minute), h.RefreshHandler)
 		auth.POST("/logout", middleware.Auth(jwtSecret), h.LogoutHandler)
+		// Forgot-password (J2): both heavily rate-limited; forgot-password always
+		// returns a generic response to avoid account enumeration.
+		auth.POST("/forgot-password", middleware.IPRateLimit(5, time.Minute), h.ForgotPasswordHandler)
+		auth.POST("/reset-password", middleware.IPRateLimit(5, time.Minute), h.ResetPasswordHandler)
 	}
 }
 
@@ -147,6 +155,52 @@ func (h *AuthHandler) LogoutHandler(c *gin.Context) {
 	}
 
 	response.Success(c, nil)
+}
+
+// ForgotPasswordHandler handles POST /auth/forgot-password. Always returns a generic
+// success so callers cannot tell whether the email is registered.
+func (h *AuthHandler) ForgotPasswordHandler(c *gin.Context) {
+	var req struct {
+		Email string `json:"email" binding:"required,email"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请输入有效的邮箱地址")
+		return
+	}
+	// Best-effort; errors are logged inside the service, never surfaced to the caller.
+	_ = h.svc.RequestPasswordReset(c.Request.Context(), req.Email, resetBaseURL(c))
+	response.Success(c, gin.H{"message": "如果该邮箱已注册，我们已发送密码重置链接"})
+}
+
+// ResetPasswordHandler handles POST /auth/reset-password.
+func (h *AuthHandler) ResetPasswordHandler(c *gin.Context) {
+	var req struct {
+		Token    string `json:"token" binding:"required"`
+		Password string `json:"password" binding:"required,min=8,max=72"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "参数校验失败: "+err.Error())
+		return
+	}
+	if err := h.svc.ResetPassword(c.Request.Context(), req.Token, req.Password); err != nil {
+		handleServiceError(c, err)
+		return
+	}
+	response.Success(c, gin.H{"message": "密码已重置，请使用新密码登录"})
+}
+
+// resetBaseURL builds the frontend reset-password page URL from the request, so the
+// emailed link points back at the same origin the user came from.
+func resetBaseURL(c *gin.Context) string {
+	scheme := "https"
+	if p := c.GetHeader("X-Forwarded-Proto"); p != "" {
+		scheme = p
+	}
+	host := c.GetHeader("X-Forwarded-Host")
+	if host == "" {
+		host = c.Request.Host
+	}
+	return scheme + "://" + host + "/reset-password"
 }
 
 // handleServiceError maps service-layer errors to HTTP responses.

@@ -329,6 +329,7 @@ func (e *Executor) runBuild(ctx context.Context, workDir string, msg mq.BuildMes
 		var preFetched *render.PreFetchedData
 		if msg.Payload != nil {
 			preFetched = mqPayloadToPreFetched(msg.Payload)
+			e.applyCurationParams(preFetched, msg.TenantID)
 		}
 
 		// BaseURL is the site root (e.g. "https://example.com"); SSGBuilder
@@ -375,6 +376,7 @@ func (e *Executor) runBuildFramework(ctx context.Context, workDir string, msg mq
 	var preFetched *render.PreFetchedData
 	if msg.Payload != nil {
 		preFetched = mqPayloadToPreFetched(msg.Payload)
+		e.applyCurationParams(preFetched, msg.TenantID)
 	}
 
 	platformData := PlatformData{
@@ -950,6 +952,28 @@ func isMissingWorkspaceTableErrForExecutor(err error) bool {
 // Only called when the MQ message has no pre-fetched payload.
 func (e *Executor) loadTenantConfig(tenantID uint64) (*render.TenantBuildConfig, error) {
 	return render.LoadTenantBuildConfig(e.db, tenantID)
+}
+
+// applyCurationParams stamps editorial curation (weight + featured/recommended/
+// pinned) onto prefetched content records, so both the GoEngine and the Hugo
+// content exporter emit the same params/weight. The MQ payload carries no
+// curation, so this queries the DB (report 11 §C).
+func (e *Executor) applyCurationParams(pf *render.PreFetchedData, tenantID uint64) {
+	if pf == nil || e.db == nil || tenantID == 0 {
+		return
+	}
+	params := render.LoadContentCurationParams(e.db, tenantID)
+	if len(params) == 0 {
+		return
+	}
+	for i := range pf.Contents {
+		if p, ok := params[pf.Contents[i].ID]; ok {
+			pf.Contents[i].Weight = p.Weight
+			pf.Contents[i].Featured = p.Featured
+			pf.Contents[i].Recommended = p.Recommended
+			pf.Contents[i].Pinned = p.Pinned
+		}
+	}
 }
 
 // mqPayloadToPreFetched converts an mq.BuildPayload into the render package's

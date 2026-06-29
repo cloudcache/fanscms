@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 	"time"
 
@@ -25,7 +24,7 @@ type CreateProductRequest struct {
 	Name         string          `json:"name" binding:"required"`
 	Description  string          `json:"description"`
 	Type         string          `json:"type" binding:"required,oneof=one_time recurring"`
-	Price        float64         `json:"price" binding:"required,gt=0"`
+	Price        int64           `json:"price" binding:"required,gt=0"` // minor units (cents/分)
 	Currency     string          `json:"currency" binding:"required"`
 	DurationDays *uint           `json:"duration_days"`
 	BillingCycle *string         `json:"billing_cycle"`
@@ -39,7 +38,7 @@ type UpdateProductRequest struct {
 	Name         *string         `json:"name"`
 	Description  *string         `json:"description"`
 	Type         *string         `json:"type" binding:"omitempty,oneof=one_time recurring"`
-	Price        *float64        `json:"price" binding:"omitempty,gt=0"`
+	Price        *int64          `json:"price" binding:"omitempty,gt=0"` // minor units (cents/分)
 	Currency     *string         `json:"currency"`
 	DurationDays *uint           `json:"duration_days"`
 	BillingCycle *string         `json:"billing_cycle"`
@@ -76,6 +75,11 @@ type PaymentWebhookPayload struct {
 	PaidAt    string `json:"paid_at"`
 	Signature string `json:"signature"`
 	Timestamp string `json:"timestamp"`
+	// AmountMinor / Currency are the provider-reported settled amount (smallest unit)
+	// and ISO currency. When AmountMinor > 0 the processor asserts they match the order
+	// before granting access (server-side amount verification). 0 = not reported → skip.
+	AmountMinor int64  `json:"amount_minor"`
+	Currency    string `json:"currency"`
 }
 
 // Service error sentinels.
@@ -87,6 +91,7 @@ var (
 	ErrInvalidSignature     = errors.New("invalid payment signature")
 	ErrOrderAlreadyHandled  = errors.New("order already processed")
 	ErrGatewayNotConfigured = errors.New("payment gateway not configured")
+	ErrAmountMismatch       = errors.New("payment amount does not match order")
 )
 
 // RechargeProcessor is an optional hook invoked from processPayment when the
@@ -100,6 +105,13 @@ type RechargeProcessor interface {
 	HandleRechargeWebhook(ctx context.Context, payload *PaymentWebhookPayload) (bool, error)
 }
 
+// EarningsCreditor credits a creator's earnings for a paid FIAT order, within the given
+// tx (so it is atomic with activation). Implemented by the wallet service; wired in main
+// to avoid an import cycle. `source` is the earning type for reporting.
+type EarningsCreditor interface {
+	CreditOrderEarnings(tx *gorm.DB, tenantID, creatorID uint64, fiatCents int64, source string, orderID, payerUserID uint64) error
+}
+
 // Service contains business logic for subscriptions, orders, and products.
 type Service struct {
 	db                *gorm.DB
@@ -107,6 +119,7 @@ type Service struct {
 	webhookSecret     string
 	registry          *payment.Registry
 	rechargeProcessor RechargeProcessor
+	earningsCreditor  EarningsCreditor
 }
 
 // NewService creates a new subscription Service.
@@ -122,6 +135,11 @@ func NewService(db *gorm.DB, webhookSecret string, registry *payment.Registry) *
 // SetRechargeProcessor installs the wallet recharge hook.
 func (s *Service) SetRechargeProcessor(p RechargeProcessor) {
 	s.rechargeProcessor = p
+}
+
+// SetEarningsCreditor installs the creator-earnings crediting hook (fiat path).
+func (s *Service) SetEarningsCreditor(c EarningsCreditor) {
+	s.earningsCreditor = c
 }
 
 // ---- Product operations ----
@@ -286,10 +304,9 @@ func (s *Service) CreateOrder(ctx context.Context, userID uint64, req *CreateOrd
 		return nil, nil, fmt.Errorf("return_url is required for %s", channel)
 	}
 
-	amount := int64(math.Round(product.Price * 100))
 	params := &payment.CheckoutParams{
 		OrderNo:     order.OrderNo,
-		Amount:      amount,
+		Amount:      product.Price, // already minor units (cents)
 		Currency:    product.Currency,
 		ProductName: product.Name,
 		SuccessURL:  req.ReturnURL,
@@ -399,6 +416,19 @@ func (s *Service) processPayment(ctx context.Context, payload *PaymentWebhookPay
 	// Validate status transition
 	if !isValidOrderTransition(order.Status, payload.Status) {
 		return ErrInvalidTransition
+	}
+
+	// Server-side amount verification: never grant access for less than the order
+	// amount. Only enforced when the provider reported an amount (AmountMinor > 0);
+	// some providers omit it, in which case we cannot verify and skip the check.
+	if payload.Status == "paid" && payload.AmountMinor > 0 {
+		expected := order.Amount // already minor units (cents)
+		if payload.AmountMinor != expected {
+			return fmt.Errorf("%w: order %s expected %d, got %d", ErrAmountMismatch, order.OrderNo, expected, payload.AmountMinor)
+		}
+		if payload.Currency != "" && order.Currency != "" && !strings.EqualFold(payload.Currency, order.Currency) {
+			return fmt.Errorf("%w: order %s currency expected %s, got %s", ErrAmountMismatch, order.OrderNo, order.Currency, payload.Currency)
+		}
 	}
 
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -638,11 +668,55 @@ func (s *Service) activateVisitorSubscription(tx *gorm.DB, order *Order) error {
 		// No expiry
 	}
 
-	return tx.Exec(
+	if err := tx.Exec(
 		`INSERT INTO visitor_subscriptions (tenant_id, user_id, plan_id, order_id, status, started_at, expires_at, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, 'active', ?, ?, NOW(), NOW())`,
 		extra.TenantID, order.UserID, extra.PlanID, order.ID, now, expiresAt,
-	).Error
+	).Error; err != nil {
+		return err
+	}
+
+	// Credit the creator's earnings for this fiat sale (Ling path credits at purchase
+	// time; the fiat path must credit here, atomically with activation).
+	return s.creditFiatOrderEarnings(tx, extra.TenantID, order, "visitor_subscription")
+}
+
+// creditFiatOrderEarnings resolves the tenant's creator and credits earnings for a paid
+// fiat order. No-op if no earnings creditor is wired or the creator can't be resolved.
+func (s *Service) creditFiatOrderEarnings(tx *gorm.DB, tenantID uint64, order *Order, source string) error {
+	if s.earningsCreditor == nil || tenantID == 0 {
+		return nil
+	}
+	// Only credit Ling earnings when the PLATFORM held the funds. If the sale went through
+	// the creator's own gateway (gateway_scope=creator), the creator was already paid
+	// directly — crediting withdrawable earnings too would double-pay them.
+	if orderGatewayScope(order) == "creator" {
+		return nil
+	}
+	var creatorID uint64
+	tx.Raw("SELECT creator_id FROM tenants WHERE id = ?", tenantID).Scan(&creatorID)
+	if creatorID == 0 {
+		return nil
+	}
+	return s.earningsCreditor.CreditOrderEarnings(tx, tenantID, creatorID, order.Amount, source, order.ID, order.UserID)
+}
+
+// orderGatewayScope reads the gateway_scope recorded on the order's extra ("platform"
+// default, "creator" when the sale used the creator's own gateway).
+func orderGatewayScope(order *Order) string {
+	if order.Extra == nil || *order.Extra == "" {
+		return "platform"
+	}
+	var extra struct {
+		GatewayScope string `json:"gateway_scope"`
+	}
+	if err := json.Unmarshal([]byte(*order.Extra), &extra); err != nil {
+		return "platform"
+	}
+	if extra.GatewayScope == "creator" {
+		return "creator"
+	}
+	return "platform"
 }
 
 // activateCreatorPlanSubscription creates a creator_plan_subscription for a paid creator plan order.
@@ -651,17 +725,24 @@ func (s *Service) activateCreatorPlanSubscription(tx *gorm.DB, order *Order) err
 		return fmt.Errorf("order missing extra data for creator plan subscription")
 	}
 	var extra struct {
-		PlanID uint `json:"plan_id"`
+		PlanID   uint   `json:"plan_id"`
+		TenantID uint64 `json:"tenant_id"`
 	}
 	if err := json.Unmarshal([]byte(*order.Extra), &extra); err != nil {
 		return fmt.Errorf("failed to parse order extra: %w", err)
 	}
 
-	// Get tenant for this creator
-	var tenantID uint64
-	tx.Raw("SELECT id FROM tenants WHERE creator_id = ? AND deleted_at IS NULL LIMIT 1", order.UserID).Scan(&tenantID)
+	// Resolve the target tenant from the order itself (the upgrade handler records
+	// tenant_id in extra). Do NOT key off creator_id = order.UserID: the paying user
+	// is not necessarily the tenant's creator_id, which would upgrade the wrong tenant
+	// or fail outright. Fall back to the creator lookup only for legacy orders that
+	// predate tenant_id being recorded in extra.
+	tenantID := extra.TenantID
 	if tenantID == 0 {
-		return fmt.Errorf("no tenant found for creator %d", order.UserID)
+		tx.Raw("SELECT id FROM tenants WHERE creator_id = ? AND deleted_at IS NULL LIMIT 1", order.UserID).Scan(&tenantID)
+	}
+	if tenantID == 0 {
+		return fmt.Errorf("no tenant found for creator plan order %d (user %d)", order.ID, order.UserID)
 	}
 
 	// Get plan details for billing cycle
@@ -714,12 +795,19 @@ func (s *Service) activateContentPurchase(tx *gorm.DB, order *Order) error {
 		return fmt.Errorf("order missing purchase_id for content purchase")
 	}
 	now := time.Now()
-	return tx.Exec(
+	if err := tx.Exec(
 		`UPDATE content_purchases
 		 SET status = 'completed', purchased_at = ?
 		 WHERE id = ?`,
 		now, extra.PurchaseID,
-	).Error
+	).Error; err != nil {
+		return err
+	}
+
+	// Credit the creator's earnings for this fiat content purchase.
+	var tenantID uint64
+	tx.Raw("SELECT tenant_id FROM content_purchases WHERE id = ?", extra.PurchaseID).Scan(&tenantID)
+	return s.creditFiatOrderEarnings(tx, tenantID, order, "content_purchase")
 }
 
 func (s *Service) updateContentPurchaseStatus(tx *gorm.DB, order *Order, status string) error {

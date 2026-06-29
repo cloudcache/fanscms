@@ -27,6 +27,7 @@ const ROLE_OPTIONS = [
   { value: '', label: '全部角色' },
   { value: 'super_admin', label: '超级管理员' },
   { value: 'admin', label: '管理员' },
+  { value: 'finance', label: '财务' },
   { value: 'editor', label: '编辑' },
   { value: 'creator', label: '创作者' },
   { value: 'author', label: '作者' },
@@ -36,6 +37,7 @@ const ROLE_OPTIONS = [
 const ALL_ROLES = [
   { value: 'super_admin', label: '超级管理员' },
   { value: 'admin', label: '管理员' },
+  { value: 'finance', label: '财务' },
   { value: 'editor', label: '编辑' },
   { value: 'creator', label: '创作者' },
   { value: 'author', label: '作者' },
@@ -57,6 +59,7 @@ const STATUS_COLOR: Record<string, string> = {
 const ROLE_COLORS: Record<string, string> = {
   super_admin: 'bg-purple-100 text-purple-700',
   admin: 'bg-blue-100 text-blue-700',
+  finance: 'bg-emerald-100 text-emerald-700',
   editor: 'bg-cyan-100 text-cyan-700',
   author: 'bg-amber-100 text-amber-700',
   member: 'bg-gray-100 text-gray-600',
@@ -65,6 +68,7 @@ const ROLE_COLORS: Record<string, string> = {
 const ROLE_LABEL: Record<string, string> = {
   super_admin: '超级管理员',
   admin: '管理员',
+  finance: '财务',
   editor: '编辑',
   author: '作者',
   member: '会员',

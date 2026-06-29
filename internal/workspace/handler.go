@@ -52,12 +52,15 @@ func (h *Handler) RegisterRoutes(creatorGroup *gin.RouterGroup, adminGroup ...*g
 		creatorGroup.POST("/workspace/revisions/:id/rollback", h.RollbackRevision)
 	}
 	if len(adminGroup) > 0 && adminGroup[0] != nil {
-		adminGroup[0].GET("/workspace/revisions/current", h.GetCurrentRevision)
-		adminGroup[0].GET("/workspace/visual-editor", h.GetVisualEditorProfile)
-		adminGroup[0].GET("/workspace/revisions/:id", h.GetRevision)
-		adminGroup[0].GET("/workspace/revisions/:id/preview/*path", h.ServePreview)
-		adminGroup[0].POST("/workspace/revisions/:id/publish", h.PublishRevision)
-		adminGroup[0].POST("/workspace/revisions/:id/rollback", h.RollbackRevision)
+		// Shared adminGroup enforces auth only; require editor+ to manage/publish revisions.
+		ag := adminGroup[0].Group("")
+		ag.Use(middleware.RequireRole("editor"))
+		ag.GET("/workspace/revisions/current", h.GetCurrentRevision)
+		ag.GET("/workspace/visual-editor", h.GetVisualEditorProfile)
+		ag.GET("/workspace/revisions/:id", h.GetRevision)
+		ag.GET("/workspace/revisions/:id/preview/*path", h.ServePreview)
+		ag.POST("/workspace/revisions/:id/publish", h.PublishRevision)
+		ag.POST("/workspace/revisions/:id/rollback", h.RollbackRevision)
 	}
 }
 

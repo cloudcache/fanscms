@@ -12,7 +12,7 @@ type CreatorPlan struct {
 	Description *string `gorm:"type:text" json:"description,omitempty"`
 
 	// Pricing
-	Price        float64 `gorm:"type:decimal(10,2);default:0" json:"price"`
+	Price        int64   `gorm:"default:0" json:"price"` // minor units (cents/分)
 	Currency     string  `gorm:"type:varchar(8);default:CNY" json:"currency"`
 	BillingCycle string  `gorm:"type:varchar(20);default:free" json:"billing_cycle"` // monthly|quarterly|yearly|lifetime|free
 	TrialDays    uint    `gorm:"default:0" json:"trial_days"`
@@ -63,7 +63,7 @@ type VisitorPlan struct {
 	Description *string `gorm:"type:text" json:"description,omitempty"`
 
 	// Pricing
-	Price        float64 `gorm:"type:decimal(10,2);default:0" json:"price"`
+	Price        int64   `gorm:"default:0" json:"price"` // minor units (cents/分)
 	Currency     string  `gorm:"type:varchar(8);default:CNY" json:"currency"`
 	BillingCycle string  `gorm:"type:varchar(20);default:monthly" json:"billing_cycle"`
 	TrialDays    uint    `gorm:"default:0" json:"trial_days"`
@@ -145,7 +145,7 @@ type CreateCreatorPlanRequest struct {
 	Name         string       `json:"name" binding:"required,max=64"`
 	Slug         string       `json:"slug" binding:"required,max=64"`
 	Description  *string      `json:"description"`
-	Price        float64      `json:"price" binding:"min=0"`
+	Price        int64        `json:"price" binding:"min=0"` // minor units (cents/分)
 	Currency     string       `json:"currency" binding:"omitempty,max=8"`
 	BillingCycle string       `json:"billing_cycle" binding:"required,oneof=monthly quarterly yearly lifetime free"`
 	TrialDays    uint         `json:"trial_days"`
@@ -159,7 +159,7 @@ type CreateCreatorPlanRequest struct {
 type UpdateCreatorPlanRequest struct {
 	Name         *string       `json:"name" binding:"omitempty,max=64"`
 	Description  *string       `json:"description"`
-	Price        *float64      `json:"price" binding:"omitempty,min=0"`
+	Price        *int64        `json:"price" binding:"omitempty,min=0"` // minor units (cents/分)
 	Currency     *string       `json:"currency" binding:"omitempty,max=8"`
 	BillingCycle *string       `json:"billing_cycle" binding:"omitempty,oneof=monthly quarterly yearly lifetime free"`
 	TrialDays    *uint         `json:"trial_days"`
@@ -180,7 +180,7 @@ type CreateVisitorPlanRequest struct {
 	Name         string  `json:"name" binding:"required,max=128"`
 	Slug         string  `json:"slug" binding:"required,max=128"`
 	Description  *string `json:"description"`
-	Price        float64 `json:"price" binding:"min=0"`
+	Price        int64   `json:"price" binding:"min=0"` // minor units (cents/分)
 	Currency     string  `json:"currency" binding:"omitempty,max=8"`
 	BillingCycle string  `json:"billing_cycle" binding:"required,oneof=monthly quarterly yearly lifetime free"`
 	TrialDays    uint    `json:"trial_days"`
@@ -195,7 +195,7 @@ type CreateVisitorPlanRequest struct {
 type UpdateVisitorPlanRequest struct {
 	Name         *string  `json:"name" binding:"omitempty,max=128"`
 	Description  *string  `json:"description"`
-	Price        *float64 `json:"price" binding:"omitempty,min=0"`
+	Price        *int64   `json:"price" binding:"omitempty,min=0"` // minor units (cents/分)
 	Currency     *string  `json:"currency" binding:"omitempty,max=8"`
 	BillingCycle *string  `json:"billing_cycle" binding:"omitempty,oneof=monthly quarterly yearly lifetime free"`
 	TrialDays    *uint    `json:"trial_days"`

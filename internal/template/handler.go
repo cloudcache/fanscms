@@ -73,27 +73,34 @@ func NewThemeHandler(manager *ThemeManager, themesDir string, db *gorm.DB, tfs *
 //	GET    /templates/*path     — read a template file
 //	PUT    /templates/*path     — save a template file
 func (h *ThemeHandler) RegisterRoutes(admin *gin.RouterGroup) {
-	admin.GET("/themes", h.ListThemes)
-	admin.PUT("/themes/active", h.SetActiveTheme)
-	admin.POST("/themes/upload", h.UploadTheme)
-	admin.DELETE("/themes/:dir_name", h.DeleteTheme)
-	admin.GET("/template-context", h.AdminTemplateContext)
-	admin.GET("/templates/*path", h.ReadTemplate)
-	admin.PUT("/templates/*path", h.WriteTemplate)
-	admin.GET("/data-context", h.AdminDataContext)
-	admin.GET("/data-tree", h.AdminDataTree)
-	admin.GET("/data-files/*path", h.AdminReadDataFile)
-	admin.PUT("/data-files/*path", h.AdminWriteDataFile)
+	// These routes read and WRITE platform/tenant template and data files (template
+	// writes are effectively code execution in the Hugo render path). The shared
+	// adminGroup only enforces authentication, so gate this whole block at admin+.
+	// Use a child group so the guard does not leak onto other handlers sharing adminGroup.
+	g := admin.Group("")
+	g.Use(middleware.RequireRole("admin"))
+
+	g.GET("/themes", h.ListThemes)
+	g.PUT("/themes/active", h.SetActiveTheme)
+	g.POST("/themes/upload", h.UploadTheme)
+	g.DELETE("/themes/:dir_name", h.DeleteTheme)
+	g.GET("/template-context", h.AdminTemplateContext)
+	g.GET("/templates/*path", h.ReadTemplate)
+	g.PUT("/templates/*path", h.WriteTemplate)
+	g.GET("/data-context", h.AdminDataContext)
+	g.GET("/data-tree", h.AdminDataTree)
+	g.GET("/data-files/*path", h.AdminReadDataFile)
+	g.PUT("/data-files/*path", h.AdminWriteDataFile)
 
 	// Admin: manage any tenant's templates
-	admin.GET("/tenants/:id/template-context", h.AdminTenantTemplateContext)
-	admin.GET("/tenants/:id/template-tree", h.AdminTenantTemplateTree)
-	admin.GET("/tenants/:id/templates/*path", h.AdminReadTenantTemplate)
-	admin.PUT("/tenants/:id/templates/*path", h.AdminWriteTenantTemplate)
-	admin.GET("/tenants/:id/data-context", h.AdminTenantDataContext)
-	admin.GET("/tenants/:id/data-tree", h.AdminTenantDataTree)
-	admin.GET("/tenants/:id/data-files/*path", h.AdminReadTenantDataFile)
-	admin.PUT("/tenants/:id/data-files/*path", h.AdminWriteTenantDataFile)
+	g.GET("/tenants/:id/template-context", h.AdminTenantTemplateContext)
+	g.GET("/tenants/:id/template-tree", h.AdminTenantTemplateTree)
+	g.GET("/tenants/:id/templates/*path", h.AdminReadTenantTemplate)
+	g.PUT("/tenants/:id/templates/*path", h.AdminWriteTenantTemplate)
+	g.GET("/tenants/:id/data-context", h.AdminTenantDataContext)
+	g.GET("/tenants/:id/data-tree", h.AdminTenantDataTree)
+	g.GET("/tenants/:id/data-files/*path", h.AdminReadTenantDataFile)
+	g.PUT("/tenants/:id/data-files/*path", h.AdminWriteTenantDataFile)
 }
 
 func (h *ThemeHandler) RegisterCreatorRoutes(creator *gin.RouterGroup) {

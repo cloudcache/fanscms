@@ -42,6 +42,61 @@ func NewContentService(db *gorm.DB) *ContentService {
 	}
 }
 
+// WithContext returns a copy of the service whose DB access runs under ctx. Combined
+// with the gormtenant plugin, this auto-scopes content queries to the tenant carried on
+// the context — a backstop alongside the explicit *ForTenant methods. Callers in request
+// handlers should use s.WithContext(c.Request.Context()).
+func (s *ContentService) WithContext(ctx context.Context) *ContentService {
+	cp := *s
+	cp.db = s.db.WithContext(ctx)
+	cp.repo = s.repo.WithContext(ctx)
+	return &cp
+}
+
+// AttachInteractionCounts populates the transient CommentCount + ReactionCounts on each
+// content via batch queries (O(1) round-trips for the page). Used by the creator stats
+// view to show real interaction numbers.
+func (s *ContentService) AttachInteractionCounts(items []Content) {
+	if len(items) == 0 {
+		return
+	}
+	ids := make([]uint64, len(items))
+	for i := range items {
+		ids[i] = items[i].ID
+	}
+
+	type rcRow struct {
+		ContentID    uint64
+		LikeCount    int64
+		DislikeCount int64
+	}
+	var rcs []rcRow
+	s.db.Raw(`SELECT content_id, like_count, dislike_count FROM reaction_counts WHERE content_id IN ?`, ids).Scan(&rcs)
+	rcMap := make(map[uint64]ReactionCounts, len(rcs))
+	for _, r := range rcs {
+		rcMap[r.ContentID] = ReactionCounts{Like: r.LikeCount, Dislike: r.DislikeCount}
+	}
+
+	type ccRow struct {
+		ContentID uint64
+		N         int64
+	}
+	var ccs []ccRow
+	s.db.Raw(`SELECT content_id, COUNT(*) AS n FROM comments WHERE content_id IN ? AND status = 'approved' GROUP BY content_id`, ids).Scan(&ccs)
+	ccMap := make(map[uint64]int64, len(ccs))
+	for _, r := range ccs {
+		ccMap[r.ContentID] = r.N
+	}
+
+	for i := range items {
+		if rc, ok := rcMap[items[i].ID]; ok {
+			c := rc
+			items[i].ReactionCounts = &c
+		}
+		items[i].CommentCount = int(ccMap[items[i].ID])
+	}
+}
+
 // SetModerator injects the moderation resolver (called during server init).
 func (s *ContentService) SetModerator(m *moderation.Resolver) {
 	s.moderator = m
@@ -175,12 +230,18 @@ func (s *ContentService) Update(content *Content, req UpdateContentRequest, edit
 			return fmt.Errorf("slug generation failed: %w", err)
 		}
 		content.Slug = uniqueSlug
-	} else if req.Title != "" && isUntitledSlug(content.Slug) {
+	} else if req.Title != "" && isUntitledSlug(content.Slug) && content.PublishedAt == nil {
 		// Auto-upgrade: content was created without a title ("untitled-N" slug).
 		// Now that a real title is being set for the first time, derive a proper
 		// slug from it so the published URL reflects the actual content title.
 		// Only do this when no explicit slug was provided in the request — if the
 		// editor wants to keep the old slug they can set req.Slug explicitly.
+		//
+		// GUARD: never auto-mutate the slug of content that has been published
+		// (PublishedAt != nil). The live URL is already in use; silently changing it
+		// here would 404 the old path (a content_update build is incremental and does
+		// not purge the old static file). Once published, slug changes must be an
+		// explicit editor action (req.Slug), not a side effect of setting a title.
 		newSlug := utils.Slugify(req.Title)
 		if !isUntitledSlug(newSlug) { // only upgrade if new slug is meaningful
 			uniqueSlug, err := s.ensureUniqueSlug(content.TenantID, newSlug, content.ID)

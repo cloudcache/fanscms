@@ -2,8 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { Image as ImageIcon, List, Lock, DollarSign } from 'lucide-react';
-import MarkdownRenderer from '@/components/MarkdownRenderer';
-import type { VisitorPlan } from '@/types';
+import { api } from '@/lib/api';
+import type { VisitorPlan, ApiResponse } from '@/types';
 
 type FocusSurface = 'hero' | 'toc' | 'gate' | 'pricing' | 'markdown';
 
@@ -92,6 +92,25 @@ export default function ContentPreviewCanvas({
     document.addEventListener('mousedown', handlePointerDown);
     return () => document.removeEventListener('mousedown', handlePointerDown);
   }, [quickPanel]);
+
+  // Instant draft preview rendered by the SAME goldmark engine as the published Go SSG
+  // (debounced server call). Shortcodes / render hooks / theme templates+CSS are NOT
+  // executed — they appear as source, by design. Keeps preview == published body.
+  const [bodyHtml, setBodyHtml] = useState('');
+  useEffect(() => {
+    const text = markdown || '';
+    if (!text.trim()) {
+      setBodyHtml('');
+      return;
+    }
+    const timer = setTimeout(() => {
+      api
+        .creatorPreviewMarkdown(text)
+        .then((res: ApiResponse<{ html: string }>) => setBodyHtml(res.data?.html || ''))
+        .catch(() => {/* keep last rendered html on transient error */});
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [markdown]);
 
   const openFocusedSurface = (surface: FocusSurface) => {
     setQuickPanel(null);
@@ -222,7 +241,12 @@ export default function ContentPreviewCanvas({
         onClick={() => onFocusSurface?.('markdown')}
         className="block w-full flex-1 border-t border-border px-5 py-6 text-left transition hover:bg-slate-50/50"
       >
-        <MarkdownRenderer content={markdown || '点击左侧开始写正文。'} />
+        {bodyHtml ? (
+          // Rendered by goldmark (server) — same engine as published Go SSG output.
+          <div className="prose prose-slate max-w-none" dangerouslySetInnerHTML={{ __html: bodyHtml }} />
+        ) : (
+          <p className="text-slate-400">点击左侧开始写正文。</p>
+        )}
       </button>
     </div>
   );

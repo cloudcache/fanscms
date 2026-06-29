@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { api } from '@/lib/api';
+import { centsToYuan } from '@/lib/money';
 import type { WithdrawalRequest, ApiResponse } from '@/types';
 import { CheckCircle, XCircle, Clock, AlertCircle } from 'lucide-react';
 
@@ -116,7 +117,7 @@ export default function AdminWithdrawalsPage() {
                   <td className="px-3 py-3">{w.creator_username ?? w.creator_id}</td>
                   <td className="px-3 py-3 text-gray-500">{w.tenant_slug ?? '-'}</td>
                   <td className="px-3 py-3 font-semibold">{w.ling_amount.toLocaleString()} 灵</td>
-                  <td className="px-3 py-3">¥{w.fiat_amount_net.toFixed(2)}</td>
+                  <td className="px-3 py-3">¥{centsToYuan(w.fiat_amount_net).toFixed(2)}</td>
                   <td className="px-3 py-3 text-xs text-gray-500 max-w-[120px] truncate">
                     {w.payment_channel && <span className="mr-1 font-medium">{w.payment_channel}</span>}
                     {w.payment_account}

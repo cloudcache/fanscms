@@ -116,6 +116,9 @@ func (g *StripeGateway) VerifyWebhook(payload []byte, signature string) (*Webhoo
 					result.OrderNo = orderNo
 				}
 			}
+			// AmountTotal is already in the smallest currency unit (cents).
+			result.AmountMinor = sess.AmountTotal
+			result.Currency = string(sess.Currency)
 			if sess.PaymentStatus == stripe.CheckoutSessionPaymentStatusPaid {
 				result.Status = "paid"
 			} else {

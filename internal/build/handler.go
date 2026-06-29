@@ -39,7 +39,9 @@ func (h *Handler) RegisterRoutes(creatorGroup *gin.RouterGroup, adminGroup ...*g
 	creatorGroup.PUT("/notifications/:id/read", h.MarkRead)
 
 	if len(adminGroup) > 0 && adminGroup[0] != nil {
-		ag := adminGroup[0]
+		// Shared adminGroup enforces auth only; these platform build-ops require admin+.
+		ag := adminGroup[0].Group("")
+		ag.Use(middleware.RequireRole("admin"))
 		ag.GET("/builds", h.AdminListBuilds)
 		ag.POST("/builds/trigger", h.AdminTriggerBuild)
 		ag.POST("/builds/cache-purge", h.AdminPurgeCache)

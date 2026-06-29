@@ -78,10 +78,15 @@ func IsLingDisabledForTenant(db *gorm.DB, tenantID uint64) bool {
 	return disabled != 0
 }
 
-// FiatToLing converts a fiat amount (e.g. CNY) to ling using the current rate.
-func (c LingConfig) FiatToLing(fiat float64) uint64 {
+// FiatToLing converts a fiat amount in minor units (cents/分) to ling using the
+// current rate. fiatCents is an integer count of cents (e.g. 1999 = ¥19.99).
+func (c LingConfig) FiatToLing(fiatCents int64) uint64 {
+	if fiatCents <= 0 {
+		return 0
+	}
+	fiat := float64(fiatCents) / 100.0
 	if c.ExchangeRate <= 0 {
-		return uint64(fiat)
+		return uint64(fiat + 0.5)
 	}
 	v := fiat * c.ExchangeRate
 	if v < 0 {
@@ -90,12 +95,12 @@ func (c LingConfig) FiatToLing(fiat float64) uint64 {
 	return uint64(v + 0.5)
 }
 
-// LingToFiat converts ling back to fiat using the current rate.
-func (c LingConfig) LingToFiat(ling uint64) float64 {
+// LingToFiat converts ling back to a fiat amount in minor units (cents/分).
+func (c LingConfig) LingToFiat(ling uint64) int64 {
 	if c.ExchangeRate <= 0 {
-		return float64(ling)
+		return int64(ling) * 100
 	}
-	return float64(ling) / c.ExchangeRate
+	return int64(float64(ling)/c.ExchangeRate*100 + 0.5)
 }
 
 // --- helpers ---

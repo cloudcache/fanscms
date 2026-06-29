@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useCallback } from 'react';
 import { api } from '@/lib/api';
+import { centsToYuan } from '@/lib/money';
 import type { CreatorEarnings, EarningRecord, WithdrawalRequest, ApiResponse } from '@/types';
 import {
   Wallet,
@@ -350,7 +351,7 @@ export default function CreatorEarningsPage() {
                     <div>
                       <p className="text-sm font-medium text-text">{w.ling_amount.toLocaleString()} 灵</p>
                       <p className="text-xs text-text-muted">
-                        实到 ¥{w.fiat_amount_net.toFixed(2)} · {fmtDate(w.created_at)}
+                        实到 ¥{centsToYuan(w.fiat_amount_net).toFixed(2)} · {fmtDate(w.created_at)}
                       </p>
                       {w.admin_note && (
                         <p className="text-xs text-red-500 mt-0.5">{w.admin_note}</p>

@@ -23,13 +23,11 @@ import (
 	"cms/internal/template"
 	"cms/pkg/blur"
 	"cms/pkg/manifest"
+	"cms/pkg/mdrender"
 	"cms/pkg/tenantfs"
 
 	"github.com/google/uuid"
 	"github.com/yuin/goldmark"
-	"github.com/yuin/goldmark/extension"
-	"github.com/yuin/goldmark/parser"
-	gmhtml "github.com/yuin/goldmark/renderer/html"
 	"gorm.io/gorm"
 )
 
@@ -144,6 +142,14 @@ type ContentRecord struct {
 	SectionPath         string
 	SourceFormat        string
 	WorkspaceRevisionID *uint64
+
+	// Editorial curation params (report 11 §C). Populated from content_curations
+	// at build time and surfaced as front matter / template params + ordering weight,
+	// so themes render pinned/featured natively (badge/highlight via theme CSS).
+	Weight      int  // Hugo-style ordering weight; >0 floats the page to the top of lists
+	Featured    bool // .Params.featured — global "精华/精选" marker
+	Recommended bool // .Params.recommended — global "推荐" marker
+	Pinned      bool // .Params.pinned — global "置顶" marker
 }
 
 // BuildResult summarises the outcome of a build run.
@@ -181,6 +187,7 @@ type SSGBuilder struct {
 	preFetched      *PreFetchedData                  // nil = query DB; non-nil = use pre-fetched data
 	sectionTree     map[string]*sectionNode          // built once per Build(); key = section slug ("" = root)
 	pageIndex       map[string]*template.PageSummary // built after content is loaded; key = normalised slug
+	curations       *curationIndex                   // editorial featured/recommended/pinned (report 11 §C); nil until loaded
 }
 
 // ---------------------------------------------------------------------------
@@ -424,18 +431,9 @@ func NewSSGBuilder(db *gorm.DB, cfg *SSGConfig) *SSGBuilder {
 		cfg.PerPage = 20
 	}
 
-	md := goldmark.New(
-		goldmark.WithExtensions(
-			extension.GFM,      // tables, strikethrough, autolinks, task lists
-			extension.Footnote, // footnotes
-		),
-		goldmark.WithParserOptions(
-			parser.WithAutoHeadingID(),
-		),
-		goldmark.WithRendererOptions(
-			gmhtml.WithUnsafe(), // allow raw HTML in markdown
-		),
-	)
+	// Shared canonical goldmark config (also used by the creator instant-preview
+	// endpoint, so preview == published Go-engine output). See pkg/mdrender.
+	md := mdrender.New()
 
 	tm := template.NewThemeManager(cfg.ThemesDir, cfg.ActiveTheme)
 
@@ -560,6 +558,11 @@ func (b *SSGBuilder) Build(req BuildRequest) (*BuildResult, error) {
 		return nil, fmt.Errorf("query contents: %w", err)
 	}
 
+	// Load editorial curation (featured/recommended/pinned) for this tenant, then
+	// stamp the properties onto records so they flow into page params + weight.
+	b.loadCurations()
+	b.applyCurationToRecords(allContents)
+
 	// renderContents is the subset of pages whose single-page HTML must be
 	// (re-)written.  For full builds this equals allContents.  For incremental
 	// builds it is narrowed to the requested IDs so unchanged pages are not
@@ -642,6 +645,11 @@ func (b *SSGBuilder) Build(req BuildRequest) (*BuildResult, error) {
 
 	if err := b.buildCustomTaxonomyPages(site, allContents); err != nil {
 		result.Errors = append(result.Errors, "custom taxonomy pages: "+err.Error())
+	}
+
+	// Emit data/curations.json + .Site.Data.curations (featured/recommended/pinned).
+	if err := b.writeCurationData(site, allContents); err != nil {
+		result.Errors = append(result.Errors, "curation data: "+err.Error())
 	}
 
 	if err := b.buildStaticPages(site); err != nil {
@@ -1644,6 +1652,7 @@ func (b *SSGBuilder) renderPageHTML(
 	for k, v := range fmParams {
 		ctx.Params[k] = v
 	}
+	stampCurationParams(ctx, c)
 
 	if taxDefs := b.activeTaxonomyDefs(); len(taxDefs) > 0 {
 		ctx.Taxonomies = b.pageCustomTaxonomies(fmParams, taxDefs)
@@ -1951,6 +1960,7 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 	for k, v := range fmParams {
 		ctx.Params[k] = v
 	}
+	stampCurationParams(ctx, c)
 
 	// Populate custom taxonomy terms for this page (e.g. .Taxonomies.series).
 	if taxDefs := b.activeTaxonomyDefs(); len(taxDefs) > 0 {
@@ -2122,11 +2132,10 @@ func (b *SSGBuilder) buildPaidCTA(tierSlug string) string {
 // ---------------------------------------------------------------------------
 
 func (b *SSGBuilder) buildListPages(site *template.SiteContext, contents []ContentRecord) error {
-	// Sort by published_at desc (already sorted from query, but ensure)
-	sort.Slice(contents, func(i, j int) bool {
-		ti, tj := timeVal(contents[i].PublishedAt), timeVal(contents[j].PublishedAt)
-		return ti.After(tj)
-	})
+	// Globally-pinned content sorts first by Hugo weight (set from curation), then
+	// the rest by published_at desc. Reads per-record Weight so it also applies in
+	// prefetched builds. (report 11 §C)
+	sortByWeight(contents)
 
 	summaries := b.toPageSummaries(contents)
 	totalPages := int(math.Ceil(float64(len(summaries)) / float64(b.perPage)))
@@ -2855,6 +2864,12 @@ func (b *SSGBuilder) buildTaxonomyPages(site *template.SiteContext, contents []C
 
 	for slug, items := range catMap {
 		meta := catMeta[slug]
+		// Per-category pinning when available (db build); else global weight.
+		if b.curations != nil && len(b.curations.pinnedScope["category:"+slug]) > 0 {
+			sortByPin(items, b.curations.pinnedScope["category:"+slug])
+		} else {
+			sortByWeight(items)
+		}
 		summaries := b.toPageSummaries(items)
 		totalPages := int(math.Ceil(float64(len(summaries)) / float64(b.perPage)))
 		if totalPages == 0 {
@@ -2927,6 +2942,11 @@ func (b *SSGBuilder) buildTaxonomyPages(site *template.SiteContext, contents []C
 
 	for slug, items := range tagMap {
 		meta := tagMeta[slug]
+		if b.curations != nil && len(b.curations.pinnedScope["tag:"+slug]) > 0 {
+			sortByPin(items, b.curations.pinnedScope["tag:"+slug])
+		} else {
+			sortByWeight(items)
+		}
 		summaries := b.toPageSummaries(items)
 		totalPages := int(math.Ceil(float64(len(summaries)) / float64(b.perPage)))
 		if totalPages == 0 {
@@ -3477,6 +3497,10 @@ func (b *SSGBuilder) toPageSummaries(contents []ContentRecord) []template.PageSu
 			RelPermalink: relPermalink,
 			Categories:   c.Categories,
 			Tags:         c.Tags,
+			Weight:       c.Weight,
+			Featured:     c.Featured,
+			Recommended:  c.Recommended,
+			Pinned:       c.Pinned,
 		})
 	}
 	return summaries

@@ -51,9 +51,12 @@ func (h *MarkdownHandler) resolveContentID(idStr string) (uint64, error) {
 // admin routes are expected to be behind Auth and RequireRole("author") middleware.
 // pub routes are for public (possibly unauthenticated) access.
 func (h *MarkdownHandler) RegisterRoutes(admin *gin.RouterGroup, pub *gin.RouterGroup) {
-	admin.GET("/contents/:id/markdown", h.GetMarkdown)
-	admin.PUT("/contents/:id/markdown", h.SaveMarkdown)
-	admin.POST("/contents/:id/markdown/upload-image", h.UploadImage)
+	// Shared adminGroup enforces auth only; markdown editing is content authoring → author+.
+	g := admin.Group("")
+	g.Use(middleware.RequireRole("author"))
+	g.GET("/contents/:id/markdown", h.GetMarkdown)
+	g.PUT("/contents/:id/markdown", h.SaveMarkdown)
+	g.POST("/contents/:id/markdown/upload-image", h.UploadImage)
 
 	if pub != nil {
 		pub.GET("/contents/:slug/markdown", h.GetPublicMarkdown)

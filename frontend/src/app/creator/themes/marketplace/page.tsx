@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { api } from '@/lib/api';
+import { centsToYuan } from '@/lib/money';
 import type { MarketplaceTheme, ThemeInstallation, ApiResponse } from '@/types';
 import { Loader2, Download, Star, Search, Filter, Check } from 'lucide-react';
 
@@ -171,7 +172,7 @@ export default function ThemeMarketplacePage() {
                       <span className="text-xs text-green-600 bg-green-50 px-2 py-0.5 rounded">免费</span>
                     ) : (
                       <span className="text-xs text-amber-600 bg-amber-50 px-2 py-0.5 rounded">
-                        {theme.currency === 'CNY' ? '¥' : '$'}{theme.price}
+                        {theme.currency === 'CNY' ? '¥' : '$'}{centsToYuan(theme.price)}
                       </span>
                     )}
                   </div>

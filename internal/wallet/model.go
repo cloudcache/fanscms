@@ -34,6 +34,10 @@ const (
 	RefTypeVisitorSubscription = "visitor_subscription"
 	RefTypeContentPurchase    = "content_purchase"
 	RefTypeWithdrawalRequest  = "withdrawal_request"
+	// RefTypeFiatOrder marks earnings credited from a fiat (gateway) order. It uses the
+	// orders.id as ref_id, which is globally unique, so it never collides with the Ling
+	// path's per-purchase/subscription ref_ids.
+	RefTypeFiatOrder = "fiat_order"
 )
 
 // Transaction is an immutable ledger entry for wallet balance changes.
@@ -64,7 +68,7 @@ type RechargeOrder struct {
 	ID             uint64     `gorm:"primaryKey;autoIncrement" json:"id"`
 	OrderNo        string     `gorm:"type:varchar(64);uniqueIndex" json:"order_no"`
 	UserID         uint64     `json:"user_id"`
-	FiatAmount     float64    `gorm:"type:decimal(10,2)" json:"fiat_amount"`
+	FiatAmount     int64      `json:"fiat_amount"` // minor units (cents/分)
 	FiatCurrency   string     `gorm:"type:varchar(8);default:CNY" json:"fiat_currency"`
 	LingAmount     uint64     `json:"ling_amount"`
 	ExchangeRate   float64    `gorm:"type:decimal(10,4);default:1.0000" json:"exchange_rate"`
@@ -135,10 +139,10 @@ type WithdrawalRequest struct {
 	TenantID           uint64     `json:"tenant_id"`
 	LingAmount         uint64     `json:"ling_amount"`
 	ExchangeRate       float64    `gorm:"type:decimal(10,4)" json:"exchange_rate"`
-	FiatAmountGross    float64    `gorm:"type:decimal(10,2)" json:"fiat_amount_gross"`
+	FiatAmountGross    int64      `json:"fiat_amount_gross"` // minor units (cents/分)
 	WithdrawalFeeRate  float64    `gorm:"type:decimal(5,4)" json:"withdrawal_fee_rate"`
-	WithdrawalFeeFiat  float64    `gorm:"type:decimal(10,2)" json:"withdrawal_fee_fiat"`
-	FiatAmountNet      float64    `gorm:"type:decimal(10,2)" json:"fiat_amount_net"`
+	WithdrawalFeeFiat  int64      `json:"withdrawal_fee_fiat"` // minor units (cents/分)
+	FiatAmountNet      int64      `json:"fiat_amount_net"`     // minor units (cents/分)
 	FiatCurrency       string     `gorm:"type:varchar(8);default:CNY" json:"fiat_currency"`
 	PaymentChannel     *string    `gorm:"type:varchar(32)" json:"payment_channel,omitempty"`
 	PaymentAccount     *string    `gorm:"type:varchar(512)" json:"payment_account,omitempty"`

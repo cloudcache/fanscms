@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { api } from '@/lib/api';
+import { centsToYuan, yuanToCents } from '@/lib/money';
 import type { CreatorPlan, PlanFeatures, ApiResponse, CapabilityCatalog } from '@/types';
 import {
   CreditCard,
@@ -204,7 +205,7 @@ export default function CreatorPlansPage() {
       name: plan.name,
       slug: plan.slug,
       description: plan.description || '',
-      price: plan.price,
+      price: centsToYuan(plan.price),
       currency: plan.currency,
       billing_cycle: plan.billing_cycle,
       trial_days: plan.trial_days,
@@ -236,7 +237,7 @@ export default function CreatorPlansPage() {
         name: form.name,
         slug: form.slug,
         description: form.description,
-        price: Number(form.price),
+        price: yuanToCents(form.price),
         currency: form.currency,
         billing_cycle: form.billing_cycle,
         trial_days: Number(form.trial_days),
@@ -383,7 +384,7 @@ export default function CreatorPlansPage() {
                   </td>
                   <td className="px-4 py-3">
                     <span className="text-sm text-text">
-                      {plan.price === 0 ? '免费' : `${plan.price} ${plan.currency}`}
+                      {plan.price === 0 ? '免费' : `${centsToYuan(plan.price)} ${plan.currency}`}
                     </span>
                   </td>
                   <td className="px-4 py-3">

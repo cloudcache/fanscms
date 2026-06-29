@@ -333,15 +333,16 @@ func TestWithdrawalAutoApprovalLogic(t *testing.T) {
 }
 
 func TestConfigConversions(t *testing.T) {
+	// Fiat amounts are minor units (cents/分). ¥10.00 = 1000 cents.
 	c := LingConfig{ExchangeRate: 1.0}
-	if got := c.FiatToLing(10.0); got != 10 {
-		t.Fatalf("FiatToLing 10@1.0: got %d", got)
+	if got := c.FiatToLing(1000); got != 10 { // ¥10.00 @1.0 → 10 ling
+		t.Fatalf("FiatToLing 1000@1.0: got %d", got)
 	}
-	if got := c.LingToFiat(100); got != 100 {
-		t.Fatalf("LingToFiat 100@1.0: got %f", got)
+	if got := c.LingToFiat(100); got != 10000 { // 100 ling @1.0 → ¥100.00 = 10000 cents
+		t.Fatalf("LingToFiat 100@1.0: got %d", got)
 	}
-	c2 := LingConfig{ExchangeRate: 7.2} // 1 USD = 7.2 CNY-equivalent ling
-	if got := c2.FiatToLing(1.0); got != 7 {
-		t.Fatalf("FiatToLing 1@7.2: got %d", got)
+	c2 := LingConfig{ExchangeRate: 7.2} // 1 CNY = 7.2 ling
+	if got := c2.FiatToLing(100); got != 7 { // ¥1.00 @7.2 → 7 ling
+		t.Fatalf("FiatToLing 100@7.2: got %d", got)
 	}
 }

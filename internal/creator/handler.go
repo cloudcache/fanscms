@@ -2,6 +2,7 @@ package creator
 
 import (
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"cms/internal/build"
 	"cms/internal/content"
 	"cms/internal/workspace"
+	"cms/pkg/mdrender"
 	"cms/pkg/middleware"
 	"cms/pkg/response"
 
@@ -38,6 +40,14 @@ func NewCreatorHandler(service *CreatorService, contentSvc *content.ContentServi
 		buildPublisher: buildPublisher,
 		workspaceSvc:   workspaceSvc,
 	}
+}
+
+// csvc returns the content service bound to the request context, so the
+// tenant-isolation GORM plugin auto-scopes queries to the creator's tenant
+// (the creator group resolves and attaches that tenant). This is a backstop
+// alongside the explicit *ForTenant methods these handlers already use.
+func (h *CreatorHandler) csvc(c *gin.Context) *content.ContentService {
+	return h.contentSvc.WithContext(c.Request.Context())
 }
 
 // RegisterRoutes registers all creator routes on the given router groups.
@@ -74,16 +84,18 @@ func (h *CreatorHandler) RegisterRoutes(
 	creatorGroup.GET("/contents/:id/markdown", h.GetMyMarkdown)
 	creatorGroup.PUT("/contents/:id/markdown", h.SaveMyMarkdown)
 	creatorGroup.POST("/contents/:id/markdown/upload-image", h.UploadImage)
+	// Instant goldmark preview of the live editor buffer (same engine as the Go SSG).
+	creatorGroup.POST("/preview-markdown", h.PreviewMarkdown)
 	creatorGroup.PUT("/contents/batch/status", h.BatchUpdateMyContentStatus)
 	creatorGroup.POST("/contents/batch/delete", h.BatchDeleteMyContent)
 	creatorGroup.GET("/stats", h.GetMyStats)
 	creatorGroup.GET("/dashboard", h.GetCreatorDashboard)
 
-	// --- admin group ---
-	admin.GET("/creator-applications", h.ListApplications)
-	admin.PUT("/creator-applications/:id", h.ReviewApplication)
-	admin.POST("/creator-invitations", h.CreateInvitation)
-	admin.GET("/creator-invitations", h.ListInvitations)
+	// --- admin group (admin+ only; shared adminGroup enforces auth only) ---
+	admin.GET("/creator-applications", middleware.RequireRole("admin"), h.ListApplications)
+	admin.PUT("/creator-applications/:id", middleware.RequireRole("admin"), h.ReviewApplication)
+	admin.POST("/creator-invitations", middleware.RequireRole("admin"), h.CreateInvitation)
+	admin.GET("/creator-invitations", middleware.RequireRole("admin"), h.ListInvitations)
 }
 
 // ---------------------------------------------------------------------------
@@ -283,6 +295,27 @@ func (h *CreatorHandler) GetFollowing(c *gin.Context) {
 // Creator content endpoints
 // ---------------------------------------------------------------------------
 
+// PreviewMarkdown renders the editor's current Markdown buffer to HTML using the SAME
+// goldmark config as the Go SSG engine (pkg/mdrender), so the instant draft preview
+// matches published output for the body. Hugo shortcodes / render hooks / theme
+// templates+CSS are intentionally NOT executed — they pass through as source. The
+// frontend sends the live (possibly unsaved) buffer, so no save/build is needed.
+func (h *CreatorHandler) PreviewMarkdown(c *gin.Context) {
+	var req struct {
+		Markdown string `json:"markdown"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效")
+		return
+	}
+	html, err := mdrender.ToHTML(req.Markdown)
+	if err != nil {
+		response.InternalError(c, "渲染失败")
+		return
+	}
+	response.Success(c, gin.H{"html": html})
+}
+
 // ListMyContents handles GET /creator/contents.
 func (h *CreatorHandler) ListMyContents(c *gin.Context) {
 	userID, ok := middleware.GetUserID(c)
@@ -299,11 +332,14 @@ func (h *CreatorHandler) ListMyContents(c *gin.Context) {
 	params.AuthorID = userID
 	params.TenantID = h.getCreatorTenantID(c, userID)
 
-	contents, total, err := h.contentSvc.List(params)
+	svc := h.csvc(c)
+	contents, total, err := svc.List(params)
 	if err != nil {
 		response.InternalError(c, "获取内容列表失败")
 		return
 	}
+	// Enrich with per-content interaction counts for the stats view (J6).
+	svc.AttachInteractionCounts(contents)
 
 	response.SuccessWithMeta(c, contents, &response.Meta{
 		Page:    params.Page,
@@ -332,7 +368,7 @@ func (h *CreatorHandler) CreateContent(c *gin.Context) {
 		return
 	}
 
-	ct, err := h.contentSvc.Create(req, userID, tenantID)
+	ct, err := h.csvc(c).Create(req, userID, tenantID)
 	if err != nil {
 		response.InternalError(c, "创建内容失败: "+err.Error())
 		return
@@ -355,7 +391,7 @@ func (h *CreatorHandler) GetMyContent(c *gin.Context) {
 
 	tenantID := h.getCreatorTenantID(c, userID)
 	uuid := c.Param("id")
-	ct, err := h.contentSvc.GetByUUIDForTenant(uuid, tenantID)
+	ct, err := h.csvc(c).GetByUUIDForTenant(uuid, tenantID)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			response.NotFound(c, "内容不存在")
@@ -381,7 +417,7 @@ func (h *CreatorHandler) GetMyVisualEditorProfile(c *gin.Context) {
 	}
 	tenantID := h.getCreatorTenantID(c, userID)
 	uuid := c.Param("id")
-	ct, err := h.contentSvc.GetByUUIDForTenant(uuid, tenantID)
+	ct, err := h.csvc(c).GetByUUIDForTenant(uuid, tenantID)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			response.NotFound(c, "内容不存在")
@@ -412,7 +448,7 @@ func (h *CreatorHandler) UpdateMyVisualEditorComponent(c *gin.Context) {
 	tenantID := h.getCreatorTenantID(c, userID)
 	uuid := c.Param("id")
 	componentID := c.Param("component")
-	ct, err := h.contentSvc.GetByUUIDForTenant(uuid, tenantID)
+	ct, err := h.csvc(c).GetByUUIDForTenant(uuid, tenantID)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			response.NotFound(c, "内容不存在")
@@ -451,7 +487,7 @@ func (h *CreatorHandler) UpdateMyContent(c *gin.Context) {
 
 	tenantID := h.getCreatorTenantID(c, userID)
 	uuid := c.Param("id")
-	ct, err := h.contentSvc.GetByUUIDForTenant(uuid, tenantID)
+	ct, err := h.csvc(c).GetByUUIDForTenant(uuid, tenantID)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			response.NotFound(c, "内容不存在")
@@ -474,7 +510,7 @@ func (h *CreatorHandler) UpdateMyContent(c *gin.Context) {
 		return
 	}
 
-	if err := h.contentSvc.Update(ct, req, userID); err != nil {
+	if err := h.csvc(c).Update(ct, req, userID); err != nil {
 		response.InternalError(c, "更新内容失败: "+err.Error())
 		return
 	}
@@ -502,7 +538,9 @@ func (h *CreatorHandler) UpdateMyContent(c *gin.Context) {
 				build.WithBuildInputMode(build.BuildInputModeOverlay),
 			)
 		}
-		h.buildPublisher.PublishBuild(c.Request.Context(), ct.TenantID, "content_update", opts...)
+		if _, err := h.buildPublisher.PublishBuild(c.Request.Context(), ct.TenantID, "content_update", opts...); err != nil {
+			log.Printf("[creator] build enqueue failed: tenant=%d reason=content_update err=%v", ct.TenantID, err)
+		}
 	}
 
 	response.Success(c, ct)
@@ -518,7 +556,7 @@ func (h *CreatorHandler) UpdateMyContentStatus(c *gin.Context) {
 
 	tenantID := h.getCreatorTenantID(c, userID)
 	uuid := c.Param("id")
-	ct, err := h.contentSvc.GetByUUIDForTenant(uuid, tenantID)
+	ct, err := h.csvc(c).GetByUUIDForTenant(uuid, tenantID)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			response.NotFound(c, "内容不存在")
@@ -544,7 +582,7 @@ func (h *CreatorHandler) UpdateMyContentStatus(c *gin.Context) {
 	// Capture old status BEFORE the update so we can detect "unpublish" transitions.
 	oldStatus := ct.Status
 
-	if err := h.contentSvc.UpdateStatus(ct, req, false); err != nil {
+	if err := h.csvc(c).UpdateStatus(ct, req, false); err != nil {
 		if err == content.ErrModerationRequired {
 			// Content was redirected to review — save succeeded, inform creator
 			c.JSON(http.StatusOK, response.Response{
@@ -599,7 +637,7 @@ func (h *CreatorHandler) DeleteMyContent(c *gin.Context) {
 
 	tenantID := h.getCreatorTenantID(c, userID)
 	uuid := c.Param("id")
-	ct, err := h.contentSvc.GetByUUIDForTenant(uuid, tenantID)
+	ct, err := h.csvc(c).GetByUUIDForTenant(uuid, tenantID)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			response.NotFound(c, "内容不存在")
@@ -629,7 +667,7 @@ func (h *CreatorHandler) DeleteMyContent(c *gin.Context) {
 			return
 		}
 	}
-	if err := h.contentSvc.Delete(ct.ID); err != nil {
+	if err := h.csvc(c).Delete(ct.ID); err != nil {
 		response.InternalError(c, "删除内容失败")
 		return
 	}
@@ -656,7 +694,7 @@ func (h *CreatorHandler) ListMyContentVersions(c *gin.Context) {
 
 	tenantID := h.getCreatorTenantID(c, userID)
 	uuid := c.Param("id")
-	ct, err := h.contentSvc.GetByUUIDForTenant(uuid, tenantID)
+	ct, err := h.csvc(c).GetByUUIDForTenant(uuid, tenantID)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			response.NotFound(c, "内容不存在")
@@ -670,7 +708,7 @@ func (h *CreatorHandler) ListMyContentVersions(c *gin.Context) {
 		return
 	}
 
-	versions, err := h.contentSvc.ListVersions(ct.ID)
+	versions, err := h.csvc(c).ListVersions(ct.ID)
 	if err != nil {
 		response.InternalError(c, "获取版本列表失败")
 		return
@@ -689,7 +727,7 @@ func (h *CreatorHandler) RollbackMyContent(c *gin.Context) {
 
 	tenantID := h.getCreatorTenantID(c, userID)
 	uuid := c.Param("id")
-	ct, err := h.contentSvc.GetByUUIDForTenant(uuid, tenantID)
+	ct, err := h.csvc(c).GetByUUIDForTenant(uuid, tenantID)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			response.NotFound(c, "内容不存在")
@@ -709,7 +747,7 @@ func (h *CreatorHandler) RollbackMyContent(c *gin.Context) {
 		return
 	}
 
-	if err := h.contentSvc.RollbackVersion(ct, req.Version, userID); err != nil {
+	if err := h.csvc(c).RollbackVersion(ct, req.Version, userID); err != nil {
 		response.UnprocessableEntity(c, 42202, err.Error())
 		return
 	}
@@ -752,7 +790,7 @@ func (h *CreatorHandler) PreviewMyContent(c *gin.Context) {
 		return
 	}
 	uuid := c.Param("id")
-	ct, err := h.contentSvc.GetByUUIDForTenant(uuid, tenantID)
+	ct, err := h.csvc(c).GetByUUIDForTenant(uuid, tenantID)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			response.NotFound(c, "内容不存在")
@@ -891,7 +929,9 @@ func (h *CreatorHandler) SaveMyMarkdown(c *gin.Context) {
 				build.WithBuildInputMode(build.BuildInputModeOverlay),
 			)
 		}
-		h.buildPublisher.PublishBuild(c.Request.Context(), ct.TenantID, "markdown_save", opts...)
+		if _, err := h.buildPublisher.PublishBuild(c.Request.Context(), ct.TenantID, "markdown_save", opts...); err != nil {
+			log.Printf("[creator] build enqueue failed: tenant=%d reason=markdown_save err=%v", ct.TenantID, err)
+		}
 	}
 
 	response.Success(c, nil)
@@ -936,7 +976,7 @@ func (h *CreatorHandler) updateMyVisualEditorFrontMatterComponent(c *gin.Context
 		response.BadRequest(c, "组件更新参数无效: "+err.Error())
 		return
 	}
-	if err := h.contentSvc.Update(ct, updateReq, userID); err != nil {
+	if err := h.csvc(c).Update(ct, updateReq, userID); err != nil {
 		response.InternalError(c, "保存组件失败: "+err.Error())
 		return
 	}
@@ -1036,7 +1076,10 @@ func (h *CreatorHandler) publishWorkspaceBuild(c *gin.Context, tenantID uint64, 
 			build.WithBuildInputMode(build.BuildInputModeOverlay),
 		)
 	}
-	h.buildPublisher.PublishBuild(c.Request.Context(), tenantID, reason, opts...)
+	if _, err := h.buildPublisher.PublishBuild(c.Request.Context(), tenantID, reason, opts...); err != nil {
+		// A failed enqueue means the live site silently stays stale — surface it.
+		log.Printf("[creator] build enqueue failed: tenant=%d reason=%s err=%v", tenantID, reason, err)
+	}
 }
 
 func (h *CreatorHandler) ensureWorkspaceEditable(c *gin.Context, tenantID uint64) bool {
@@ -1136,7 +1179,7 @@ func (h *CreatorHandler) GetCreatorDashboard(c *gin.Context) {
 		PerPage:  5,
 		AuthorID: userID,
 	}
-	recentContents, totalContents, err := h.contentSvc.List(recentParams)
+	recentContents, totalContents, err := h.csvc(c).List(recentParams)
 	if err != nil {
 		response.InternalError(c, "获取内容列表失败")
 		return
@@ -1265,9 +1308,24 @@ func (h *CreatorHandler) ListInvitations(c *gin.Context) {
 
 // canAccessContent checks ownership for non-editor roles.
 // Returns false and writes a response if access is denied.
+// canAccessContent enforces the per-tenant write split (report 11 §B):
+//   - owner / admin / editor (member or platform) → any content in the tenant;
+//   - author → only own content.
+// Tenant isolation is already guaranteed upstream (GetByUUIDForTenant), so this
+// only decides the owner-vs-author authority within the resolved tenant.
 func (h *CreatorHandler) canAccessContent(c *gin.Context, ct *content.Content, userID uint64) bool {
-	role := middleware.GetRole(c)
-	if middleware.HasMinRole(role, "editor") {
+	switch middleware.GetMemberRole(c) {
+	case "owner", "admin", "editor":
+		return true
+	case "author":
+		if ct.AuthorID != userID {
+			response.Forbidden(c, "只能操作自己的内容")
+			return false
+		}
+		return true
+	}
+	// Legacy path (no membership context): fall back to platform role.
+	if middleware.HasMinRole(middleware.GetRole(c), "editor") {
 		return true
 	}
 	if ct.AuthorID != userID {
@@ -1287,7 +1345,7 @@ func (h *CreatorHandler) resolveContentID(c *gin.Context) (uint64, *content.Cont
 		return 0, nil, fmt.Errorf("unauthorized")
 	}
 	tenantID := h.getCreatorTenantID(c, userID)
-	ct, err := h.contentSvc.GetByUUIDForTenant(uuid, tenantID)
+	ct, err := h.csvc(c).GetByUUIDForTenant(uuid, tenantID)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			response.NotFound(c, "内容不存在")
@@ -1363,7 +1421,7 @@ func (h *CreatorHandler) BatchUpdateMyContentStatus(c *gin.Context) {
 	var publishedIDs []uint64
 
 	for _, id := range req.IDs {
-		ct, err := h.contentSvc.GetByUUIDForTenant(id, tenantID)
+		ct, err := h.csvc(c).GetByUUIDForTenant(id, tenantID)
 		if err != nil {
 			failed = append(failed, failedItem{ID: id, Error: "内容不存在或无权限"})
 			continue
@@ -1372,7 +1430,7 @@ func (h *CreatorHandler) BatchUpdateMyContentStatus(c *gin.Context) {
 			failed = append(failed, failedItem{ID: id, Error: "无权限"})
 			continue
 		}
-		if err := h.contentSvc.UpdateStatus(ct, content.UpdateStatusRequest{Status: req.Status}, false); err != nil {
+		if err := h.csvc(c).UpdateStatus(ct, content.UpdateStatusRequest{Status: req.Status}, false); err != nil {
 			failed = append(failed, failedItem{ID: id, Error: err.Error()})
 			continue
 		}
@@ -1455,7 +1513,7 @@ func (h *CreatorHandler) BatchDeleteMyContent(c *gin.Context) {
 	hadPublished := false
 
 	for _, id := range req.IDs {
-		ct, err := h.contentSvc.GetByUUIDForTenant(id, tenantID)
+		ct, err := h.csvc(c).GetByUUIDForTenant(id, tenantID)
 		if err != nil {
 			failed = append(failed, failedItem{ID: id, Error: "内容不存在或无权限"})
 			continue
@@ -1478,7 +1536,7 @@ func (h *CreatorHandler) BatchDeleteMyContent(c *gin.Context) {
 				continue
 			}
 		}
-		if err := h.contentSvc.Delete(ct.ID); err != nil {
+		if err := h.csvc(c).Delete(ct.ID); err != nil {
 			failed = append(failed, failedItem{ID: id, Error: "删除失败"})
 			continue
 		}
@@ -1645,8 +1703,17 @@ func buildTemplateEditURL(tenantID uint64, file string, line int, db *gorm.DB) s
 	return url
 }
 
-// getCreatorTenantID resolves the tenant_id for the current creator user.
+// getCreatorTenantID resolves the ACTIVE tenant_id for the current request.
+// The creator-group middleware (collab.CreatorAccess) resolves the effective
+// tenant — the owned site, or a collaborated site via X-Tenant-ID — into context,
+// so collaborators operate on the right site (report 11 §B). Falls back to the
+// owned tenant for any legacy path that bypassed the middleware.
 func (h *CreatorHandler) getCreatorTenantID(c *gin.Context, userID uint64) uint64 {
+	if v, ok := c.Get("tenant_id"); ok {
+		if tid, ok2 := v.(uint64); ok2 && tid > 0 {
+			return tid
+		}
+	}
 	var tenantID uint64
 	h.db.Table("tenants").
 		Where("creator_id = ?", userID).

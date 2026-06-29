@@ -8,8 +8,12 @@ import (
 
 // Role weight map (higher = more privilege)
 var roleWeight = map[string]int{
-	"guest":       0,
-	"member":      1,
+	"guest":   0,
+	"member":  1,
+	// finance is an orthogonal functional role, not higher privilege: it gains
+	// access to financial admin endpoints purely via capabilities (see admincap.go),
+	// and must NOT pass RequireRole("admin")/("editor") on content routes. Low weight.
+	"finance":     1,
 	"creator":     2,
 	"author":      2,
 	"editor":      3,

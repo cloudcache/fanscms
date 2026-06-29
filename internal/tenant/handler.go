@@ -104,6 +104,11 @@ func (h *Handler) RegisterRoutes(
 	creatorGroup.GET("/site/localization", h.GetLocalization)
 	creatorGroup.PUT("/site/localization", h.RequireCapability("action.site.localization.update"), h.UpdateLocalization)
 
+	// Git-sync binding (report 11 §Git binding) — owner-only via action.git.config.
+	creatorGroup.GET("/site/git", h.RequireCapability("action.git.config"), h.GetGitConfig)
+	creatorGroup.PUT("/site/git", h.RequireCapability("action.git.config"), h.UpdateGitConfig)
+	creatorGroup.POST("/site/git/secret", h.RequireCapability("action.git.config"), h.RotateGitSecret)
+
 	// --- Creator: Domain Management ---
 	creatorGroup.GET("/domains", h.ListDomains)
 	creatorGroup.POST("/domains", h.RequireCapability("action.domain.create"), h.AddDomain)
@@ -140,40 +145,47 @@ func (h *Handler) RegisterRoutes(
 	publicGroup.GET("/themes/marketplace/:slug/reviews", h.GetThemeReviews)
 	publicGroup.POST("/themes/marketplace/:slug/reviews", h.CreateThemeReview)
 
+	// All routes below are platform-administration endpoints. The shared adminGroup
+	// only enforces authentication, so gate this whole block at admin+; capability
+	// and role-mapping mutations are elevated to super_admin per-route.
+	admin := adminGroup.Group("")
+	admin.Use(middleware.RequireRole("admin"))
+
 	// --- Admin: Theme Marketplace Review ---
-	adminGroup.GET("/themes/marketplace", h.AdminListThemes)
-	adminGroup.PUT("/themes/marketplace/:id/review", h.AdminReviewTheme)
+	admin.GET("/themes/marketplace", h.AdminListThemes)
+	admin.PUT("/themes/marketplace/:id/review", h.AdminReviewTheme)
 
 	// --- Admin: Site Moderation & Control ---
-	adminGroup.GET("/tenants", h.AdminListTenants)
-	adminGroup.PUT("/tenants/:id/moderation", h.AdminUpdateModeration)
-	adminGroup.PUT("/tenants/:id/theme", h.AdminUpdateTenantTheme)
-	adminGroup.POST("/tenants/:id/suspend", h.AdminSuspendTenant)
-	adminGroup.POST("/tenants/:id/unsuspend", h.AdminUnsuspendTenant)
-	adminGroup.PUT("/contents/:id/admin-note", h.AdminSetContentNote)
+	admin.GET("/tenants", h.AdminListTenants)
+	admin.PUT("/tenants/:id/moderation", h.AdminUpdateModeration)
+	admin.PUT("/tenants/:id/theme", h.AdminUpdateTenantTheme)
+	admin.POST("/tenants/:id/suspend", h.AdminSuspendTenant)
+	admin.POST("/tenants/:id/unsuspend", h.AdminUnsuspendTenant)
+	admin.PUT("/contents/:id/admin-note", h.AdminSetContentNote)
 
 	// --- Admin: Tenant Visitor Plans (for editor paid-content tags) ---
-	adminGroup.GET("/tenants/:id/visitor-plans", h.AdminListTenantVisitorPlans)
+	admin.GET("/tenants/:id/visitor-plans", h.AdminListTenantVisitorPlans)
 
 	// --- Admin: Creator Plans ---
-	adminGroup.GET("/creator-plans", h.AdminListCreatorPlans)
-	adminGroup.POST("/creator-plans", h.AdminCreateCreatorPlan)
-	adminGroup.PUT("/creator-plans/:id", h.AdminUpdateCreatorPlan)
-	adminGroup.PUT("/creator-plans/:id/status", h.AdminUpdateCreatorPlanStatus)
-	adminGroup.GET("/creator-plans/:id/subscribers", h.AdminListPlanSubscribers)
-	adminGroup.POST("/tenants/:id/assign-plan", h.AdminAssignPlan)
-	adminGroup.GET("/creator-plans/:id/capabilities", h.AdminGetCreatorPlanCapabilities)
-	adminGroup.PUT("/creator-plans/:id/capabilities", h.AdminUpdateCreatorPlanCapabilities)
+	admin.GET("/creator-plans", h.AdminListCreatorPlans)
+	admin.POST("/creator-plans", h.AdminCreateCreatorPlan)
+	admin.PUT("/creator-plans/:id", h.AdminUpdateCreatorPlan)
+	admin.PUT("/creator-plans/:id/status", h.AdminUpdateCreatorPlanStatus)
+	admin.GET("/creator-plans/:id/subscribers", h.AdminListPlanSubscribers)
+	admin.POST("/tenants/:id/assign-plan", h.AdminAssignPlan)
+	admin.GET("/creator-plans/:id/capabilities", h.AdminGetCreatorPlanCapabilities)
+	admin.PUT("/creator-plans/:id/capabilities", middleware.RequireRole("super_admin"), h.AdminUpdateCreatorPlanCapabilities)
 
-	// --- Admin: Capability Catalog ---
-	adminGroup.GET("/capabilities", h.AdminListCapabilities)
-	adminGroup.POST("/capabilities", h.AdminCreateCapability)
-	adminGroup.PUT("/capabilities/:code", h.AdminUpdateCapability)
-	adminGroup.GET("/roles/:role/capabilities", h.AdminGetRoleCapabilities)
-	adminGroup.PUT("/roles/:role/capabilities", h.AdminUpdateRoleCapabilities)
+	// --- Admin: Capability Catalog (mutations require super_admin) ---
+	admin.GET("/capabilities", h.AdminListCapabilities)
+	admin.POST("/capabilities", middleware.RequireRole("super_admin"), h.AdminCreateCapability)
+	admin.PUT("/capabilities/:code", middleware.RequireRole("super_admin"), h.AdminUpdateCapability)
+	admin.GET("/roles/:role/capabilities", h.AdminGetRoleCapabilities)
+	admin.PUT("/roles/:role/capabilities", middleware.RequireRole("super_admin"), h.AdminUpdateRoleCapabilities)
 
 	// --- Creator: Plan Info & Visitor Plans ---
 	creatorGroup.GET("/plan", h.CreatorGetPlan)
+	creatorGroup.POST("/plan/upgrade", h.CreatorUpgradePlan)
 	creatorGroup.GET("/permissions", h.CreatorGetPermissions)
 	creatorGroup.GET("/visitor-plans", h.CreatorListVisitorPlans)
 	creatorGroup.POST("/visitor-plans", h.CreatorCreateVisitorPlan)

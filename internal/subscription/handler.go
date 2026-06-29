@@ -36,17 +36,18 @@ func (h *Handler) RegisterRoutes(public, authed, admin *gin.RouterGroup) {
 	authed.GET("/subscriptions/me", h.GetMySubscriptions)
 	authed.GET("/subscriptions/me/access", h.GetMyAccess)
 
-	// Admin
-	admin.GET("/subscription-products", h.ListAllProducts)
-	admin.POST("/subscription-products", h.CreateProduct)
-	admin.PUT("/subscription-products/:id", h.UpdateProduct)
-	admin.PUT("/subscription-products/:id/status", h.UpdateProductStatus)
-	admin.GET("/orders", h.ListOrders)
+	// Admin (admin+ only)
+	admin.GET("/subscription-products", middleware.RequireRole("admin"), h.ListAllProducts)
+	admin.POST("/subscription-products", middleware.RequireRole("admin"), h.CreateProduct)
+	admin.PUT("/subscription-products/:id", middleware.RequireRole("admin"), h.UpdateProduct)
+	admin.PUT("/subscription-products/:id/status", middleware.RequireRole("admin"), h.UpdateProductStatus)
+	admin.GET("/orders", middleware.RequireAdminCapability("admin.action.finance.read"), h.ListOrders)
 }
 
 // RegisterWebhookRoutes registers webhook routes that do not require authentication.
 func (h *Handler) RegisterWebhookRoutes(rg *gin.RouterGroup) {
 	rg.POST("/webhooks/payment", h.PaymentWebhook)
+	rg.POST("/webhooks/payment/tenant/:tenant_id", h.TenantPaymentWebhook)
 	rg.POST("/webhooks/x402", h.X402PaymentVerify)
 }
 
@@ -109,9 +110,11 @@ func (h *Handler) X402PaymentVerify(c *gin.Context) {
 	}
 
 	payload := &PaymentWebhookPayload{
-		OrderNo: proof.OrderNo,
-		TradeNo: proof.TxHash,
-		Status:  event.Status,
+		OrderNo:     proof.OrderNo,
+		TradeNo:     proof.TxHash,
+		Status:      event.Status,
+		AmountMinor: event.AmountMinor,
+		Currency:    event.Currency,
 	}
 	if event.PaidAt != nil {
 		payload.PaidAt = event.PaidAt.Format(time.RFC3339)
@@ -127,6 +130,10 @@ func (h *Handler) X402PaymentVerify(c *gin.Context) {
 		}
 		if errors.Is(err, ErrOrderNotFound) {
 			response.NotFound(c, "订单不存在")
+			return
+		}
+		if errors.Is(err, ErrAmountMismatch) {
+			response.BadRequest(c, "支付金额与订单不符")
 			return
 		}
 		response.InternalError(c, "支付处理失败: "+err.Error())
@@ -319,35 +326,77 @@ func (h *Handler) ListOrders(c *gin.Context) {
 	})
 }
 
-// PaymentWebhook handles POST /webhooks/payment (no auth, signature verification).
+// webhookProvider extracts the provider name from the query or header.
+func webhookProvider(c *gin.Context) string {
+	p := c.Query("provider")
+	if p == "" {
+		p = c.GetHeader("X-Payment-Provider")
+	}
+	return p
+}
+
+// PaymentWebhook handles POST /webhooks/payment — for sales the PLATFORM processed
+// (gateway_scope=platform). Verified with the platform gateway secret.
 func (h *Handler) PaymentWebhook(c *gin.Context) {
 	body, err := c.GetRawData()
 	if err != nil {
 		response.BadRequest(c, "读取回调数据失败")
 		return
 	}
-
-	provider := c.Query("provider")
-	if provider == "" {
-		provider = c.GetHeader("X-Payment-Provider")
-	}
+	provider := webhookProvider(c)
 	if provider == "" {
 		response.BadRequest(c, "缺少支付提供方")
 		return
 	}
-
 	if h.registry == nil {
 		response.BadRequest(c, "支付网关未配置")
 		return
 	}
-
 	gw, err := h.registry.GetPlatformGateway(provider)
 	if err != nil {
 		response.BadRequest(c, "支付网关未配置")
 		return
 	}
+	h.processGatewayWebhook(c, gw, provider, body)
+}
 
+// TenantPaymentWebhook handles POST /webhooks/payment/tenant/:tenant_id — for sales a
+// creator processed through their OWN gateway (gateway_scope=creator). It verifies the
+// callback with that creator's gateway secret. The creator configures this exact URL in
+// their provider dashboard. (P-1: per-creator webhook routing.)
+func (h *Handler) TenantPaymentWebhook(c *gin.Context) {
+	body, err := c.GetRawData()
+	if err != nil {
+		response.BadRequest(c, "读取回调数据失败")
+		return
+	}
+	provider := webhookProvider(c)
+	if provider == "" {
+		response.BadRequest(c, "缺少支付提供方")
+		return
+	}
+	tenantID, _ := strconv.ParseUint(c.Param("tenant_id"), 10, 64)
+	if tenantID == 0 {
+		response.BadRequest(c, "无效的租户")
+		return
+	}
+	if h.registry == nil {
+		response.BadRequest(c, "支付网关未配置")
+		return
+	}
+	gw, err := h.registry.GetCreatorGateway(tenantID, provider)
+	if err != nil || gw == nil {
+		response.BadRequest(c, "创作者支付网关未配置")
+		return
+	}
+	h.processGatewayWebhook(c, gw, provider, body)
+}
+
+// processGatewayWebhook verifies the signature with the given gateway and processes the
+// event. Shared by the platform and per-tenant webhook endpoints.
+func (h *Handler) processGatewayWebhook(c *gin.Context, gw payment.Gateway, provider string, body []byte) {
 	var event *payment.WebhookEvent
+	var err error
 	switch g := gw.(type) {
 	case *payment.PayPalGateway:
 		event, err = g.VerifyWebhookRequest(c.Request, body)
@@ -359,22 +408,29 @@ func (h *Handler) PaymentWebhook(c *gin.Context) {
 		response.Unauthorized(c, "签名验证失败: "+err.Error())
 		return
 	}
+	// Informational events (e.g. PayPal CHECKOUT.ORDER.APPROVED, which only triggers
+	// capture) carry no actionable status — acknowledge and stop.
+	if event.Status == "" {
+		response.Success(c, nil)
+		return
+	}
 	if event.OrderNo == "" {
 		response.BadRequest(c, "回调缺少订单号")
 		return
 	}
 
 	payload := &PaymentWebhookPayload{
-		OrderNo: event.OrderNo,
-		TradeNo: event.TradeNo,
-		Status:  event.Status,
+		OrderNo:     event.OrderNo,
+		TradeNo:     event.TradeNo,
+		Status:      event.Status,
+		AmountMinor: event.AmountMinor,
+		Currency:    event.Currency,
 	}
 	if event.PaidAt != nil {
 		payload.PaidAt = event.PaidAt.Format(time.RFC3339)
 	}
 
-	err = h.svc.ProcessVerifiedPayment(c.Request.Context(), payload)
-	if err != nil {
+	if err := h.svc.ProcessVerifiedPayment(c.Request.Context(), payload); err != nil {
 		switch {
 		case errors.Is(err, ErrOrderNotFound):
 			response.NotFound(c, "订单不存在")
@@ -382,6 +438,8 @@ func (h *Handler) PaymentWebhook(c *gin.Context) {
 			response.Success(c, nil)
 		case errors.Is(err, ErrInvalidTransition):
 			response.BadRequest(c, "无效的订单状态变更")
+		case errors.Is(err, ErrAmountMismatch):
+			response.BadRequest(c, "支付金额与订单不符")
 		default:
 			response.InternalError(c, "处理支付回调失败")
 		}

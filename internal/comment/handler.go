@@ -21,6 +21,12 @@ func NewCommentHandler(svc *CommentService) *CommentHandler {
 	return &CommentHandler{svc: svc}
 }
 
+// csvc returns the comment service bound to the request context, so the
+// tenant-isolation plugin scopes queries to the request's tenant.
+func (h *CommentHandler) csvc(c *gin.Context) *CommentService {
+	return h.svc.WithContext(c.Request.Context())
+}
+
 // RegisterPublicRoutes registers public comment routes.
 func (h *CommentHandler) RegisterPublicRoutes(rg *gin.RouterGroup) {
 	rg.GET("/contents/:slug/comments", h.ListPublicComments)
@@ -30,24 +36,27 @@ func (h *CommentHandler) RegisterPublicRoutes(rg *gin.RouterGroup) {
 // RegisterAdminRoutes registers admin comment routes.
 // Assumes auth and role middleware are already applied to the group.
 func (h *CommentHandler) RegisterAdminRoutes(rg *gin.RouterGroup) {
-	rg.GET("/comments", h.ListAdminComments)
-	rg.PUT("/comments/batch/status", h.BatchUpdateCommentStatus)
-	rg.POST("/comments/batch/delete", h.BatchDeleteComment)
-	rg.PUT("/comments/:id/status", h.UpdateCommentStatus)
-	rg.DELETE("/comments/:id", h.DeleteComment)
+	// Shared adminGroup enforces auth only; require editor+ for comment moderation.
+	g := rg.Group("")
+	g.Use(middleware.RequireRole("editor"))
+	g.GET("/comments", h.ListAdminComments)
+	g.PUT("/comments/batch/status", h.BatchUpdateCommentStatus)
+	g.POST("/comments/batch/delete", h.BatchDeleteComment)
+	g.PUT("/comments/:id/status", h.UpdateCommentStatus)
+	g.DELETE("/comments/:id", h.DeleteComment)
 }
 
 // ListPublicComments handles GET /contents/:slug/comments.
 func (h *CommentHandler) ListPublicComments(c *gin.Context) {
 	slug := c.Param("slug")
 
-	contentID, err := h.svc.GetContentIDBySlug(slug)
+	contentID, err := h.csvc(c).GetContentIDBySlug(slug)
 	if err != nil {
 		response.NotFound(c, "内容不存在")
 		return
 	}
 
-	comments, err := h.svc.ListPublicComments(contentID)
+	comments, err := h.csvc(c).ListPublicComments(contentID)
 	if err != nil {
 		response.InternalError(c, "获取评论列表失败")
 		return
@@ -60,7 +69,7 @@ func (h *CommentHandler) ListPublicComments(c *gin.Context) {
 func (h *CommentHandler) CreateComment(c *gin.Context) {
 	slug := c.Param("slug")
 
-	contentID, err := h.svc.GetContentIDBySlug(slug)
+	contentID, err := h.csvc(c).GetContentIDBySlug(slug)
 	if err != nil {
 		response.NotFound(c, "内容不存在")
 		return
@@ -81,7 +90,7 @@ func (h *CommentHandler) CreateComment(c *gin.Context) {
 	ipAddress := c.ClientIP()
 
 	tenantID, _ := tenant.GetTenantID(c)
-	comment, err := h.svc.CreateComment(contentID, tenantID, userID, &req, ipAddress)
+	comment, err := h.csvc(c).CreateComment(contentID, tenantID, userID, &req, ipAddress)
 	if err != nil {
 		response.InternalError(c, "创建评论失败")
 		return
@@ -102,7 +111,7 @@ func (h *CommentHandler) ListAdminComments(c *gin.Context) {
 		return
 	}
 
-	comments, total, err := h.svc.ListAdminComments(&params)
+	comments, total, err := h.csvc(c).ListAdminComments(&params)
 	if err != nil {
 		response.InternalError(c, "获取评论列表失败")
 		return
@@ -130,7 +139,7 @@ func (h *CommentHandler) UpdateCommentStatus(c *gin.Context) {
 		return
 	}
 
-	if err := h.svc.UpdateCommentStatus(id, req.Status); err != nil {
+	if err := h.csvc(c).UpdateCommentStatus(id, req.Status); err != nil {
 		response.BadRequest(c, err.Error())
 		return
 	}
@@ -163,7 +172,7 @@ func (h *CommentHandler) BatchUpdateCommentStatus(c *gin.Context) {
 			continue
 		}
 		seen[id] = struct{}{}
-		if err := h.svc.UpdateCommentStatus(id, req.Status); err != nil {
+		if err := h.csvc(c).UpdateCommentStatus(id, req.Status); err != nil {
 			failed = append(failed, failedItem{ID: id, Error: err.Error()})
 			continue
 		}
@@ -186,7 +195,7 @@ func (h *CommentHandler) DeleteComment(c *gin.Context) {
 		return
 	}
 
-	if err := h.svc.DeleteComment(id); err != nil {
+	if err := h.csvc(c).DeleteComment(id); err != nil {
 		response.BadRequest(c, err.Error())
 		return
 	}
@@ -219,7 +228,7 @@ func (h *CommentHandler) BatchDeleteComment(c *gin.Context) {
 			continue
 		}
 		seen[id] = struct{}{}
-		if err := h.svc.DeleteComment(id); err != nil {
+		if err := h.csvc(c).DeleteComment(id); err != nil {
 			failed = append(failed, failedItem{ID: id, Error: err.Error()})
 			continue
 		}

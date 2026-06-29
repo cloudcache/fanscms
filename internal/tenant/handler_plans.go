@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -18,6 +17,7 @@ import (
 	"cms/pkg/response"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 // SetWalletService wires the wallet service for ling-based visitor subscriptions.
@@ -306,6 +306,198 @@ func (h *Handler) CreatorGetPlan(c *gin.Context) {
 	}
 
 	response.Success(c, result)
+}
+
+// CreatorUpgradePlan handles POST /creator/plan/upgrade.
+func (h *Handler) CreatorUpgradePlan(c *gin.Context) {
+	t, ok := h.getTenant(c)
+	if !ok {
+		return
+	}
+
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+
+	var req struct {
+		PlanID    uint   `json:"plan_id" binding:"required"`
+		ReturnURL string `json:"return_url"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	var plan plangate.CreatorPlan
+	if err := h.db.Where("id = ? AND status = ?", req.PlanID, "active").First(&plan).Error; err != nil {
+		response.NotFound(c, "计划不存在或已停用")
+		return
+	}
+
+	currentPlan, err := h.gate.GetTenantPlan(c.Request.Context(), t.ID)
+	if err != nil || currentPlan == nil {
+		// Do not silently skip the guards below on a lookup failure.
+		response.InternalError(c, "无法获取当前套餐，请稍后重试")
+		return
+	}
+	if currentPlan.ID == plan.ID {
+		response.BadRequest(c, "当前已经是该套餐")
+		return
+	}
+	// Direction guard: there is no proration/credit system yet. A paid plan change
+	// charges the full new-plan price and overwrites plan_expires_at, so moving to a
+	// same-or-cheaper plan (including switching to a free plan) would forfeit remaining
+	// paid time for full price. Until proration exists, only permit upgrades to a
+	// strictly higher-priced plan; downgrades must go through a dedicated flow.
+	if plan.Price <= currentPlan.Price {
+		response.BadRequest(c, "暂不支持降级或平移套餐（仅支持升级到更高价位的套餐）")
+		return
+	}
+
+	now := time.Now()
+	if plan.Price == 0 {
+		sub := plangate.CreatorPlanSubscription{
+			TenantID:  t.ID,
+			PlanID:    plan.ID,
+			Status:    "active",
+			StartedAt: now,
+		}
+		if err := h.db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Model(&plangate.CreatorPlanSubscription{}).
+				Where("tenant_id = ? AND status IN ('active','trialing')", t.ID).
+				Updates(map[string]interface{}{
+					"status":      "cancelled",
+					"canceled_at": now,
+				}).Error; err != nil {
+				return err
+			}
+			if err := tx.Create(&sub).Error; err != nil {
+				return err
+			}
+			return tx.Model(&Tenant{}).
+				Where("id = ? AND deleted_at IS NULL", t.ID).
+				Updates(map[string]interface{}{
+					"plan":            plan.Slug,
+					"plan_id":         plan.ID,
+					"plan_expires_at": nil,
+				}).Error
+		}); err != nil {
+			response.InternalError(c, "升级套餐失败")
+			return
+		}
+
+		response.Success(c, gin.H{
+			"subscription": sub,
+			"plan":         plan,
+			"message":      "套餐已升级",
+		})
+		return
+	}
+
+	channel, gw, err := h.resolvePlatformCheckoutGateway()
+	if err != nil {
+		response.BadRequest(c, "平台支付网关未配置")
+		return
+	}
+
+	orderNo := fmt.Sprintf("CPS-%s", strings.ReplaceAll(time.Now().Format("20060102150405.000"), ".", ""))
+	extraJSON, _ := json.Marshal(map[string]interface{}{
+		"source":    "creator_plan",
+		"plan_id":   plan.ID,
+		"tenant_id": t.ID,
+		"plan_name": plan.Name,
+	})
+	extraStr := string(extraJSON)
+
+	if err := h.db.Exec(
+		`INSERT INTO orders (order_no, user_id, product_id, tenant_id, amount, currency, status, payment_channel, source, extra, created_at, updated_at)
+		 VALUES (?, ?, 0, ?, ?, ?, 'pending', ?, 'platform', ?, NOW(), NOW())`,
+		orderNo, userID, t.ID, plan.Price, plan.Currency, channel, extraStr,
+	).Error; err != nil {
+		response.InternalError(c, "创建订单失败")
+		return
+	}
+
+	successURL := creatorPlanReturnURL(c, orderNo, req.ReturnURL)
+	checkout, checkoutErr := gw.CreateCheckoutSession(&payment.CheckoutParams{
+		OrderNo:       orderNo,
+		Amount:        plan.Price,
+		Currency:      plan.Currency,
+		ProductName:   plan.Name,
+		SuccessURL:    successURL,
+		CancelURL:     successURL,
+		CustomerEmail: "",
+		Metadata: map[string]string{
+			"source":    "creator_plan",
+			"tenant_id": fmt.Sprintf("%d", t.ID),
+			"plan_id":   fmt.Sprintf("%d", plan.ID),
+		},
+	})
+	if checkoutErr != nil || checkout == nil {
+		response.InternalError(c, "创建支付会话失败")
+		return
+	}
+
+	if checkout.ProviderRef != "" {
+		var extra map[string]interface{}
+		if err := json.Unmarshal([]byte(extraStr), &extra); err == nil {
+			extra["provider_ref"] = checkout.ProviderRef
+			if raw, mErr := json.Marshal(extra); mErr == nil {
+				h.db.Exec(`UPDATE orders SET extra = ? WHERE order_no = ?`, string(raw), orderNo)
+			}
+		}
+	}
+
+	response.Success(c, gin.H{
+		"order_no":        orderNo,
+		"amount":          plan.Price,
+		"currency":        plan.Currency,
+		"plan":            plan,
+		"message":         "订单已创建，请完成支付",
+		"checkout_url":    checkout.RedirectURL,
+		"payment_channel": channel,
+	})
+}
+
+func (h *Handler) resolvePlatformCheckoutGateway() (string, payment.Gateway, error) {
+	if h.paymentReg == nil {
+		return "", nil, fmt.Errorf("payment registry not configured")
+	}
+	return h.paymentReg.DefaultPlatformGateway()
+}
+
+func creatorPlanReturnURL(c *gin.Context, orderNo, rawReturnURL string) string {
+	target := strings.TrimSpace(rawReturnURL)
+	if target == "" {
+		target = "/creator/settings/billing"
+	}
+
+	u, err := url.Parse(target)
+	if err != nil || (!u.IsAbs() && !strings.HasPrefix(target, "/")) {
+		u, _ = url.Parse("/creator/settings/billing")
+	}
+	if u == nil {
+		u, _ = url.Parse("/creator/settings/billing")
+	}
+
+	if !u.IsAbs() {
+		scheme := "http"
+		if c.Request.TLS != nil {
+			scheme = "https"
+		}
+		if forwarded := strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")); forwarded != "" {
+			scheme = forwarded
+		}
+		u.Scheme = scheme
+		u.Host = c.Request.Host
+	}
+
+	q := u.Query()
+	q.Set("order_no", orderNo)
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 // ═══════════════════════════ Creator: Visitor Plans ═══════════════════════════
@@ -706,76 +898,78 @@ func (h *Handler) VisitorSubscribe(c *gin.Context) {
 	// ── Gateway payment path (fallback / ling disabled) ────────────────────────
 	orderNo := fmt.Sprintf("VSO-%s", strings.ReplaceAll(time.Now().Format("20060102150405.000"), ".", ""))
 
-	extraJSON, _ := json.Marshal(map[string]interface{}{
-		"source":    "visitor_plan",
-		"plan_id":   vp.ID,
-		"tenant_id": t.ID,
-		"plan_name": vp.Name,
-	})
-	extraStr := string(extraJSON)
-	channel := ""
-	if h.paymentReg != nil {
-		if gw, err := h.paymentReg.GetCreatorGateway(t.ID, ""); err == nil {
-			channel = gw.Name()
-		}
+	// Pick the checkout gateway by permission: the creator's own gateway if their plan
+	// grants custom_payment and they've configured one (scope=creator → they're paid
+	// directly, no Ling earnings credit), otherwise the platform gateway (scope=platform →
+	// platform holds funds, earnings credited). The scope is recorded on the order so the
+	// webhook credits earnings and verifies the signature against the correct gateway.
+	if h.paymentReg == nil {
+		response.BadRequest(c, "支付网关未配置")
+		return
+	}
+	allowCustom := false
+	if res, err := h.gate.CanUseFeature(c.Request.Context(), t.ID, "custom_payment"); err == nil && res != nil && res.Allowed {
+		allowCustom = true
+	}
+	channel, gw, scope, gwErr := h.paymentReg.ResolveSalesGateway(t.ID, allowCustom)
+	if gwErr != nil || gw == nil {
+		response.BadRequest(c, "支付网关未配置")
+		return
 	}
 
-	// Insert order via raw SQL to match existing orders table
+	extraJSON, _ := json.Marshal(map[string]interface{}{
+		"source":        "visitor_plan",
+		"plan_id":       vp.ID,
+		"tenant_id":     t.ID,
+		"plan_name":     vp.Name,
+		"gateway_scope": scope,
+	})
+	extraStr := string(extraJSON)
+
+	// Insert order via raw SQL to match existing orders table.
 	h.db.Exec(
 		`INSERT INTO orders (order_no, user_id, product_id, tenant_id, amount, currency, status, payment_channel, source, extra, created_at, updated_at)
-		 VALUES (?, ?, 0, ?, ?, ?, 'pending', NULLIF(?, ''), 'creator', ?, NOW(), NOW())`,
+		 VALUES (?, ?, 0, ?, ?, ?, 'pending', ?, 'creator', ?, NOW(), NOW())`,
 		orderNo, userID, t.ID, vp.Price, vp.Currency, channel, extraStr,
 	)
 
-	if h.paymentReg != nil {
-		if gw, err := h.paymentReg.GetCreatorGateway(t.ID, ""); err == nil {
-			successURL := visitorSubscribeReturnURL(c, orderNo, req.ReturnTo)
-			checkout, checkoutErr := gw.CreateCheckoutSession(&payment.CheckoutParams{
-				OrderNo:       orderNo,
-				Amount:        int64(math.Round(vp.Price * 100)),
-				Currency:      vp.Currency,
-				ProductName:   vp.Name,
-				SuccessURL:    successURL,
-				CancelURL:     successURL,
-				CustomerEmail: "",
-				Metadata: map[string]string{
-					"source":    "visitor_plan",
-					"tenant_id": fmt.Sprintf("%d", t.ID),
-					"plan_id":   fmt.Sprintf("%d", vp.ID),
-				},
-			})
-			if checkoutErr == nil && checkout != nil {
-				if checkout.ProviderRef != "" {
-					var extra map[string]interface{}
-					if err := json.Unmarshal([]byte(extraStr), &extra); err == nil {
-						extra["provider_ref"] = checkout.ProviderRef
-						if raw, mErr := json.Marshal(extra); mErr == nil {
-							extraStr = string(raw)
-							h.db.Exec(`UPDATE orders SET extra = ? WHERE order_no = ?`, extraStr, orderNo)
-						}
-					}
-				}
-				response.Success(c, gin.H{
-					"order_no":        orderNo,
-					"amount":          vp.Price,
-					"currency":        vp.Currency,
-					"plan":            vp,
-					"message":         "订单已创建，请完成支付",
-					"checkout_url":    checkout.RedirectURL,
-					"payment_channel": channel,
-				})
-				return
+	successURL := visitorSubscribeReturnURL(c, orderNo, req.ReturnTo)
+	checkout, checkoutErr := gw.CreateCheckoutSession(&payment.CheckoutParams{
+		OrderNo:       orderNo,
+		Amount:        vp.Price,
+		Currency:      vp.Currency,
+		ProductName:   vp.Name,
+		SuccessURL:    successURL,
+		CancelURL:     successURL,
+		CustomerEmail: "",
+		Metadata: map[string]string{
+			"source":    "visitor_plan",
+			"tenant_id": fmt.Sprintf("%d", t.ID),
+			"plan_id":   fmt.Sprintf("%d", vp.ID),
+		},
+	})
+	if checkoutErr != nil || checkout == nil {
+		response.InternalError(c, "创建支付会话失败")
+		return
+	}
+	if checkout.ProviderRef != "" {
+		var extra map[string]interface{}
+		if err := json.Unmarshal([]byte(extraStr), &extra); err == nil {
+			extra["provider_ref"] = checkout.ProviderRef
+			if raw, mErr := json.Marshal(extra); mErr == nil {
+				extraStr = string(raw)
+				h.db.Exec(`UPDATE orders SET extra = ? WHERE order_no = ?`, extraStr, orderNo)
 			}
 		}
 	}
-
 	response.Success(c, gin.H{
-		"order_no": orderNo,
-		"amount":   vp.Price,
-		"currency": vp.Currency,
-		"plan":     vp,
-		"message":  "订单已创建，请完成支付",
-		// TODO: return checkout_url when payment gateway is configured
+		"order_no":        orderNo,
+		"amount":          vp.Price,
+		"currency":        vp.Currency,
+		"plan":            vp,
+		"message":         "订单已创建，请完成支付",
+		"checkout_url":    checkout.RedirectURL,
+		"payment_channel": channel,
 	})
 }
 
@@ -822,7 +1016,7 @@ func (h *Handler) VisitorMySubscriptions(c *gin.Context) {
 		OrderNo        string     `json:"order_no"`
 		Status         string     `json:"status"`
 		PaymentChannel *string    `json:"payment_channel,omitempty"`
-		Amount         float64    `json:"amount"`
+		Amount         int64      `json:"amount"`
 		Currency       string     `json:"currency"`
 		PaidAt         *time.Time `json:"paid_at,omitempty"`
 		CreatedAt      time.Time  `json:"created_at"`
@@ -943,14 +1137,14 @@ func (h *Handler) CreatorGetPaymentSettings(c *gin.Context) {
 
 	pg, _ := settings["payment_gateway"]
 	if pg == nil {
-		response.Success(c, gin.H{"configured": false})
+		response.Success(c, gin.H{"configured": false, "tenant_id": t.ID})
 		return
 	}
 
 	// Mask sensitive keys for display
 	pgMap, ok := pg.(map[string]interface{})
 	if !ok {
-		response.Success(c, gin.H{"configured": false})
+		response.Success(c, gin.H{"configured": false, "tenant_id": t.ID})
 		return
 	}
 
@@ -963,7 +1157,7 @@ func (h *Handler) CreatorGetPaymentSettings(c *gin.Context) {
 			masked[k] = v
 		}
 	}
-	response.Success(c, gin.H{"configured": true, "payment_gateway": masked})
+	response.Success(c, gin.H{"configured": true, "payment_gateway": masked, "tenant_id": t.ID})
 }
 
 // CreatorUpdatePaymentSettings handles PUT /creator/payment-settings

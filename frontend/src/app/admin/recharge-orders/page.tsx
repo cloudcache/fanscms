@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { api } from '@/lib/api';
+import { centsToYuan } from '@/lib/money';
 import type { RechargeOrder, ApiResponse } from '@/types';
 import { Zap } from 'lucide-react';
 
@@ -84,7 +85,7 @@ export default function AdminRechargeOrdersPage() {
                   <td className="px-3 py-3 font-mono text-xs text-gray-600">{o.order_no}</td>
                   <td className="px-3 py-3 text-gray-500">{o.user_id}</td>
                   <td className="px-3 py-3 font-semibold text-indigo-600">{o.ling_amount.toLocaleString()}</td>
-                  <td className="px-3 py-3">¥{o.fiat_amount.toFixed(2)}</td>
+                  <td className="px-3 py-3">¥{centsToYuan(o.fiat_amount).toFixed(2)}</td>
                   <td className="px-3 py-3 text-gray-500">{o.payment_channel ?? '-'}</td>
                   <td className="px-3 py-3 text-gray-400 whitespace-nowrap">{fmt(o.created_at)}</td>
                   <td className="px-3 py-3 text-gray-400 whitespace-nowrap">{fmt(o.paid_at)}</td>

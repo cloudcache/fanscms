@@ -112,7 +112,10 @@ export default function CreatorTemplatesPage() {
       <div className="bg-white border-b px-6 py-4 flex items-center justify-between">
         <div className="flex items-center gap-3">
           <FileCode className="w-5 h-5 text-gray-600" />
-          <h1 className="text-lg font-semibold">Template Editor</h1>
+          <div className="flex flex-col">
+            <h1 className="text-lg font-semibold leading-tight">模板编辑</h1>
+            <span className="text-xs text-amber-600">⚠️ 进阶功能：直接编辑主题模板文件，改动会影响整站渲染。如不熟悉模板语法，请在「主题管理」中切换主题。</span>
+          </div>
           {selectedFile && (
             <span className="text-sm text-gray-500 flex items-center gap-1">
               <ChevronRight className="w-4 h-4" />

@@ -16,8 +16,10 @@ import (
 	"cms/internal/caddy"
 	"cms/internal/comment"
 	appconfig "cms/internal/config"
+	"cms/internal/collab"
 	"cms/internal/content"
 	"cms/internal/creator"
+	"cms/internal/curation"
 	"cms/internal/importer"
 	"cms/internal/install"
 	"cms/internal/media"
@@ -32,6 +34,7 @@ import (
 	"cms/internal/taxonomy"
 	tmpl "cms/internal/template"
 	"cms/internal/tenant"
+	"cms/internal/tenant/gormtenant"
 	"cms/internal/user"
 	"cms/internal/wallet"
 	"cms/internal/workspace"
@@ -179,6 +182,21 @@ func main() {
 	if cfg.Database.DSN == "" {
 		log.Fatalf("Database DSN is empty! Set DB_DSN env var or configure database.dsn in config.yaml")
 	}
+	// Fail closed in production: internal service-to-service auth must not be optional.
+	// An empty internal_key / on_demand_ask_token disables the request guards on the
+	// /internal/* endpoints (paywall access-check, on-demand TLS issuance), leaving them
+	// unauthenticated. In debug mode they may be empty for local convenience.
+	if cfg.Server.Mode == "release" {
+		if strings.TrimSpace(cfg.Server.InternalKey) == "" {
+			log.Fatalf("server.internal_key is empty in release mode: /internal/router/access-check would be unauthenticated. Set server.internal_key (e.g. via ${INTERNAL_KEY}).")
+		}
+		if cfg.Caddy.OnDemandEnabled && strings.TrimSpace(cfg.Caddy.OnDemandAskToken) == "" {
+			log.Fatalf("caddy.on_demand_ask_token is empty in release mode while on-demand TLS is enabled: the on-demand-check endpoint would be unauthenticated. Set caddy.on_demand_ask_token.")
+		}
+		if len(strings.TrimSpace(cfg.JWT.Secret)) < 32 {
+			log.Fatalf("jwt.secret is too short for release mode (need >= 32 chars). Set a strong, rotated secret via ${JWT_SECRET}.")
+		}
+	}
 	if cfg.Caddy.OnDemandEnabled && strings.TrimSpace(cfg.Caddy.OnDemandAskURL) == "" {
 		baseAsk := fmt.Sprintf("http://%s/api/v1/internal/caddy/on-demand-check", cfg.Caddy.BackendAddr)
 		if token := strings.TrimSpace(cfg.Caddy.OnDemandAskToken); token != "" {
@@ -210,6 +228,20 @@ func main() {
 	sqlDB.SetMaxIdleConns(cfg.Database.MaxIdleConns)
 	sqlDB.SetConnMaxLifetime(cfg.Database.ConnMaxLifetime)
 
+	// Multi-tenant isolation plugin. Auto-injects tenant_id on tenant-scoped models
+	// (those implementing gormtenant.TenantScoped) when a tenant is present on the query
+	// context. Mode is set via TENANT_ISOLATION_MODE (off|observe|enforce); default is
+	// "observe" (logs, changes nothing) because enforcement first requires query sites to
+	// adopt db.WithContext(ctx) — see docs/reviews/08-plan-tenant-isolation.md.
+	if err := db.Use(gormtenant.New(gormtenant.ParseMode(os.Getenv("TENANT_ISOLATION_MODE")))); err != nil {
+		log.Fatalf("failed to register tenant isolation plugin: %v", err)
+	}
+
+	// Load admin-domain capability cache (finance/editor role gating — report 11 §A).
+	if err := middleware.InitAdminCapabilities(db); err != nil {
+		log.Printf("warning: failed to load admin capabilities (finance/editor gating may deny): %v", err)
+	}
+
 	// Init storage
 	localStorage := storage.NewLocalStorage(cfg.Storage.Local.BasePath, "/api/v1/media")
 
@@ -226,6 +258,7 @@ func main() {
 	markdownService := block.NewMarkdownService(db, cfg.ContentFile.BasePath, localStorage)
 	mediaService := media.NewMediaService(mediaRepo, localStorage, &cfg.Media)
 	taxonomyService := taxonomy.NewTaxonomyService(categoryRepo, tagRepo)
+	curationService := curation.NewService(curation.NewRepository(db))
 	commentService := comment.NewCommentService(commentRepo, &cfg.Comment)
 	reactionService := reaction.NewReactionService(reactionRepo, db)
 	// Platform payment gateways are configured by admin via /admin/configs (stored in site_configs table).
@@ -331,6 +364,20 @@ func main() {
 	}, workspaceService)
 	mediaHandler := media.NewMediaHandler(mediaService, tenantService)
 	taxonomyHandler := taxonomy.NewTaxonomyHandler(taxonomyService, tenantService)
+	curationHandler := curation.NewHandler(curationService, tenantService)
+	collabService := collab.NewService(
+		collab.NewRepository(db),
+		func(ctx context.Context, tid uint64) (bool, error) {
+			res, err := featureGate.CanUseFeature(ctx, tid, "collaborators")
+			if err != nil {
+				return false, err
+			}
+			return res.Allowed, nil
+		},
+		nil, // Mailer: nil → logging fallback (wire SMTP later)
+		os.Getenv("FRONTEND_BASE_URL"),
+	)
+	collabHandler := collab.NewHandler(collabService, tenantService)
 	commentHandler := comment.NewCommentHandler(commentService)
 	reactionHandler := reaction.NewReactionHandler(reactionService)
 	subscriptionHandler := subscription.NewHandler(subscriptionService, paymentRegistry)
@@ -376,10 +423,14 @@ func main() {
 
 	// Install recharge webhook hook on subscription service.
 	subscriptionService.SetRechargeProcessor(&rechargeWebhookAdapter{rs: rechargeService})
+	// Credit creator earnings for fiat (gateway) sales — the Ling path credits at
+	// purchase time; the fiat webhook path must credit on activation (J1).
+	subscriptionService.SetEarningsCreditor(walletService)
 
 	// Wire wallet service into purchase and tenant handlers (P3: ling deduction).
 	purchaseHandler.SetWalletService(walletService)
 	purchaseHandler.SetPaymentRegistry(paymentRegistry)
+	purchaseHandler.SetGate(featureGate)
 
 	// Creator system
 	creatorService := creator.NewCreatorService(db, tenantFS)
@@ -448,7 +499,12 @@ func main() {
 	// Creator group (creator, editor, admin, super_admin)
 	creatorGroup := v1.Group("/creator")
 	creatorGroup.Use(middleware.Auth(cfg.JWT.Secret))
-	creatorGroup.Use(middleware.RequireCreator())
+	// Gate + active-tenant resolution. Allows site owners, platform creator+ roles,
+	// and active collaborators (tenant_members via X-Tenant-ID). Resolves the
+	// effective tenant + per-tenant role into context and (for collaborators)
+	// overrides the request role to the membership role. Replaces RequireCreator.
+	// See internal/collab/middleware.go and docs/reviews/11-...md §B.
+	creatorGroup.Use(collab.CreatorAccess(db))
 
 	// Register routes via each handler's RegisterRoutes
 	authHandler.RegisterRoutes(v1, cfg.JWT.Secret)
@@ -459,6 +515,11 @@ func main() {
 	taxonomyHandler.RegisterPublicRoutes(publicGroup)
 	taxonomyHandler.RegisterAdminRoutes(adminGroup)
 	taxonomyHandler.RegisterCreatorRoutes(creatorGroup)
+	curationHandler.RegisterCreatorRoutes(creatorGroup, tenantHandler.RequireCapability)
+	curationHandler.RegisterAdminRoutes(adminGroup)
+	collabHandler.RegisterCreatorRoutes(creatorGroup, tenantHandler.RequireCapability)
+	collabHandler.RegisterPublicRoutes(publicGroup)
+	collabHandler.RegisterAuthedRoutes(authedGroup)
 	commentHandler.RegisterPublicRoutes(publicGroup)
 	commentHandler.RegisterAdminRoutes(adminGroup)
 	reactionHandler.RegisterRoutes(authedGroup)
@@ -667,9 +728,11 @@ type rechargeWebhookAdapter struct {
 
 func (a *rechargeWebhookAdapter) HandleRechargeWebhook(ctx context.Context, payload *subscription.PaymentWebhookPayload) (bool, error) {
 	return a.rs.HandleRechargeWebhookData(ctx, wallet.WebhookPayload{
-		OrderNo: payload.OrderNo,
-		TradeNo: payload.TradeNo,
-		Status:  payload.Status,
-		PaidAt:  payload.PaidAt,
+		OrderNo:     payload.OrderNo,
+		TradeNo:     payload.TradeNo,
+		Status:      payload.Status,
+		PaidAt:      payload.PaidAt,
+		AmountMinor: payload.AmountMinor,
+		Currency:    payload.Currency,
 	})
 }

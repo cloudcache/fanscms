@@ -18,6 +18,9 @@ type Comment struct {
 	UpdatedAt  time.Time `json:"updated_at"`
 }
 
+// TenantScopedModel opts Comment into automatic tenant isolation (gormtenant plugin).
+func (Comment) TenantScopedModel() {}
+
 // CreateCommentRequest is the request body for creating a comment.
 type CreateCommentRequest struct {
 	Body       string `json:"body" binding:"required,min=1,max=2000"`

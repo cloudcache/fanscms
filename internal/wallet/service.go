@@ -440,6 +440,97 @@ func (s *Service) SpendForCreator(ctx context.Context, in SpendForCreatorInput) 
 	return res, nil
 }
 
+// CreditOrderEarnings credits a creator's earnings for a paid FIAT (gateway) order,
+// inside the provided tx so it is atomic with the order's activation. The fiat amount
+// is converted to Ling at the configured rate, the platform fee is applied, and an
+// EarningRecord is written. Unlike SpendForCreator there is no visitor wallet debit
+// (the visitor paid via the gateway, not Ling). Idempotent by (RefTypeFiatOrder, orderID):
+// a re-delivered webhook will not double-credit. A zero/free order is a no-op.
+//
+// `source` is used as the EarningRecord.Type for reporting (e.g. visitor_subscription,
+// content_purchase).
+func (s *Service) CreditOrderEarnings(tx *gorm.DB, tenantID, creatorID uint64, fiatCents int64, source string, orderID, payerUserID uint64) error {
+	if tenantID == 0 || creatorID == 0 || orderID == 0 || fiatCents <= 0 {
+		return nil
+	}
+
+	cfg := LoadConfig(tx)
+	gross := cfg.FiatToLing(fiatCents)
+	if gross == 0 {
+		return nil
+	}
+	feeRate := ResolveCreatorFeeRate(tx, tenantID, cfg.CreatorFeeRate)
+	if feeRate < 0 {
+		feeRate = 0
+	}
+	if feeRate > 1 {
+		feeRate = 1
+	}
+
+	// Idempotency: skip if this order already produced an earning record.
+	var existing EarningRecord
+	err := tx.Where("ref_type = ? AND ref_id = ?", RefTypeFiatOrder, orderID).First(&existing).Error
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+
+	fee := uint64(float64(gross) * feeRate)
+	if fee > gross {
+		fee = gross
+	}
+	net := gross - fee
+
+	// Lock-or-create the creator_earnings row.
+	var earn CreatorEarnings
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("tenant_id = ?", tenantID).First(&earn).Error; err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		earn = CreatorEarnings{TenantID: tenantID, CreatorID: creatorID}
+		if err := tx.Create(&earn).Error; err != nil {
+			return err
+		}
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("tenant_id = ?", tenantID).First(&earn).Error; err != nil {
+			return err
+		}
+	}
+	earn.AvailableLing += net
+	earn.TotalEarnedLing += net
+	earn.TotalPlatformFee += fee
+	earn.UpdatedAt = time.Now()
+	if err := tx.Save(&earn).Error; err != nil {
+		return err
+	}
+
+	rt := RefTypeFiatOrder
+	rid := orderID
+	etype := source
+	if etype == "" {
+		etype = earningTypeFromRef(source)
+	}
+	rec := EarningRecord{
+		TenantID:  tenantID,
+		CreatorID: creatorID,
+		Type:      etype,
+		GrossLing: gross,
+		FeeLing:   fee,
+		FeeRate:   feeRate,
+		NetLing:   net,
+		RefType:   &rt,
+		RefID:     &rid,
+	}
+	if payerUserID != 0 {
+		p := payerUserID
+		rec.PayerUserID = &p
+	}
+	return tx.Create(&rec).Error
+}
+
 func earningTypeFromRef(refType string) string {
 	switch refType {
 	case RefTypeVisitorSubscription:

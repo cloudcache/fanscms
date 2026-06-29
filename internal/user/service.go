@@ -238,9 +238,11 @@ func (s *UserService) AdminResetPassword(_ context.Context, uuid string, newPass
 		return fmt.Errorf("hash password: %w", err)
 	}
 	return s.repo.UpdateFields(user.ID, map[string]interface{}{
-		"password":       hashed,
+		"password":         hashed,
 		"login_fail_count": 0,
-		"locked_until":   nil,
+		"locked_until":     nil,
+		// J4: revoke all existing refresh tokens for this user.
+		"token_version": gorm.Expr("token_version + 1"),
 	})
 }
 
@@ -259,6 +261,8 @@ func (s *UserService) ChangePassword(_ context.Context, userID uint64, oldPasswo
 	}
 	return s.repo.UpdateFields(user.ID, map[string]interface{}{
 		"password": hashed,
+		// J4: revoke all existing refresh tokens so old sessions can't be refreshed.
+		"token_version": gorm.Expr("token_version + 1"),
 	})
 }
 

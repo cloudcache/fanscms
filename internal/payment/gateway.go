@@ -37,6 +37,12 @@ type WebhookEvent struct {
 	OrderNo string // from metadata
 	TradeNo string // provider's transaction ID
 	Status  string // "paid" | "failed"
-	PaidAt  *time.Time
-	RawData map[string]interface{}
+	// AmountMinor is the amount the provider reports for this event, in the smallest
+	// currency unit (cents). 0 means the provider did not report an amount, in which
+	// case the server-side amount check is skipped (cannot verify what isn't reported).
+	AmountMinor int64
+	// Currency is the provider-reported ISO currency code (may be empty).
+	Currency string
+	PaidAt   *time.Time
+	RawData  map[string]interface{}
 }

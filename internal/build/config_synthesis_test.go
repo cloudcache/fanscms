@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"cms/internal/render"
+	"cms/internal/template"
 )
 
 func TestExportToHugoWritesConfigDefaultFiles(t *testing.T) {
@@ -37,6 +38,18 @@ func TestExportToHugoWritesConfigDefaultFiles(t *testing.T) {
 				Language:    "zh",
 				PublishedAt: &now,
 				UpdatedAt:   now,
+			},
+			{
+				Slug:        "categorized",
+				Title:       "Categorized",
+				Type:        "post",
+				Status:      "published",
+				Language:    "zh",
+				PublishedAt: &now,
+				UpdatedAt:   now,
+				Categories: []template.CategoryContext{
+					{Slug: "tech", Name: "Tech"},
+				},
 			},
 		},
 		Categories: []CategoryMeta{{ID: 1, Name: "Posts", Slug: "posts", ShowInMenu: true}},
@@ -114,6 +127,9 @@ func TestExportToHugoWritesConfigDefaultFiles(t *testing.T) {
 		"runtime_enabled: true",
 		"gate_style: runtime_default",
 		"customCSS: /css/custom.css",
+		"mainSections:",
+		"- posts",
+		"- tech",
 	)
 	assertNotContains(filepath.Join(configDir, "params.yaml"),
 		"params:",
@@ -124,6 +140,48 @@ func TestExportToHugoWritesConfigDefaultFiles(t *testing.T) {
 	assertNotContains(filepath.Join(configDir, "module.yaml"),
 		"module:",
 	)
+}
+
+func TestExportToHugoLetsThemeParamsOverrideMainSections(t *testing.T) {
+	t.Parallel()
+
+	workDir := t.TempDir()
+	opts := ExportOptions{
+		WorkDir: workDir,
+		TenantCfg: &render.TenantBuildConfig{
+			Slug:        "manual-main-sections",
+			Name:        "Manual Main Sections",
+			Language:    "zh",
+			ThemeName:   "PaperMod",
+			ThemeParams: `{"mainSections":["essays"]}`,
+		},
+		Contents: []render.ContentRecord{
+			{
+				Slug:   "categorized",
+				Title:  "Categorized",
+				Type:   "post",
+				Status: "published",
+				Categories: []template.CategoryContext{
+					{Slug: "tech", Name: "Tech"},
+				},
+			},
+		},
+	}
+
+	if err := ExportToHugo(opts); err != nil {
+		t.Fatalf("ExportToHugo: %v", err)
+	}
+	body, err := os.ReadFile(filepath.Join(workDir, "config", "_default", "params.yaml"))
+	if err != nil {
+		t.Fatalf("read params.yaml: %v", err)
+	}
+	text := string(body)
+	if !strings.Contains(text, "- essays") {
+		t.Fatalf("manual mainSections not preserved:\n%s", text)
+	}
+	if strings.Contains(text, "- tech") {
+		t.Fatalf("derived mainSections should not override manual theme params:\n%s", text)
+	}
 }
 
 func TestExportToHugoUsesLocalizedDefaultLanguageInRootConfig(t *testing.T) {

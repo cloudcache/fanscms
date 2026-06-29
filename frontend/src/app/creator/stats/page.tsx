@@ -285,7 +285,7 @@ export default function CreatorStatsPage() {
   return (
     <div className="max-w-5xl space-y-8">
       <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold text-text">成长中心</h1>
+        <h1 className="text-2xl font-bold text-text">数据中心</h1>
       </div>
 
       {/* ── 一. 核心指标 ─────────────────────────────────────────────────── */}
@@ -369,9 +369,9 @@ export default function CreatorStatsPage() {
                         </Link>
                       </td>
                       <td className="px-3 py-3 text-center text-text-secondary">
-                        <span className="inline-flex items-center gap-1 justify-center">
+                        <span className="inline-flex items-center gap-1 justify-center" title="站内不统计浏览量，请使用外部统计（GA/Umami）">
                           <Eye size={13} className="text-text-muted" />
-                          {content.reaction_counts?.like ?? 0}
+                          —
                         </span>
                       </td>
                       <td className="px-3 py-3 text-center text-text-secondary">

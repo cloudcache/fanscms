@@ -28,6 +28,9 @@ type Media struct {
 // TableName overrides the default table name.
 func (Media) TableName() string { return "media" }
 
+// TenantScopedModel opts Media into automatic tenant isolation (gormtenant plugin).
+func (Media) TenantScopedModel() {}
+
 // ListParams holds query parameters for listing media.
 type ListParams struct {
 	TenantID uint64

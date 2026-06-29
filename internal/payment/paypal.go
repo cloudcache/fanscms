@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
+
+	"cms/pkg/money"
 
 	"github.com/plutov/paypal/v4"
 )
@@ -135,6 +138,23 @@ func (g *PayPalGateway) VerifyWebhook(payload []byte, signature string) (*Webhoo
 	return nil, fmt.Errorf("paypal: webhook verification requires full HTTP request")
 }
 
+// extractPayPalAmount pulls {value, currency_code} from a PayPal amount object
+// (value is a major-unit decimal string like "19.99") into the WebhookEvent.
+func extractPayPalAmount(raw interface{}, event *WebhookEvent) {
+	amt, ok := raw.(map[string]interface{})
+	if !ok {
+		return
+	}
+	if v, ok := amt["value"].(string); ok {
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			event.AmountMinor = money.ToMinor(f)
+		}
+	}
+	if cc, ok := amt["currency_code"].(string); ok {
+		event.Currency = cc
+	}
+}
+
 // VerifyWebhookRequest verifies a PayPal webhook signature using the incoming HTTP request.
 func (g *PayPalGateway) VerifyWebhookRequest(req *http.Request, payload []byte) (*WebhookEvent, error) {
 	if g.ClientID == "" || g.ClientSecret == "" {
@@ -183,24 +203,41 @@ func (g *PayPalGateway) VerifyWebhookRequest(req *http.Request, payload []byte) 
 			event.TradeNo = id
 		}
 
-		// Extract order_no from purchase_units custom_id.
+		// Extract order_no from purchase_units custom_id, plus the charged amount.
 		if units, ok := resource["purchase_units"].([]interface{}); ok && len(units) > 0 {
 			if unit, ok := units[0].(map[string]interface{}); ok {
 				if customID, ok := unit["custom_id"].(string); ok {
 					event.OrderNo = customID
 				}
+				extractPayPalAmount(unit["amount"], event)
 			}
+		}
+		// CAPTURE events carry the amount directly on the resource.
+		if event.AmountMinor == 0 {
+			extractPayPalAmount(resource["amount"], event)
 		}
 
-		// Map PayPal status to our internal status.
-		if status, ok := resource["status"].(string); ok {
-			switch status {
-			case "COMPLETED", "APPROVED":
-				event.Status = "paid"
-			default:
-				event.Status = "failed"
+	}
+
+	// Map by EVENT TYPE, not resource status. Approval only authorizes funds; access must
+	// not be granted until the capture actually completes (P-2).
+	switch event.Type {
+	case "PAYMENT.CAPTURE.COMPLETED":
+		event.Status = "paid"
+	case "CHECKOUT.ORDER.APPROVED":
+		// Capture the authorized funds now (intent=CAPTURE requires an explicit capture).
+		// The resulting PAYMENT.CAPTURE.COMPLETED webhook marks the order paid. Do NOT
+		// grant access on approval alone.
+		if event.TradeNo != "" {
+			if client, cErr := g.newClient(); cErr == nil {
+				_, _ = client.CaptureOrder(context.Background(), event.TradeNo, paypal.CaptureOrderRequest{})
 			}
 		}
+		event.Status = "" // informational — leave the order pending
+	case "PAYMENT.CAPTURE.DENIED", "PAYMENT.CAPTURE.DECLINED", "CHECKOUT.ORDER.VOIDED":
+		event.Status = "failed"
+	default:
+		event.Status = "" // ignore other events
 	}
 
 	// Parse create_time for PaidAt.

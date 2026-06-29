@@ -145,8 +145,10 @@ func (g *X402Gateway) VerifyWebhook(payload []byte, signature string) (*WebhookE
 		return nil, fmt.Errorf("x402: missing order_no or tx_hash in payment proof")
 	}
 
-	// Verify the payment on-chain via facilitator or direct RPC
-	verified, err := g.verifyPayment(proof.TxHash, proof.Chain, proof.PaymentProof)
+	// Verify the payment on-chain via facilitator or direct RPC. When the verifier
+	// reports the settled amount/currency, surface it so the order processor can
+	// assert it matches the expected order amount (prevents underpayment).
+	verified, amountMinor, currency, err := g.verifyPayment(proof.TxHash, proof.Chain, proof.PaymentProof)
 	if err != nil {
 		return nil, fmt.Errorf("x402: payment verification failed: %w", err)
 	}
@@ -160,11 +162,13 @@ func (g *X402Gateway) VerifyWebhook(payload []byte, signature string) (*WebhookE
 	}
 
 	return &WebhookEvent{
-		Type:    eventType,
-		OrderNo: proof.OrderNo,
-		TradeNo: proof.TxHash,
-		Status:  status,
-		PaidAt:  &now,
+		Type:        eventType,
+		OrderNo:     proof.OrderNo,
+		TradeNo:     proof.TxHash,
+		Status:      status,
+		AmountMinor: amountMinor,
+		Currency:    currency,
+		PaidAt:      &now,
 		RawData: map[string]interface{}{
 			"chain":         proof.Chain,
 			"payer_address": proof.PayerAddress,
@@ -174,8 +178,10 @@ func (g *X402Gateway) VerifyWebhook(payload []byte, signature string) (*WebhookE
 }
 
 // verifyPayment checks that a transaction is valid and confirmed.
-// Uses the x402 facilitator API if configured, otherwise returns pending for manual review.
-func (g *X402Gateway) verifyPayment(txHash, chain, paymentProof string) (bool, error) {
+// Returns (valid, amountMinor, currency, err). amountMinor is the settled amount in
+// the smallest unit when the verifier reports it (0 otherwise). Uses the x402
+// facilitator API if configured, otherwise a custom verify endpoint.
+func (g *X402Gateway) verifyPayment(txHash, chain, paymentProof string) (bool, int64, string, error) {
 	// If facilitator is configured and we have a payment proof, verify via facilitator
 	if g.FacilitatorURL != "" && paymentProof != "" {
 		return g.verifyViaFacilitator(paymentProof)
@@ -188,11 +194,19 @@ func (g *X402Gateway) verifyPayment(txHash, chain, paymentProof string) (bool, e
 
 	// Fallback: reject — no verification method is available
 	// TODO: Add direct on-chain verification via eth_getTransactionReceipt
-	return false, fmt.Errorf("x402: no verification method configured (set facilitator_url or custom verify endpoint)")
+	return false, 0, "", fmt.Errorf("x402: no verification method configured (set facilitator_url or custom verify endpoint)")
+}
+
+// x402VerifyResponse is the verification response shape. amount_minor / currency are
+// optional; when a facilitator reports them, the order processor enforces the amount.
+type x402VerifyResponse struct {
+	Valid       bool   `json:"valid"`
+	AmountMinor int64  `json:"amount_minor"`
+	Currency    string `json:"currency"`
 }
 
 // verifyViaFacilitator verifies the x402 payment proof through the facilitator API.
-func (g *X402Gateway) verifyViaFacilitator(paymentProof string) (bool, error) {
+func (g *X402Gateway) verifyViaFacilitator(paymentProof string) (bool, int64, string, error) {
 	reqBody, _ := json.Marshal(map[string]string{
 		"payment": paymentProof,
 	})
@@ -203,28 +217,26 @@ func (g *X402Gateway) verifyViaFacilitator(paymentProof string) (bool, error) {
 		bytes.NewReader(reqBody),
 	)
 	if err != nil {
-		return false, fmt.Errorf("facilitator request failed: %w", err)
+		return false, 0, "", fmt.Errorf("facilitator request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	body, _ := io.ReadAll(resp.Body)
 
 	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("facilitator returned %d: %s", resp.StatusCode, string(body))
+		return false, 0, "", fmt.Errorf("facilitator returned %d: %s", resp.StatusCode, string(body))
 	}
 
-	var result struct {
-		Valid bool `json:"valid"`
-	}
+	var result x402VerifyResponse
 	if err := json.Unmarshal(body, &result); err != nil {
-		return false, fmt.Errorf("failed to parse facilitator response: %w", err)
+		return false, 0, "", fmt.Errorf("failed to parse facilitator response: %w", err)
 	}
 
-	return result.Valid, nil
+	return result.Valid, result.AmountMinor, result.Currency, nil
 }
 
 // verifyViaEndpoint calls a custom verification endpoint.
-func (g *X402Gateway) verifyViaEndpoint(txHash, chain string) (bool, error) {
+func (g *X402Gateway) verifyViaEndpoint(txHash, chain string) (bool, int64, string, error) {
 	reqBody, _ := json.Marshal(map[string]string{
 		"tx_hash": txHash,
 		"chain":   chain,
@@ -236,22 +248,20 @@ func (g *X402Gateway) verifyViaEndpoint(txHash, chain string) (bool, error) {
 		bytes.NewReader(reqBody),
 	)
 	if err != nil {
-		return false, fmt.Errorf("verify endpoint request failed: %w", err)
+		return false, 0, "", fmt.Errorf("verify endpoint request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	body, _ := io.ReadAll(resp.Body)
 
 	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("verify endpoint returned %d: %s", resp.StatusCode, string(body))
+		return false, 0, "", fmt.Errorf("verify endpoint returned %d: %s", resp.StatusCode, string(body))
 	}
 
-	var result struct {
-		Valid bool `json:"valid"`
-	}
+	var result x402VerifyResponse
 	if err := json.Unmarshal(body, &result); err != nil {
-		return false, fmt.Errorf("failed to parse verify response: %w", err)
+		return false, 0, "", fmt.Errorf("failed to parse verify response: %w", err)
 	}
 
-	return result.Valid, nil
+	return result.Valid, result.AmountMinor, result.Currency, nil
 }

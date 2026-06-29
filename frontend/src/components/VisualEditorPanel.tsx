@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import { api } from '@/lib/api';
+import { centsToYuan } from '@/lib/money';
 import type {
   ApiResponse,
   Content,
@@ -176,7 +177,7 @@ function formatPlanPrice(plan: VisitorPlan) {
   if (plan.billing_cycle === 'free' || Number(plan.price) === 0) {
     return '登录即可';
   }
-  return `${plan.currency || 'CNY'} ${plan.price} / ${BILLING_CYCLE_LABELS[plan.billing_cycle] || plan.billing_cycle}`;
+  return `${plan.currency || "CNY"} ${centsToYuan(plan.price)} / ${BILLING_CYCLE_LABELS[plan.billing_cycle] || plan.billing_cycle}`;
 }
 
 export default function VisualEditorPanel({

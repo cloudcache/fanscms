@@ -17,6 +17,9 @@ type Category struct {
 	TenantSlug  string     `gorm:"->;column:tenant_slug" json:"tenant_slug,omitempty"`
 }
 
+// TenantScopedModel opts Category into automatic tenant isolation (gormtenant plugin).
+func (Category) TenantScopedModel() {}
+
 // Tag represents a content tag.
 type Tag struct {
 	ID         uint      `gorm:"primaryKey;autoIncrement" json:"id"`
@@ -26,6 +29,9 @@ type Tag struct {
 	CreatedAt  time.Time `json:"created_at"`
 	TenantSlug string    `gorm:"->;column:tenant_slug" json:"tenant_slug,omitempty"`
 }
+
+// TenantScopedModel opts Tag into automatic tenant isolation (gormtenant plugin).
+func (Tag) TenantScopedModel() {}
 
 // CreateCategoryRequest is the request body for creating a category.
 type CreateCategoryRequest struct {

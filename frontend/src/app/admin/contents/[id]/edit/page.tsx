@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { api } from '@/lib/api';
+import { centsToYuan, yuanToCents } from '@/lib/money';
 import type { Content, Category, Tag, ContentVersion, VisitorPlan, ApiResponse } from '@/types';
 import MarkdownEditor from './MarkdownEditor';
 import VisualEditorPanel from '@/components/VisualEditorPanel';
@@ -190,7 +191,7 @@ export default function EditContentPage() {
         setLayout(c.layout || '');
         setCategoryIds(c.categories?.map((cat) => cat.id) || []);
         setTagIds(c.tags?.map((tag) => tag.id) || []);
-        if (c.single_price != null) setSinglePrice(String(c.single_price));
+        if (c.single_price != null) setSinglePrice(String(centsToYuan(c.single_price)));
         if (c.single_currency) setSingleCurrency(c.single_currency);
 
         const md = markdownRes.data?.content || '';
@@ -299,7 +300,7 @@ export default function EditContentPage() {
     setPriceSaving(true);
     setPriceSaved(false);
     try {
-      const price = singlePrice.trim() === '' ? null : parseFloat(singlePrice);
+      const price = singlePrice.trim() === '' ? null : yuanToCents(singlePrice);
       await api.creatorUpdateContentPricing(id, price, singleCurrency);
       setPriceSaved(true);
       setTimeout(() => setPriceSaved(false), 2000);

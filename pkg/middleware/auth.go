@@ -13,7 +13,19 @@ const (
 	CtxKeyUserID = "user_id"
 	CtxKeyRole   = "role"
 	CtxKeyJTI    = "jti"
+	// CtxKeyMemberRole carries the caller's per-tenant collaborator role for the
+	// active tenant on /creator routes: "owner" | "admin" | "editor" | "author".
+	// Empty when not acting through a tenant membership (report 11 §B).
+	CtxKeyMemberRole = "tenant_member_role"
 )
+
+// GetMemberRole returns the caller's per-tenant collaborator role for the active
+// tenant ("owner"/"admin"/"editor"/"author"), or "" if not set.
+func GetMemberRole(c *gin.Context) string {
+	val, _ := c.Get(CtxKeyMemberRole)
+	role, _ := val.(string)
+	return role
+}
 
 // Auth is a JWT authentication middleware.
 // It extracts and validates the Bearer token from the Authorization header.

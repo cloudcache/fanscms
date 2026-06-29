@@ -4,6 +4,7 @@ import { useEffect, useState, useRef } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
+import SiteSwitcher from '@/components/SiteSwitcher';
 import { api } from '@/lib/api';
 import Avatar from '@/components/Avatar';
 import type { ApiResponse, CreatorPermissions } from '@/types';
@@ -37,6 +38,8 @@ import {
   Hammer,
   PanelLeftClose,
   PanelLeftOpen,
+  LayoutDashboard,
+  GitBranch,
 } from 'lucide-react';
 
 const CREATOR_ROLES = ['creator', 'editor', 'admin', 'super_admin'];
@@ -74,6 +77,8 @@ type NavItem =
 // because it's a growth lever, not a one-shot config. Imports moved into
 // 发布 because it IS a way to publish.
 const NAV_ITEMS: NavItem[] = [
+  { href: '/creator', label: '概览', icon: LayoutDashboard },
+
   // ── 发布闭环 ──────────────────────────────────────────────────────────────
   { type: 'divider', label: '发布' },
   { href: '/creator/contents/new', label: '写文章', icon: PenLine, isCta: true },
@@ -85,13 +90,13 @@ const NAV_ITEMS: NavItem[] = [
   { type: 'divider', label: '变现' },
   { href: '/creator/visitor-plans', label: '订阅方案', icon: Users, permissionCode: 'menu.creator.visitor_plans' },
   { href: '/creator/earnings', label: '收益中心', icon: Wallet },
-  { href: '/creator/settings/payment', label: '支付设置', icon: CreditCard, permissionCode: 'menu.creator.settings.payment' },
+  { href: '/creator/settings/payment', label: '收款设置', icon: CreditCard, permissionCode: 'menu.creator.settings.payment' },
 
   // ── 成长闭环 ──────────────────────────────────────────────────────────────
   { type: 'divider', label: '成长' },
   { href: '/creator/stats', label: '数据中心', icon: BarChart3 },
   { href: '/creator/settings/seo', label: 'SEO', icon: TrendingUp },
-  { href: '/creator/settings/billing', label: '套餐升级', icon: Zap, permissionCode: 'menu.creator.settings.billing' },
+  { href: '/creator/settings/billing', label: '套餐管理', icon: Zap, permissionCode: 'menu.creator.settings.billing' },
 
   // ── 站点外观 ──────────────────────────────────────────────────────────────
   { type: 'divider', label: '外观' },
@@ -101,10 +106,12 @@ const NAV_ITEMS: NavItem[] = [
 
   // ── 站点设置 ──────────────────────────────────────────────────────────────
   { type: 'divider', label: '设置' },
+  { href: '/creator/team', label: '团队协作', icon: Users, permissionCode: 'menu.creator.members' },
   { href: '/creator/builds', label: '构建记录', icon: Hammer },
   { href: '/creator/settings', label: '基本设置', icon: Settings },
   { href: '/creator/settings/navigation', label: '导航菜单', icon: Navigation },
   { href: '/creator/settings/domain', label: '域名管理', icon: Globe, permissionCode: 'menu.creator.settings.domain' },
+  { href: '/creator/settings/git', label: 'Git 同步', icon: GitBranch, permissionCode: 'menu.creator.settings.git' },
   { href: '/creator/settings/social', label: '社交链接', icon: Share2 },
 ];
 
@@ -380,6 +387,7 @@ export default function CreatorLayout({ children }: { children: React.ReactNode 
         </button>
 
         <div className="flex items-center gap-2 sm:gap-4 ml-auto">
+          <SiteSwitcher />
           <Link
             href="/"
             className="hidden sm:flex text-sm text-text-secondary hover:text-text transition-colors items-center gap-1"

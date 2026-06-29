@@ -4,7 +4,8 @@ import { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
 import type { Content, Category, ApiResponse } from '@/types';
-import { Plus, Search, ChevronLeft, ChevronRight, Trash2, Pencil, Eye, Heart, MessageCircle, FolderOpen } from 'lucide-react';
+import { Plus, Search, ChevronLeft, ChevronRight, Trash2, Pencil, Eye, Heart, MessageCircle, FolderOpen, Star } from 'lucide-react';
+import CurationModal from '@/components/CurationModal';
 
 const STATUS_OPTIONS = [
   { value: '', label: '全部状态' },
@@ -90,6 +91,7 @@ export default function CreatorContentsPage() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchMessage, setBatchMessage] = useState('');
   const [batchWorking, setBatchWorking] = useState(false);
+  const [curationTarget, setCurationTarget] = useState<Content | null>(null);
 
   // Load categories once
   useEffect(() => {
@@ -387,6 +389,12 @@ export default function CreatorContentsPage() {
                     <Pencil size={12} />编辑
                   </Link>
                   <button
+                    onClick={() => setCurationTarget(content)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-amber-600 bg-amber-50 hover:bg-amber-100 rounded-lg transition-colors"
+                  >
+                    <Star size={12} />运营
+                  </button>
+                  <button
                     onClick={() => handleDelete(content.id, content.title)}
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-red-500 bg-red-50 hover:bg-red-100 rounded-lg transition-colors"
                   >
@@ -515,6 +523,14 @@ export default function CreatorContentsPage() {
                           编辑
                         </Link>
                         <button
+                          onClick={() => setCurationTarget(content)}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-xs text-amber-600 hover:bg-amber-50 rounded transition-colors"
+                          title="精华 / 推荐 / 置顶"
+                        >
+                          <Star size={13} />
+                          运营
+                        </button>
+                        <button
                           onClick={() => handleDelete(content.id, content.title)}
                           className="inline-flex items-center gap-1 px-2 py-1 text-xs text-red-500 hover:bg-red-50 rounded transition-colors"
                         >
@@ -573,6 +589,14 @@ export default function CreatorContentsPage() {
           </div>
         )}
       </div>
+
+      {curationTarget && (
+        <CurationModal
+          contentId={curationTarget.id}
+          contentTitle={curationTarget.title}
+          onClose={() => setCurationTarget(null)}
+        />
+      )}
     </div>
   );
 }

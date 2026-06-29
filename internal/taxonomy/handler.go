@@ -22,6 +22,12 @@ func NewTaxonomyHandler(svc *TaxonomyService, tenantSvc *tenant.Service) *Taxono
 	return &TaxonomyHandler{svc: svc, tenantSvc: tenantSvc}
 }
 
+// csvc returns the taxonomy service bound to the request context, so the
+// tenant-isolation plugin scopes category/tag queries to the request's tenant.
+func (h *TaxonomyHandler) csvc(c *gin.Context) *TaxonomyService {
+	return h.svc.WithContext(c.Request.Context())
+}
+
 // RegisterPublicRoutes registers public taxonomy routes.
 func (h *TaxonomyHandler) RegisterPublicRoutes(rg *gin.RouterGroup) {
 	rg.GET("/categories", h.ListCategories)
@@ -31,14 +37,17 @@ func (h *TaxonomyHandler) RegisterPublicRoutes(rg *gin.RouterGroup) {
 // RegisterAdminRoutes registers admin taxonomy routes.
 // Assumes auth and role middleware are already applied to the group.
 func (h *TaxonomyHandler) RegisterAdminRoutes(rg *gin.RouterGroup) {
-	rg.GET("/categories", h.ListCategoriesAdmin)
-	rg.POST("/categories", h.CreateCategory)
-	rg.PUT("/categories/:id", h.UpdateCategory)
-	rg.DELETE("/categories/:id", h.DeleteCategory)
-	rg.GET("/tags", h.ListTagsAdmin)
-	rg.POST("/tags", h.CreateTag)
-	rg.PUT("/tags/:id", h.UpdateTag)
-	rg.DELETE("/tags/:id", h.DeleteTag)
+	// Shared adminGroup enforces auth only; require editor+ for platform taxonomy management.
+	g := rg.Group("")
+	g.Use(middleware.RequireRole("editor"))
+	g.GET("/categories", h.ListCategoriesAdmin)
+	g.POST("/categories", h.CreateCategory)
+	g.PUT("/categories/:id", h.UpdateCategory)
+	g.DELETE("/categories/:id", h.DeleteCategory)
+	g.GET("/tags", h.ListTagsAdmin)
+	g.POST("/tags", h.CreateTag)
+	g.PUT("/tags/:id", h.UpdateTag)
+	g.DELETE("/tags/:id", h.DeleteTag)
 }
 
 // RegisterCreatorRoutes registers taxonomy CRUD routes for creators.
@@ -62,7 +71,7 @@ func (h *TaxonomyHandler) ListCategories(c *gin.Context) {
 		return
 	}
 
-	tree, err := h.svc.ListCategoryTree(tenantID)
+	tree, err := h.csvc(c).ListCategoryTree(tenantID)
 	if err != nil {
 		response.InternalError(c, "获取分类列表失败")
 		return
@@ -78,7 +87,7 @@ func (h *TaxonomyHandler) ListCategoriesAdmin(c *gin.Context) {
 		return
 	}
 
-	tree, err := h.svc.ListCategoryTree(tenantID)
+	tree, err := h.csvc(c).ListCategoryTree(tenantID)
 	if err != nil {
 		response.InternalError(c, "获取分类列表失败")
 		return
@@ -107,7 +116,7 @@ func (h *TaxonomyHandler) CreateCategory(c *gin.Context) {
 		}
 	}
 
-	cat, err := h.svc.CreateCategory(tenantID, &req)
+	cat, err := h.csvc(c).CreateCategory(tenantID, &req)
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return
@@ -140,7 +149,7 @@ func (h *TaxonomyHandler) UpdateCategory(c *gin.Context) {
 		response.BadRequest(c, "无法解析租户信息")
 		return
 	}
-	cat, err := h.svc.UpdateCategory(tenantID, uint(id), &req)
+	cat, err := h.csvc(c).UpdateCategory(tenantID, uint(id), &req)
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return
@@ -163,7 +172,7 @@ func (h *TaxonomyHandler) DeleteCategory(c *gin.Context) {
 		response.BadRequest(c, "无法解析租户信息")
 		return
 	}
-	if err := h.svc.DeleteCategory(tenantID, uint(id)); err != nil {
+	if err := h.csvc(c).DeleteCategory(tenantID, uint(id)); err != nil {
 		response.BadRequest(c, err.Error())
 		return
 	}
@@ -178,7 +187,7 @@ func (h *TaxonomyHandler) ListTags(c *gin.Context) {
 		response.BadRequest(c, "无法解析租户信息")
 		return
 	}
-	tags, err := h.svc.ListTags(tenantID)
+	tags, err := h.csvc(c).ListTags(tenantID)
 	if err != nil {
 		response.InternalError(c, "获取标签列表失败")
 		return
@@ -193,7 +202,7 @@ func (h *TaxonomyHandler) ListTagsAdmin(c *gin.Context) {
 		response.BadRequest(c, "无效的租户ID")
 		return
 	}
-	tags, err := h.svc.ListTags(tenantID)
+	tags, err := h.csvc(c).ListTags(tenantID)
 	if err != nil {
 		response.InternalError(c, "获取标签列表失败")
 		return
@@ -221,7 +230,7 @@ func (h *TaxonomyHandler) UpdateTag(c *gin.Context) {
 		response.BadRequest(c, "无法解析租户信息")
 		return
 	}
-	tag, err := h.svc.UpdateTag(tenantID, uint(id), &req)
+	tag, err := h.csvc(c).UpdateTag(tenantID, uint(id), &req)
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return
@@ -251,7 +260,7 @@ func (h *TaxonomyHandler) CreateTag(c *gin.Context) {
 		}
 	}
 
-	tag, err := h.svc.CreateTag(tenantID, &req)
+	tag, err := h.csvc(c).CreateTag(tenantID, &req)
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return
@@ -278,7 +287,7 @@ func (h *TaxonomyHandler) DeleteTag(c *gin.Context) {
 		response.BadRequest(c, "无法解析租户信息")
 		return
 	}
-	if err := h.svc.DeleteTag(tenantID, uint(id)); err != nil {
+	if err := h.csvc(c).DeleteTag(tenantID, uint(id)); err != nil {
 		response.BadRequest(c, err.Error())
 		return
 	}

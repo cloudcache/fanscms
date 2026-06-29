@@ -195,7 +195,7 @@ type ThemeMarketplace struct {
 	Tags     *string `json:"tags" gorm:"type:json"`
 
 	Pricing  string  `json:"pricing" gorm:"type:enum('free','paid','freemium');default:'free'"`
-	Price    float64 `json:"price" gorm:"type:decimal(10,2);default:0"`
+	Price    int64   `json:"price" gorm:"default:0"` // minor units (cents/分)
 	Currency string  `json:"currency" gorm:"type:varchar(8);default:'CNY'"`
 
 	Screenshots *string `json:"screenshots" gorm:"type:json"`

@@ -3,6 +3,7 @@ package payment
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 
 	"gorm.io/gorm"
@@ -21,6 +22,52 @@ func NewRegistry(db *gorm.DB) *Registry {
 		platform: make(map[string]Gateway),
 		db:       db,
 	}
+}
+
+// DefaultPlatformGateway resolves the platform's active checkout gateway: the provider
+// named by site_configs `payment.provider`, else the first configured of paypal/stripe/x402.
+// Returns (channel, gateway, error). Used so all sales route through the platform (the
+// merchant of record), keeping creator-earnings credit and webhook verification consistent.
+func (r *Registry) DefaultPlatformGateway() (string, Gateway, error) {
+	provider := ""
+	if r.db != nil {
+		r.db.Table("site_configs").
+			Select("config_value").
+			Where("config_key = ?", "payment.provider").
+			Scan(&provider)
+	}
+	provider = strings.TrimSpace(strings.ToLower(provider))
+	if provider != "" {
+		gw, err := r.GetPlatformGateway(provider)
+		return provider, gw, err
+	}
+	for _, candidate := range []string{"paypal", "stripe", "x402"} {
+		if gw, err := r.GetPlatformGateway(candidate); err == nil {
+			return candidate, gw, nil
+		}
+	}
+	return "", nil, fmt.Errorf("payment: no platform gateway configured")
+}
+
+// GatewayScope identifies who holds the funds for a sale.
+const (
+	GatewayScopePlatform = "platform" // platform is merchant of record → credit creator Ling earnings
+	GatewayScopeCreator  = "creator"  // creator's own gateway → creator already paid, do NOT credit earnings
+)
+
+// ResolveSalesGateway picks the checkout gateway for a creator sale. When allowCustom is
+// true (the tenant's plan grants the custom_payment feature) AND the creator has configured
+// their own gateway, that gateway is used (scope=creator). Otherwise the platform gateway is
+// used (scope=platform). The returned scope MUST be recorded on the order so the webhook can
+// (a) credit Ling earnings only for platform-scope sales and (b) verify against the right key.
+func (r *Registry) ResolveSalesGateway(tenantID uint64, allowCustom bool) (channel string, gw Gateway, scope string, err error) {
+	if allowCustom {
+		if cg, e := r.GetCreatorGateway(tenantID, ""); e == nil && cg != nil {
+			return cg.Name(), cg, GatewayScopeCreator, nil
+		}
+	}
+	ch, pg, e := r.DefaultPlatformGateway()
+	return ch, pg, GatewayScopePlatform, e
 }
 
 // SetPlatformGateway registers a platform-level gateway (e.g. from config).

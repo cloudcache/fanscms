@@ -1,6 +1,7 @@
 package content
 
 import (
+	"context"
 	"fmt"
 
 	"gorm.io/gorm"
@@ -14,6 +15,12 @@ type ContentRepository struct {
 // NewContentRepository creates a new ContentRepository.
 func NewContentRepository(db *gorm.DB) *ContentRepository {
 	return &ContentRepository{db: db}
+}
+
+// WithContext returns a copy of the repository whose queries run under ctx, so the
+// tenant-isolation GORM plugin (gormtenant) can scope them to the request's tenant.
+func (r *ContentRepository) WithContext(ctx context.Context) *ContentRepository {
+	return &ContentRepository{db: r.db.WithContext(ctx)}
 }
 
 // Create inserts a new content record.

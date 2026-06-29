@@ -240,7 +240,7 @@ export default function CreatorDashboardPage() {
               <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
             </Link>
             <Link href="/creator/settings/payment" className="flex items-center justify-between text-text-secondary hover:text-primary transition-colors group py-0.5">
-              <span>支付设置</span>
+              <span>收款设置</span>
               <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
             </Link>
           </div>
@@ -264,7 +264,7 @@ export default function CreatorDashboardPage() {
               <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
             </Link>
             <Link href="/creator/settings/billing" className="flex items-center justify-between text-text-secondary hover:text-primary transition-colors group py-0.5">
-              <span>套餐升级</span>
+              <span>套餐管理</span>
               <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
             </Link>
           </div>

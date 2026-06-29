@@ -1,6 +1,8 @@
 package media
 
 import (
+	"context"
+
 	"gorm.io/gorm"
 )
 
@@ -12,6 +14,11 @@ type MediaRepository struct {
 // NewMediaRepository creates a new MediaRepository.
 func NewMediaRepository(db *gorm.DB) *MediaRepository {
 	return &MediaRepository{db: db}
+}
+
+// WithContext returns a copy whose queries run under ctx (for tenant-isolation scoping).
+func (r *MediaRepository) WithContext(ctx context.Context) *MediaRepository {
+	return &MediaRepository{db: r.db.WithContext(ctx)}
 }
 
 // Create inserts a new media record.

@@ -29,7 +29,7 @@ type Content struct {
 	AdminNote      *string  `gorm:"type:text" json:"admin_note,omitempty"`
 	AccessPolicy   *string  `gorm:"type:json" json:"access_policy,omitempty"`
 	PricingRule    *string  `gorm:"type:json" json:"pricing_rule,omitempty"`
-	SinglePrice    *float64 `gorm:"type:decimal(10,2)" json:"single_price,omitempty"`
+	SinglePrice    *int64   `json:"single_price,omitempty"` // minor units (cents/分)
 	SingleCurrency string   `gorm:"type:varchar(8);default:CNY" json:"single_currency"`
 	BlockFilePath  *string  `gorm:"type:varchar(512)" json:"-"`
 	ContentHash    *string  `gorm:"type:varchar(64)" json:"-"`
@@ -55,7 +55,21 @@ type Content struct {
 	CreatedAt           time.Time      `json:"created_at"`
 	UpdatedAt           time.Time      `json:"updated_at"`
 	DeletedAt           gorm.DeletedAt `gorm:"index" json:"-"`
+
+	// Transient interaction counts (not stored on contents) populated on demand by
+	// AttachInteractionCounts for the creator stats view.
+	CommentCount   int             `gorm:"-" json:"comment_count"`
+	ReactionCounts *ReactionCounts `gorm:"-" json:"reaction_counts,omitempty"`
 }
+
+// ReactionCounts is the per-content like/dislike tally surfaced to the stats UI.
+type ReactionCounts struct {
+	Like    int64 `json:"like"`
+	Dislike int64 `json:"dislike"`
+}
+
+// TenantScopedModel opts Content into automatic tenant isolation (gormtenant plugin).
+func (Content) TenantScopedModel() {}
 
 // ContentVersion stores historical versions of a content item.
 type ContentVersion struct {

@@ -1,6 +1,8 @@
 package taxonomy
 
 import (
+	"context"
+
 	"gorm.io/gorm"
 )
 
@@ -12,6 +14,11 @@ type CategoryRepository struct {
 // NewCategoryRepository creates a new CategoryRepository.
 func NewCategoryRepository(db *gorm.DB) *CategoryRepository {
 	return &CategoryRepository{db: db}
+}
+
+// WithContext returns a copy whose queries run under ctx (for tenant-isolation scoping).
+func (r *CategoryRepository) WithContext(ctx context.Context) *CategoryRepository {
+	return &CategoryRepository{db: r.db.WithContext(ctx)}
 }
 
 // FindAll returns categories for a tenant (tenantID=0 means all).
@@ -133,6 +140,11 @@ type TagRepository struct {
 // NewTagRepository creates a new TagRepository.
 func NewTagRepository(db *gorm.DB) *TagRepository {
 	return &TagRepository{db: db}
+}
+
+// WithContext returns a copy whose queries run under ctx (for tenant-isolation scoping).
+func (r *TagRepository) WithContext(ctx context.Context) *TagRepository {
+	return &TagRepository{db: r.db.WithContext(ctx)}
 }
 
 // FindAll returns tags for a tenant (tenantID=0 means all).

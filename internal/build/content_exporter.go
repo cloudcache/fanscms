@@ -41,6 +41,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -181,7 +182,7 @@ func ExportToHugo(opts ExportOptions) error {
 
 	// 1. config.yaml + config/_default/*
 	if !shouldSkipConfigSynthesis(opts) {
-		if err := writeHugoConfig(wd, tc, opts.Categories, opts.PlatformData); err != nil {
+		if err := writeHugoConfig(wd, tc, opts.Contents, opts.Categories, opts.PlatformData); err != nil {
 			return fmt.Errorf("write config.yaml: %w", err)
 		}
 	}
@@ -327,8 +328,8 @@ func defaultPlatformURL(value, fallback string) string {
 // Hugo config.yaml
 // ---------------------------------------------------------------------------
 
-func writeHugoConfig(wd string, tc *render.TenantBuildConfig, categories []CategoryMeta, platformData PlatformData) error {
-	cfg, err := buildSynthesizedHugoConfig(wd, tc, categories, platformData)
+func writeHugoConfig(wd string, tc *render.TenantBuildConfig, contents []render.ContentRecord, categories []CategoryMeta, platformData PlatformData) error {
+	cfg, err := buildSynthesizedHugoConfig(wd, tc, contents, categories, platformData)
 	if err != nil {
 		return err
 	}
@@ -343,7 +344,7 @@ func writeHugoConfig(wd string, tc *render.TenantBuildConfig, categories []Categ
 	return writeConfigDefaults(wd, cfg)
 }
 
-func buildSynthesizedHugoConfig(wd string, tc *render.TenantBuildConfig, categories []CategoryMeta, platformData PlatformData) (*synthesizedHugoConfig, error) {
+func buildSynthesizedHugoConfig(wd string, tc *render.TenantBuildConfig, contents []render.ContentRecord, categories []CategoryMeta, platformData PlatformData) (*synthesizedHugoConfig, error) {
 	lang := safeStr(tc, func(t *render.TenantBuildConfig) string { return t.Language })
 	if lang == "" {
 		lang = "zh"
@@ -380,6 +381,10 @@ func buildSynthesizedHugoConfig(wd string, tc *render.TenantBuildConfig, categor
 		"logo":         safeStr(tc, func(t *render.TenantBuildConfig) string { return t.LogoURL }),
 		"favicon":      safeStr(tc, func(t *render.TenantBuildConfig) string { return t.FaviconURL }),
 		"accent_color": safeStr(tc, func(t *render.TenantBuildConfig) string { return t.AccentColor }),
+		// PaperMod and many Hugo themes render the home list from
+		// params.mainSections. Since CMS content may be exported into category
+		// sections, derive this from the actual published records.
+		"mainSections": deriveMainSections(contents),
 		// author as object — themes that use .Site.Params.author.name (pang, etc.)
 		"author": map[string]interface{}{
 			"name":        siteAuthorName,
@@ -650,6 +655,44 @@ func buildParamsDoc(params map[string]interface{}) map[string]interface{} {
 	return cloned
 }
 
+func deriveMainSections(contents []render.ContentRecord) []string {
+	seen := map[string]bool{}
+	sections := []string{}
+	for _, c := range contents {
+		if isBranchContent(c) {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(c.Type)) {
+		case "post", "posts", "article", "articles", "creator_content", "custom", "":
+		default:
+			continue
+		}
+		section := strings.Trim(strings.TrimSpace(resolveContentSection(c)), "/")
+		if section == "" || seen[section] {
+			continue
+		}
+		seen[section] = true
+		sections = append(sections, section)
+	}
+	if len(sections) == 0 {
+		return []string{"posts"}
+	}
+	sort.Strings(sections)
+	return sections
+}
+
+func isBranchContent(c render.ContentRecord) bool {
+	slug := strings.ToLower(strings.Trim(c.Slug, "/"))
+	if slug == "" || slug == "index" || slug == "_index" {
+		return true
+	}
+	if strings.HasSuffix(slug, "/index") || strings.HasSuffix(slug, "/_index") {
+		return true
+	}
+	t := strings.ToLower(strings.TrimSpace(c.Type))
+	return t == "home" || t == "section"
+}
+
 func buildOutputsDoc() map[string]interface{} {
 	return map[string]interface{}{
 		"home":     []string{"HTML"},
@@ -753,6 +796,22 @@ func exportContentWithBody(wd string, c render.ContentRecord, body string) error
 	// template (e.g. landing / docs / full-width). See docs §4.5.
 	if c.Layout != "" {
 		fm["layout"] = c.Layout
+	}
+
+	// Editorial curation (report 11 §C): pinned → weight (Hugo orders lists by
+	// weight asc, weight>0 floats to top); featured/recommended/pinned → params
+	// the theme renders as badges/highlights with its own CSS.
+	if c.Weight != 0 {
+		fm["weight"] = c.Weight
+	}
+	if c.Featured {
+		fm["featured"] = true
+	}
+	if c.Recommended {
+		fm["recommended"] = true
+	}
+	if c.Pinned {
+		fm["pinned"] = true
 	}
 
 	if c.PublishedAt != nil {

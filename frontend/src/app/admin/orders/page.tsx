@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { api } from '@/lib/api';
+import { centsToYuan } from '@/lib/money';
 import type { Order, ApiResponse } from '@/types';
 import {
   Search,
@@ -91,7 +92,7 @@ function OrderDetail({ order }: { order: Order }) {
         <div>
           <span className="text-text-muted">金额</span>
           <p className="text-text font-medium mt-0.5">
-            {CURRENCY_SYMBOLS[order.currency] || ''}{order.amount} {order.currency}
+            {CURRENCY_SYMBOLS[order.currency] || ""}{centsToYuan(order.amount)} {order.currency}
           </p>
         </div>
         <div>
@@ -268,7 +269,7 @@ export default function OrdersPage() {
                         <td className="px-3 py-3 text-text-secondary w-20">{order.user_id}</td>
                         <td className="px-3 py-3 text-text">{order.product?.name || `#${order.product_id}`}</td>
                         <td className="px-3 py-3 text-text font-medium w-24">
-                          {CURRENCY_SYMBOLS[order.currency] || ''}{order.amount}
+                          {CURRENCY_SYMBOLS[order.currency] || ""}{centsToYuan(order.amount)}
                         </td>
                         <td className="px-3 py-3 w-20">
                           <OrderStatusBadge status={order.status} />

@@ -192,8 +192,22 @@ func (g *Gate) getCurrentUsage(ctx context.Context, tenantID uint64, feature str
 		return int(count), err
 
 	case "collaborators":
-		// TODO: implement when collaborator system is built
-		return 0, nil
+		// Active/suspended members + pending invites count toward the quota
+		// (report 11 §B). Tables may be absent in older test schemas — guard.
+		db := g.db.WithContext(ctx)
+		if !db.Migrator().HasTable("tenant_members") {
+			return 0, nil
+		}
+		var members, invites int64
+		if err := db.Raw("SELECT COUNT(*) FROM tenant_members WHERE tenant_id = ? AND status <> 'revoked'", tenantID).
+			Scan(&members).Error; err != nil {
+			return 0, err
+		}
+		if db.Migrator().HasTable("tenant_member_invites") {
+			db.Raw("SELECT COUNT(*) FROM tenant_member_invites WHERE tenant_id = ? AND status = 'pending'", tenantID).
+				Scan(&invites)
+		}
+		return int(members + invites), nil
 
 	case "storage_mb":
 		var totalBytes *int64

@@ -63,19 +63,21 @@ func (s *RechargeService) CreateRecharge(ctx context.Context, userID uint64, req
 		return nil, nil, ErrRechargeChannelMissing
 	}
 
-	// Fiat amount = ling / rate (rounded to 2 dp).
+	// Fiat amount = ling / rate. Compute the charge in integer minor units (cents)
+	// once and derive the 2-dp fiat from that, so the stored amount and the amount
+	// charged via the gateway can never disagree due to double rounding.
 	rate := cfg.ExchangeRate
 	if rate <= 0 {
 		rate = 1.0
 	}
-	fiat := math.Round(float64(req.LingAmount)/rate*100) / 100
+	fiatCents := int64(math.Round(float64(req.LingAmount) / rate * 100))
 
 	orderNo := generateRechargeOrderNo()
 	chanCopy := channel
 	order := RechargeOrder{
 		OrderNo:        orderNo,
 		UserID:         userID,
-		FiatAmount:     fiat,
+		FiatAmount:     fiatCents,
 		FiatCurrency:   "CNY",
 		LingAmount:     req.LingAmount,
 		ExchangeRate:   rate,
@@ -101,7 +103,7 @@ func (s *RechargeService) CreateRecharge(ctx context.Context, userID uint64, req
 		return nil, nil, fmt.Errorf("recharge: return_url is required for %s", channel)
 	}
 
-	amountCents := int64(math.Round(order.FiatAmount * 100))
+	amountCents := order.FiatAmount
 	params := &payment.CheckoutParams{
 		OrderNo:     order.OrderNo,
 		Amount:      amountCents,
@@ -186,7 +188,7 @@ func (s *RechargeService) MarkPaid(ctx context.Context, orderNo, providerRef str
 			Type:    TxTypeRecharge,
 			RefType: RefTypeRechargeOrder,
 			RefID:   o.ID,
-			Remark:  fmt.Sprintf("充值 %d %s → %d 灵", int64(o.FiatAmount*100)/100, o.FiatCurrency, o.LingAmount),
+			Remark:  fmt.Sprintf("充值 %.2f %s → %d 灵", float64(o.FiatAmount)/100, o.FiatCurrency, o.LingAmount),
 		})
 		if err != nil {
 			return err
@@ -219,6 +221,11 @@ type WebhookPayload struct {
 	TradeNo string
 	Status  string
 	PaidAt  string
+	// AmountMinor / Currency are the provider-reported settled amount (smallest unit)
+	// and ISO currency. When AmountMinor > 0 the recharge is credited only if they
+	// match the order's fiat amount (prevents underpayment crediting full Ling).
+	AmountMinor int64
+	Currency    string
 }
 
 // HandleRechargeWebhookData is the adapter invoked by the subscription service
@@ -243,6 +250,17 @@ func (s *RechargeService) HandleRechargeWebhookData(ctx context.Context, p Webho
 
 	switch p.Status {
 	case "paid":
+		// Server-side amount verification: never credit Ling for less than the order's
+		// fiat amount. Only enforced when the provider reported an amount (some omit it).
+		if p.AmountMinor > 0 {
+			expected := order.FiatAmount
+			if p.AmountMinor != expected {
+				return true, fmt.Errorf("recharge: amount mismatch for order %s: expected %d, got %d", p.OrderNo, expected, p.AmountMinor)
+			}
+			if p.Currency != "" && order.FiatCurrency != "" && !strings.EqualFold(p.Currency, order.FiatCurrency) {
+				return true, fmt.Errorf("recharge: currency mismatch for order %s: expected %s, got %s", p.OrderNo, order.FiatCurrency, p.Currency)
+			}
+		}
 		paidAt := time.Now()
 		if p.PaidAt != "" {
 			if t, err := time.Parse(time.RFC3339, p.PaidAt); err == nil {

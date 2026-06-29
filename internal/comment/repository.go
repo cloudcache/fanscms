@@ -1,6 +1,8 @@
 package comment
 
 import (
+	"context"
+
 	"cms/internal/content"
 
 	"gorm.io/gorm"
@@ -14,6 +16,11 @@ type CommentRepository struct {
 // NewCommentRepository creates a new CommentRepository.
 func NewCommentRepository(db *gorm.DB) *CommentRepository {
 	return &CommentRepository{db: db}
+}
+
+// WithContext returns a copy whose queries run under ctx (for tenant-isolation scoping).
+func (r *CommentRepository) WithContext(ctx context.Context) *CommentRepository {
+	return &CommentRepository{db: r.db.WithContext(ctx)}
 }
 
 // FindByID retrieves a comment by ID.

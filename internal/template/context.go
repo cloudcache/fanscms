@@ -241,6 +241,11 @@ type PageSummary struct {
 	Weight int `json:"weight,omitempty"`
 	// Draft is true when status != "published" (always false for public summaries).
 	Draft bool `json:"draft,omitempty"`
+	// Editorial curation markers (report 11 §C) — themes render badges/highlights
+	// with their own CSS, e.g. {{ if .Featured }}<span class="badge-featured">…</span>{{ end }}.
+	Featured    bool `json:"featured,omitempty"`
+	Recommended bool `json:"recommended,omitempty"`
+	Pinned      bool `json:"pinned,omitempty"`
 }
 
 // PageList is a []PageSummary with Hugo-compatible sort and filter methods.

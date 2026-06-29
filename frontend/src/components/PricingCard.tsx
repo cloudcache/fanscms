@@ -1,6 +1,7 @@
 'use client';
 
 import { Check, Star, Crown, Sparkles } from 'lucide-react';
+import { centsToYuan } from '@/lib/money';
 import type { SubscriptionProduct } from '@/types';
 
 const TIER_CONFIG: Record<string, { color: string; bg: string; border: string; icon: typeof Star }> = {
@@ -38,8 +39,8 @@ export default function PricingCard({ product, isCurrentPlan, isPopular, onSubsc
   const features = DEFAULT_FEATURES[tier] || DEFAULT_FEATURES.bronze;
 
   const priceLabel = product.type === 'recurring'
-    ? `${product.price}/${product.billing_cycle === 'monthly' ? '月' : product.billing_cycle === 'yearly' ? '年' : product.billing_cycle}`
-    : `${product.price} 一次性`;
+    ? `${centsToYuan(product.price)}/${product.billing_cycle === 'monthly' ? '月' : product.billing_cycle === 'yearly' ? '年' : product.billing_cycle}`
+    : `${centsToYuan(product.price)} 一次性`;
 
   return (
     <div
@@ -82,7 +83,7 @@ export default function PricingCard({ product, isCurrentPlan, isPopular, onSubsc
       <div className="mb-4">
         <span className="text-4xl font-extrabold tracking-tight text-text">
           {product.currency === 'CNY' ? '¥' : product.currency}
-          {product.price}
+          {centsToYuan(product.price)}
         </span>
         <span className="text-text-secondary text-sm ml-1">
           {product.type === 'recurring'

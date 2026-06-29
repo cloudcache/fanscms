@@ -29,9 +29,11 @@ frontend/node_modules/
 frontend/.next/
 frontend/out/
 
-# Config (may contain secrets)
+# Config (may contain secrets) — keep only the *.example.yaml templates in VCS
 config/config.yaml
 config/config.local.yaml
+config/router.yaml
+config/builder.yaml
 
 # Claude
 .claude/
