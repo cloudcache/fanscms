@@ -358,6 +358,7 @@ func (p *BuildPublisher) PublishBuild(ctx context.Context, tenantID uint64, reas
 		gitMode = "remote"
 	}
 	workspaceRevisionID := o.workspaceRevisionID
+	explicitWorkspaceRevision := workspaceRevisionID != nil && *workspaceRevisionID > 0
 	if workspaceRevisionID == nil {
 		revisionID, err := p.resolveActiveWorkspaceRevision(ctx, tenantID)
 		if err != nil {
@@ -382,6 +383,11 @@ func (p *BuildPublisher) PublishBuild(ctx context.Context, tenantID uint64, reas
 		// default to the workspace overlay lane so full rebuilds and single-item
 		// publishes share the same runtime/templates/styles contract.
 		buildInputMode = BuildInputModeOverlay
+	}
+	if o.fullRebuild && !explicitWorkspaceRevision && workspaceRevisionID != nil && *workspaceRevisionID > 0 {
+		if err := p.validateFullRebuildWorkspaceFreshness(ctx, tenantID, *workspaceRevisionID, buildInputMode); err != nil {
+			return 0, err
+		}
 	}
 
 	// Create build_jobs record
@@ -675,9 +681,69 @@ func (p *BuildPublisher) resolveActiveWorkspaceRevision(ctx context.Context, ten
 	return revisionID, nil
 }
 
+func (p *BuildPublisher) validateFullRebuildWorkspaceFreshness(ctx context.Context, tenantID uint64, activeRevisionID uint64, buildInputMode string) error {
+	if p == nil || p.db == nil || tenantID == 0 || activeRevisionID == 0 || strings.TrimSpace(buildInputMode) != BuildInputModeOverlay {
+		return nil
+	}
+	scope, err := resolveWorkspaceContentScope(p.db.WithContext(ctx), tenantID, &activeRevisionID, BuildInputModeOverlay)
+	if err != nil {
+		return err
+	}
+	revisionIDs := []uint64{activeRevisionID}
+	if scope != nil && len(scope.RevisionIDs) > 0 {
+		revisionIDs = scope.RevisionIDs
+	}
+
+	type staleContentRow struct {
+		ID                  uint64 `gorm:"column:id"`
+		Slug                string `gorm:"column:slug"`
+		WorkspaceRevisionID uint64 `gorm:"column:workspace_revision_id"`
+		RevisionStatus      string `gorm:"column:revision_status"`
+	}
+	var rows []staleContentRow
+	err = p.db.WithContext(ctx).Raw(`
+		SELECT c.id, c.slug, c.workspace_revision_id, COALESCE(r.status, '') AS revision_status
+		FROM contents c
+		LEFT JOIN tenant_workspace_revisions r ON r.id = c.workspace_revision_id
+		WHERE c.tenant_id = ?
+		  AND c.status = 'published'
+		  AND c.deleted_at IS NULL
+		  AND c.workspace_revision_id IS NOT NULL
+		  AND c.workspace_revision_id NOT IN ?
+		ORDER BY c.updated_at DESC, c.id DESC
+		LIMIT 5
+	`, tenantID, revisionIDs).Scan(&rows).Error
+	if err != nil {
+		if isMissingContentTableErr(err) || isMissingWorkspaceRevisionTableErr(err) {
+			return nil
+		}
+		return err
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+
+	examples := make([]string, 0, len(rows))
+	for _, row := range rows {
+		examples = append(examples, fmt.Sprintf("content_id=%d slug=%s workspace_revision_id=%d status=%s",
+			row.ID, row.Slug, row.WorkspaceRevisionID, row.RevisionStatus))
+	}
+	return fmt.Errorf("full rebuild targets active workspace revision %d, but published content exists outside that revision chain; publish the newer workspace revision or pass workspace_revision_id explicitly: %s",
+		activeRevisionID, strings.Join(examples, "; "))
+}
+
 func strOrEmpty(s *string) string {
 	if s == nil {
 		return ""
 	}
 	return *s
+}
+
+func isMissingContentTableErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "contents") &&
+		(strings.Contains(msg, "no such table") || strings.Contains(msg, "doesn't exist"))
 }

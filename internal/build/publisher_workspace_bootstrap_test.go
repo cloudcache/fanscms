@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -249,5 +250,101 @@ func TestPublishBuildWithoutWorkspaceTablesKeepsLegacyMode(t *testing.T) {
 	}
 	if row.Status != StatusQueued {
 		t.Fatalf("status = %q, want %q", row.Status, StatusQueued)
+	}
+}
+
+func TestPublishBuildFullRebuildDetectsPublishedContentOutsideActiveRevision(t *testing.T) {
+	t.Parallel()
+
+	db, err := gorm.Open(sqlite.Open("file:publisher-stale-workspace?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	mustCreatePublisherWorkspaceSchema(t, db)
+	if err := db.Exec(`CREATE TABLE contents (
+		id INTEGER PRIMARY KEY,
+		tenant_id INTEGER,
+		title TEXT,
+		slug TEXT,
+		status TEXT,
+		workspace_revision_id INTEGER,
+		updated_at DATETIME,
+		deleted_at DATETIME
+	);`).Error; err != nil {
+		t.Fatalf("create contents: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO tenant_site_workspaces (id, tenant_id, mode, source_type, active_revision_id, workspace_status)
+		VALUES (1, 1, 'managed_theme', 'platform_theme', 9, 'active')`).Error; err != nil {
+		t.Fatalf("seed workspace: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO tenant_workspace_revisions (id, workspace_id, tenant_id, revision_no, parent_revision_id, source, storage_path, status, created_at)
+		VALUES (9, 1, 1, 7, NULL, 'editor', '/tmp/rev9', 'published', CURRENT_TIMESTAMP),
+		       (10, 1, 1, 8, 9, 'editor', '/tmp/rev10', 'draft', CURRENT_TIMESTAMP)`).Error; err != nil {
+		t.Fatalf("seed revisions: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO contents (id, tenant_id, title, slug, status, workspace_revision_id, updated_at)
+		VALUES (15, 1, 'CentOS', 'centos7-update-gcc-glibc', 'published', 10, CURRENT_TIMESTAMP)`).Error; err != nil {
+		t.Fatalf("seed content: %v", err)
+	}
+
+	publisher := NewBuildPublisher(db, nil)
+	if _, err := publisher.PublishBuild(context.Background(), 1, "full_rebuild", WithFullRebuild()); err == nil {
+		t.Fatalf("expected stale workspace content error")
+	} else if !strings.Contains(err.Error(), "content_id=15") || !strings.Contains(err.Error(), "workspace_revision_id=10") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestPublishBuildFullRebuildAllowsExplicitWorkspaceRevision(t *testing.T) {
+	t.Parallel()
+
+	db, err := gorm.Open(sqlite.Open("file:publisher-explicit-workspace?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	mustCreatePublisherWorkspaceSchema(t, db)
+	if err := db.Exec(`CREATE TABLE contents (
+		id INTEGER PRIMARY KEY,
+		tenant_id INTEGER,
+		title TEXT,
+		slug TEXT,
+		status TEXT,
+		workspace_revision_id INTEGER,
+		updated_at DATETIME,
+		deleted_at DATETIME
+	);`).Error; err != nil {
+		t.Fatalf("create contents: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO tenant_site_workspaces (id, tenant_id, mode, source_type, active_revision_id, workspace_status)
+		VALUES (1, 1, 'managed_theme', 'platform_theme', 9, 'active')`).Error; err != nil {
+		t.Fatalf("seed workspace: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO tenant_workspace_revisions (id, workspace_id, tenant_id, revision_no, parent_revision_id, source, storage_path, status, created_at)
+		VALUES (9, 1, 1, 7, NULL, 'editor', '/tmp/rev9', 'published', CURRENT_TIMESTAMP),
+		       (10, 1, 1, 8, 9, 'editor', '/tmp/rev10', 'draft', CURRENT_TIMESTAMP)`).Error; err != nil {
+		t.Fatalf("seed revisions: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO contents (id, tenant_id, title, slug, status, workspace_revision_id, updated_at)
+		VALUES (15, 1, 'CentOS', 'centos7-update-gcc-glibc', 'published', 10, CURRENT_TIMESTAMP)`).Error; err != nil {
+		t.Fatalf("seed content: %v", err)
+	}
+
+	publisher := NewBuildPublisher(db, nil)
+	buildID, err := publisher.PublishBuild(context.Background(), 1, "workspace_publish",
+		WithWorkspaceRevision(10),
+		WithBuildInputMode(BuildInputModeOverlay),
+		WithFullRebuild(),
+	)
+	if err != nil {
+		t.Fatalf("PublishBuild explicit revision: %v", err)
+	}
+	var row struct {
+		WorkspaceRevisionID *uint64 `gorm:"column:workspace_revision_id"`
+	}
+	if err := db.Raw(`SELECT workspace_revision_id FROM build_jobs WHERE id = ?`, buildID).Scan(&row).Error; err != nil {
+		t.Fatalf("query build job: %v", err)
+	}
+	if row.WorkspaceRevisionID == nil || *row.WorkspaceRevisionID != 10 {
+		t.Fatalf("workspace_revision_id = %#v, want 10", row.WorkspaceRevisionID)
 	}
 }
