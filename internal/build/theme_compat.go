@@ -301,9 +301,24 @@ var knownPatches = []ThemeCompatPatch{
 		Source:      "CMS front matter compatibility: author is exported as a string for broad theme support",
 		Risk:        "medium",
 		Pattern:     regexp.MustCompile(`\$author\s*\.\s*name\b`),
-		Replacement: `$author`,
+		Replacement: `$$author`,
 		ErrorPattern: regexp.MustCompile(
 			`(?i)(can't evaluate field name|author is string|type string)`,
+		),
+	},
+	{
+		// Some already-materialized legacy author partials can be left with an
+		// empty assignment after older compatibility rewrites. Hugo parses that
+		// as "missing value for command"; restore the intended $author value so
+		// retry builds can continue without hand-editing the theme copy.
+		ID:          "var-author-name-empty",
+		Description: "Fill empty $author_name assignment with $author",
+		Source:      "CMS front matter compatibility: repair incomplete legacy author partial rewrites",
+		Risk:        "medium",
+		Pattern:     regexp.MustCompile(`{{-?\s*\$author_name\s*:=\s*}}`),
+		Replacement: `{{- $$author_name := $$author }}`,
+		ErrorPattern: regexp.MustCompile(
+			`(?i)(missing value for command|author\.html)`,
 		),
 	},
 }

@@ -141,6 +141,44 @@ func TestPatchThemeCompat_TermAndAuthorObject(t *testing.T) {
 	}
 }
 
+func TestPatchThemeCompat_RepairsEmptyAuthorNameAssignment(t *testing.T) {
+	workDir := t.TempDir()
+	themeName := "pang"
+	layoutsDir := filepath.Join(workDir, "themes", themeName, "layouts", "partials", "utils")
+	if err := os.MkdirAll(layoutsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	tmpl := `{{- if or .Params.author .Site.Params.author }}
+  {{- $author := (.Params.author | default .Site.Params.author)}}
+  {{- $author_name :=  }}
+  {{- $author_name }}
+{{- end -}}`
+	if err := os.WriteFile(filepath.Join(layoutsDir, "author.html"), []byte(tmpl), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := PatchThemeCompat(PatchThemeCompatOptions{
+		WorkDir:   workDir,
+		ThemeName: themeName,
+	})
+	if err != nil {
+		t.Fatalf("PatchThemeCompat: %v", err)
+	}
+	if len(report.PatchesApplied) != 1 {
+		t.Fatalf("PatchesApplied = %d, want 1", len(report.PatchesApplied))
+	}
+	if report.PatchesApplied[0].PatchID != "var-author-name-empty" {
+		t.Fatalf("PatchID = %q, want var-author-name-empty", report.PatchesApplied[0].PatchID)
+	}
+
+	patched, _ := os.ReadFile(filepath.Join(layoutsDir, "author.html"))
+	content := string(patched)
+	if strings.Contains(content, "$author_name :=  }}") || !strings.Contains(content, "$author_name := $author") {
+		t.Fatalf("author assignment was not repaired:\n%s", content)
+	}
+}
+
 func TestPatchThemeCompat_TaxonomyAndPagerCurrent(t *testing.T) {
 	workDir := t.TempDir()
 	themeName := "pager-theme"
@@ -220,6 +258,41 @@ func TestPatchThemeCompat_PlatformDocsFixture(t *testing.T) {
 		if strings.Contains(text, ".Taxonomy") || strings.Contains(text, ".IsCurrent") {
 			t.Fatalf("platform-docs fixture still has legacy fields in %s:\n%s", rel, text)
 		}
+	}
+}
+
+func TestPatchThemeCompatForBuildErrorRepairsEmptyAuthorNameAssignment(t *testing.T) {
+	workDir := t.TempDir()
+	themeName := "pang"
+	layoutsDir := filepath.Join(workDir, "themes", themeName, "layouts", "partials", "utils")
+	if err := os.MkdirAll(layoutsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	tmpl := `{{- $author := (.Params.author | default .Site.Params.author)}}
+{{- $author_name :=  }}`
+	if err := os.WriteFile(filepath.Join(layoutsDir, "author.html"), []byte(tmpl), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := PatchThemeCompatForBuildError(PatchThemeCompatOptions{
+		WorkDir:   workDir,
+		ThemeName: themeName,
+	}, `template: _partials/utils/author.html:3: missing value for command`)
+	if err != nil {
+		t.Fatalf("PatchThemeCompatForBuildError: %v", err)
+	}
+	if len(report.PatchesApplied) != 1 {
+		t.Fatalf("PatchesApplied = %d, want 1", len(report.PatchesApplied))
+	}
+	if report.PatchesApplied[0].PatchID != "var-author-name-empty" {
+		t.Fatalf("PatchID = %q, want var-author-name-empty", report.PatchesApplied[0].PatchID)
+	}
+
+	patched, _ := os.ReadFile(filepath.Join(layoutsDir, "author.html"))
+	content := string(patched)
+	if strings.Contains(content, "$author_name :=  }}") || !strings.Contains(content, "$author_name := $author") {
+		t.Fatalf("author assignment was not repaired:\n%s", content)
 	}
 }
 
