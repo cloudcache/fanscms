@@ -1,7 +1,0 @@
-# Site configuration
-title: "My Site"
-theme: "default"
-
-params:
-  description: "A modern CMS site"
-  author: "Admin"

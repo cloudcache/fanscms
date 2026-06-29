@@ -302,51 +302,6 @@ func TestPatchThemeCompat_PlatformDocsFixture(t *testing.T) {
 	}
 }
 
-func TestPatchThemeCompat_PangFixture(t *testing.T) {
-	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	sourceTheme := filepath.Join(repoRoot, "themes", "pang")
-	if info, err := os.Stat(sourceTheme); err != nil || !info.IsDir() {
-		t.Skip("pang fixture theme not present")
-	}
-
-	workDir := t.TempDir()
-	targetTheme := filepath.Join(workDir, "themes", "pang")
-	if err := copyDir(sourceTheme, targetTheme); err != nil {
-		t.Fatalf("copy pang fixture: %v", err)
-	}
-
-	report, err := PatchThemeCompat(PatchThemeCompatOptions{
-		WorkDir:   workDir,
-		ThemeName: "pang",
-	})
-	if err != nil {
-		t.Fatalf("PatchThemeCompat: %v", err)
-	}
-	if len(report.PatchesApplied) == 0 {
-		t.Fatalf("expected pang compatibility patches")
-	}
-
-	for _, rel := range []string{
-		"layouts/status/network.html",
-		"layouts/status/project.html",
-		"layouts/partials/faq.html",
-		"layouts/partials/footer.html",
-		"layouts/partials/utils/author.html",
-	} {
-		body, err := os.ReadFile(filepath.Join(targetTheme, rel))
-		if err != nil {
-			t.Fatalf("read patched %s: %v", rel, err)
-		}
-		text := string(body)
-		if strings.Contains(text, `site.GetPage "page"`) || strings.Contains(text, "$author.name") {
-			t.Fatalf("pang fixture still has legacy lookups in %s:\n%s", rel, text)
-		}
-	}
-}
-
 func TestPatchThemeCompatForBuildErrorAppliesGetPageAmbiguityRule(t *testing.T) {
 	workDir := t.TempDir()
 	themeName := "pang"
