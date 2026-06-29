@@ -423,10 +423,6 @@ func patchThemeCompatWithPatches(opts PatchThemeCompatOptions, patches []ThemeCo
 		}
 	}
 
-	if err := applyThemeSpecificCompat(opts, report, logf); err != nil {
-		return report, err
-	}
-
 	err = filepath.WalkDir(layoutsDir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil // skip unreadable entries
@@ -479,30 +475,6 @@ func patchThemeCompatWithPatches(opts PatchThemeCompatOptions, patches []ThemeCo
 	logf("[compat] scanned %d files, patched %d, %d patches applied",
 		report.FilesScanned, report.FilesPatched, len(report.PatchesApplied))
 	return report, nil
-}
-
-func applyThemeSpecificCompat(opts PatchThemeCompatOptions, report *ThemeCompatReport, logf func(string, ...any)) error {
-	if !strings.EqualFold(strings.TrimSpace(opts.ThemeName), "pang") {
-		return nil
-	}
-	indexPath := filepath.Join(opts.WorkDir, "themes", opts.ThemeName, "layouts", "index.html")
-	if _, err := os.Stat(indexPath); err != nil {
-		return nil
-	}
-	disabledPath := indexPath + ".cms-disabled"
-	_ = os.Remove(disabledPath)
-	if err := os.Rename(indexPath, disabledPath); err != nil {
-		return fmt.Errorf("compat: disable pang root index: %w", err)
-	}
-	rel, _ := filepath.Rel(opts.WorkDir, indexPath)
-	report.PatchesApplied = append(report.PatchesApplied, ThemeCompatPatchEntry{
-		File:    rel,
-		PatchID: "pang-disable-root-index",
-		Desc:    "Disable pang root index so CMS runtime home list can render [risk=medium source=CMS home list fallback]",
-	})
-	report.FilesPatched++
-	logf("[compat] disabled %s: pang-disable-root-index", rel)
-	return nil
 }
 
 func isHugoTemplateFile(name string) bool {
