@@ -141,6 +141,46 @@ func TestPatchThemeCompat_TermAndAuthorObject(t *testing.T) {
 	}
 }
 
+func TestPatchThemeCompat_TaxonomyAndPagerCurrent(t *testing.T) {
+	workDir := t.TempDir()
+	themeName := "pager-theme"
+	layoutsDir := filepath.Join(workDir, "themes", themeName, "layouts", "partials")
+	if err := os.MkdirAll(layoutsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	listDir := filepath.Join(workDir, "themes", themeName, "layouts", "_default")
+	if err := os.MkdirAll(listDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(listDir, "list.html"), []byte(`{{ if .Taxonomy }}{{ .Taxonomy }}{{ end }}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(layoutsDir, "pagination.html"), []byte(`{{ range .Pagers }}{{ if .IsCurrent }}{{ .Number }}{{ end }}{{ end }}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := PatchThemeCompat(PatchThemeCompatOptions{
+		WorkDir:   workDir,
+		ThemeName: themeName,
+	})
+	if err != nil {
+		t.Fatalf("PatchThemeCompat: %v", err)
+	}
+	if len(report.PatchesApplied) != 2 {
+		t.Fatalf("PatchesApplied = %d, want 2: %+v", len(report.PatchesApplied), report.PatchesApplied)
+	}
+
+	listPatched, _ := os.ReadFile(filepath.Join(listDir, "list.html"))
+	if strings.Contains(string(listPatched), ".Taxonomy") || !strings.Contains(string(listPatched), ".Data.Singular") {
+		t.Fatalf("unexpected list patch:\n%s", listPatched)
+	}
+	pagerPatched, _ := os.ReadFile(filepath.Join(layoutsDir, "pagination.html"))
+	if strings.Contains(string(pagerPatched), ".IsCurrent") || !strings.Contains(string(pagerPatched), `eq .PageNumber $.PageNumber`) {
+		t.Fatalf("unexpected pager patch:\n%s", pagerPatched)
+	}
+}
+
 func TestPatchThemeCompatForBuildErrorAppliesTriggeredRule(t *testing.T) {
 	workDir := t.TempDir()
 	themeName := "retry-theme"

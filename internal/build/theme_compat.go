@@ -227,6 +227,34 @@ var knownPatches = []ThemeCompatPatch{
 		),
 	},
 	{
+		// Some list/taxonomy templates read .Taxonomy on generic list pages. Hugo
+		// exposes taxonomy metadata under .Data; .Data.Singular is the stable
+		// display key when available and renders empty on plain section lists.
+		ID:          "page-taxonomy-data-singular",
+		Description: "Replace .Taxonomy with .Data.Singular on list/taxonomy pages",
+		Source:      "Hugo page API: taxonomy metadata is exposed through .Data on taxonomy/list pages",
+		Risk:        "medium",
+		Pattern:     regexp.MustCompile(`\.\s*Taxonomy\b`),
+		Replacement: `.Data.Singular`,
+		ErrorPattern: regexp.MustCompile(
+			`(?i)(can't evaluate field Taxonomy|\.Taxonomy)`,
+		),
+	},
+	{
+		// Older themes sometimes expect each pager in .Pagers to expose
+		// .IsCurrent. Current Hugo pagers expose page numbers; when pagination
+		// partials receive .Paginator as context, the outer paginator is $.
+		ID:          "pager-iscurrent-page-number",
+		Description: "Replace pager .IsCurrent checks with PageNumber comparison",
+		Source:      "Hugo pager API: compare .PageNumber with the current paginator PageNumber",
+		Risk:        "low",
+		Pattern:     regexp.MustCompile(`{{\s*if\s+\.IsCurrent\s*}}`),
+		Replacement: `{{ if eq .PageNumber $.PageNumber }}`,
+		ErrorPattern: regexp.MustCompile(
+			`(?i)(can't evaluate field IsCurrent|\.IsCurrent)`,
+		),
+	},
+	{
 		// CMS exports per-page author as a string for PaperMod compatibility.
 		// Themes that expect an object can read the flat alias instead.
 		ID:          "params-author-avatar",
