@@ -43,3 +43,6 @@ config/builder.yaml
 .env.local
 .env.*.local
 export/
+
+# Runtime/imported Hugo themes live outside source control.
+themes/*
