@@ -51,6 +51,9 @@ func TestExportContentPrefersLogicalPathAndBundleKind(t *testing.T) {
 	if strings.Contains(text, "slug: hello") {
 		t.Fatalf("unexpected exported markdown:\n%s", text)
 	}
+	if !strings.Contains(text, "aliases:") || !strings.Contains(text, "- /hello/") {
+		t.Fatalf("sectioned post should keep legacy root alias:\n%s", text)
+	}
 }
 
 func TestExportContentOmitsFrontMatterSlugWhenLogicalPathDiffers(t *testing.T) {
@@ -91,6 +94,9 @@ func TestExportContentOmitsFrontMatterSlugWhenLogicalPathDiffers(t *testing.T) {
 	text := string(body)
 	if strings.Contains(text, "slug: untitled-2") {
 		t.Fatalf("logical-path export should not retain legacy slug override:\n%s", text)
+	}
+	if strings.Contains(text, "aliases:") {
+		t.Fatalf("mismatched logical-path export should not get legacy root alias:\n%s", text)
 	}
 }
 
@@ -179,6 +185,44 @@ func TestExportContentNormalizesWrappedMarkdownTableHeader(t *testing.T) {
 	}
 	if !strings.Contains(text, "| 列 1 | 列 2 |") {
 		t.Fatalf("expected normalized table header to remain:\n%s", text)
+	}
+}
+
+func TestExportContentWritesAuthorCompatibilityFields(t *testing.T) {
+	t.Parallel()
+
+	wd := t.TempDir()
+	record := render.ContentRecord{
+		ID:           88,
+		Title:        "Author",
+		Slug:         "author-post",
+		Type:         "post",
+		Status:       "published",
+		AuthorName:   "Alice",
+		AuthorAvatar: "/avatars/alice.png",
+	}
+
+	if err := ExportSingleContentWithBody(wd, record, "body"); err != nil {
+		t.Fatalf("ExportSingleContentWithBody: %v", err)
+	}
+
+	target := filepath.Join(wd, "content", "posts", "author-post", "index.md")
+	body, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("read exported file: %v", err)
+	}
+	text := string(body)
+	for _, want := range []string{
+		"author: Alice",
+		"author_name: Alice",
+		"author_avatar: /avatars/alice.png",
+		"authors:",
+		"name: Alice",
+		"avatar: /avatars/alice.png",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("exported author front matter missing %q:\n%s", want, text)
+		}
 	}
 }
 

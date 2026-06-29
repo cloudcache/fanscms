@@ -196,9 +196,6 @@ func (h *HugoPlugin) Build(ctx PluginBuildContext) (*PluginBuildResult, error) {
 	args = append(args, h.ExtraArgs...)
 
 	bin := h.hugoBin()
-	cmd := exec.CommandContext(ctx.Ctx, bin, args...)
-	cmd.Dir = ctx.ContentDir
-
 	// Hugo 0.92.x initialises Go's module system inside loadConfig.func3(),
 	// which requires a writable module cache ($HOME/.cache/hugo_cache by default).
 	// When the builder runs as a systemd daemon, $HOME may be unset or the cache
@@ -216,7 +213,6 @@ func (h *HugoPlugin) Build(ctx PluginBuildContext) (*PluginBuildResult, error) {
 		return nil, fmt.Errorf("hugo: prepare frontend environment: %w", err)
 	}
 	env = h.applyConfiguredDependencyMirrors(env)
-	cmd.Env = env
 	hugoCache := moduleEnv.HugoCacheDir
 
 	// Log diagnostics: full command line + theme symlink status.
@@ -259,37 +255,68 @@ func (h *HugoPlugin) Build(ctx PluginBuildContext) (*PluginBuildResult, error) {
 		}
 	}
 
-	// 3. Wire up output streaming.
-	//    We want every line to go to both:
-	//      a) ctx.Log (real-time, for build log UI)
-	//      b) outBuf  (post-process: page count, warnings, error snippet)
-	pr, pw := io.Pipe()
-	var outBuf bytes.Buffer
-	cmd.Stdout = pw
-	cmd.Stderr = pw
+	runHugo := func(attempt string) (string, error) {
+		cmd := exec.CommandContext(ctx.Ctx, bin, args...)
+		cmd.Dir = ctx.ContentDir
+		cmd.Env = env
 
-	// Background goroutine: scan lines, tee to Log and outBuf.
-	logDone := make(chan struct{})
-	go func() {
-		defer close(logDone)
-		scanner := bufio.NewScanner(pr)
-		for scanner.Scan() {
-			line := scanner.Text()
-			outBuf.WriteString(line + "\n")
+		pr, pw := io.Pipe()
+		var outBuf bytes.Buffer
+		cmd.Stdout = pw
+		cmd.Stderr = pw
+
+		logDone := make(chan struct{})
+		go func() {
+			defer close(logDone)
+			scanner := bufio.NewScanner(pr)
+			for scanner.Scan() {
+				line := scanner.Text()
+				outBuf.WriteString(line + "\n")
+				if ctx.Log != nil {
+					ctx.Log("[hugo] " + line)
+				}
+			}
+		}()
+
+		if ctx.Log != nil && attempt != "" {
+			ctx.Log(fmt.Sprintf("[hugo] run attempt: %s", attempt))
+		}
+		runErr := cmd.Run()
+		pw.Close()
+		<-logDone
+		return outBuf.String(), runErr
+	}
+
+	// 3. Run Hugo. If a known compatibility error still surfaces, patch the
+	// workspace copy and retry once. The retry is deliberately bounded so a
+	// broken theme cannot loop forever.
+	output, runErr := runHugo("initial")
+	if runErr != nil && ctx.ThemeName != "" {
+		compatLog := func(format string, args ...any) {
 			if ctx.Log != nil {
-				ctx.Log("[hugo] " + line)
+				ctx.Log(fmt.Sprintf(format, args...))
 			}
 		}
-	}()
-
-	// 4. Run Hugo; close the write-end of the pipe when it exits.
-	runErr := cmd.Run()
-	pw.Close()
-	<-logDone // wait until all output has been scanned
+		report, patchErr := PatchThemeCompatForBuildError(PatchThemeCompatOptions{
+			WorkDir:   ctx.ContentDir,
+			ThemeName: ctx.ThemeName,
+			Log:       compatLog,
+		}, output)
+		if patchErr != nil {
+			if ctx.Log != nil {
+				ctx.Log(fmt.Sprintf("[compat] retry patch error (non-fatal): %v", patchErr))
+			}
+		} else if len(report.PatchesApplied) > 0 {
+			if ctx.Log != nil {
+				ctx.Log(fmt.Sprintf("[compat] retrying Hugo after %d error-triggered patches across %d files",
+					len(report.PatchesApplied), report.FilesPatched))
+			}
+			output, runErr = runHugo("compat-retry")
+		}
+	}
 
 	if runErr != nil {
 		// Embed Hugo output so ParseBuildError can extract file/line info.
-		output := outBuf.String()
 		const maxSnippet = 8 * 1024
 		if len(output) > maxSnippet {
 			output = output[:maxSnippet] + "\n…(output truncated)"
@@ -298,7 +325,7 @@ func (h *HugoPlugin) Build(ctx PluginBuildContext) (*PluginBuildResult, error) {
 	}
 
 	// 5. Parse output for page count, warnings, and template metrics.
-	pagesBuilt, warnings, templateMetrics := h.parseOutput(outBuf.String())
+	pagesBuilt, warnings, templateMetrics := h.parseOutput(output)
 
 	return &PluginBuildResult{
 		PagesBuilt:      pagesBuilt,

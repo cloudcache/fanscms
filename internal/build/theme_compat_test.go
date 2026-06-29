@@ -99,6 +99,95 @@ func TestPatchThemeCompat_HugoGenerator(t *testing.T) {
 	}
 }
 
+func TestPatchThemeCompat_TermAndAuthorObject(t *testing.T) {
+	workDir := t.TempDir()
+	themeName := "legacy-theme"
+	layoutsDir := filepath.Join(workDir, "themes", themeName, "layouts", "_default")
+	if err := os.MkdirAll(layoutsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	tmpl := `{{ .Term }}
+{{ .Params.author.name }}
+{{ .Params.author.avatar }}
+{{ if contains .Slug "-zh" }}zh{{ end }}
+{{ $author := .Params.author }}{{ $author.name }}`
+	if err := os.WriteFile(filepath.Join(layoutsDir, "list.html"), []byte(tmpl), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := PatchThemeCompat(PatchThemeCompatOptions{
+		WorkDir:   workDir,
+		ThemeName: themeName,
+	})
+	if err != nil {
+		t.Fatalf("PatchThemeCompat: %v", err)
+	}
+
+	if len(report.PatchesApplied) != 5 {
+		t.Fatalf("PatchesApplied = %d, want 5", len(report.PatchesApplied))
+	}
+	patched, _ := os.ReadFile(filepath.Join(layoutsDir, "list.html"))
+	content := string(patched)
+	for _, old := range []string{".Term", ".Params.author.name", ".Params.author.avatar", "contains .Slug", "$author.name"} {
+		if strings.Contains(content, old) {
+			t.Fatalf("patched file still contains %s:\n%s", old, content)
+		}
+	}
+	for _, want := range []string{".Title", ".Params.author", ".Params.author_avatar", "in .Slug", "$author"} {
+		if !strings.Contains(content, want) {
+			t.Fatalf("patched file missing %s:\n%s", want, content)
+		}
+	}
+}
+
+func TestPatchThemeCompatForBuildErrorAppliesTriggeredRule(t *testing.T) {
+	workDir := t.TempDir()
+	themeName := "retry-theme"
+	layoutsDir := filepath.Join(workDir, "themes", themeName, "layouts", "_default")
+	if err := os.MkdirAll(layoutsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	tmpl := `{{ if contains .Slug "-zh" }}zh{{ end }}`
+	if err := os.WriteFile(filepath.Join(layoutsDir, "list.xml"), []byte(tmpl), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := PatchThemeCompatForBuildError(PatchThemeCompatOptions{
+		WorkDir:   workDir,
+		ThemeName: themeName,
+	}, `Error: parse failed: template: layouts/_default/list.xml:1: function "contains" not defined`)
+	if err != nil {
+		t.Fatalf("PatchThemeCompatForBuildError: %v", err)
+	}
+	if len(report.PatchesApplied) != 1 {
+		t.Fatalf("PatchesApplied = %d, want 1", len(report.PatchesApplied))
+	}
+	if report.PatchesApplied[0].PatchID != "func-contains-in" {
+		t.Fatalf("PatchID = %q, want func-contains-in", report.PatchesApplied[0].PatchID)
+	}
+
+	patched, _ := os.ReadFile(filepath.Join(layoutsDir, "list.xml"))
+	content := string(patched)
+	if strings.Contains(content, "contains .Slug") || !strings.Contains(content, "in .Slug") {
+		t.Fatalf("unexpected patched content:\n%s", content)
+	}
+}
+
+func TestPatchThemeCompatForBuildErrorNoMatch(t *testing.T) {
+	report, err := PatchThemeCompatForBuildError(PatchThemeCompatOptions{
+		WorkDir:   t.TempDir(),
+		ThemeName: "theme",
+	}, "Error: unrelated")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.PatchesApplied) != 0 || report.FilesScanned != 0 {
+		t.Fatalf("expected empty report, got %+v", report)
+	}
+}
+
 func TestPatchThemeCompat_NoTheme(t *testing.T) {
 	report, err := PatchThemeCompat(PatchThemeCompatOptions{
 		WorkDir:   t.TempDir(),

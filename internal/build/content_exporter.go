@@ -788,6 +788,9 @@ func exportContentWithBody(wd string, c render.ContentRecord, body string) error
 	if normalizedContentRelativePath(c) == "" && strings.TrimSpace(frontMatterSlug) != "" {
 		fm["slug"] = frontMatterSlug
 	}
+	if aliases := legacyRootAliases(c, slug); len(aliases) > 0 {
+		fm["aliases"] = aliases
+	}
 	if c.Language != "" {
 		fm["language"] = c.Language
 	}
@@ -834,8 +837,10 @@ func exportContentWithBody(wd string, c render.ContentRecord, body string) error
 	// Also set authors (list of objects) for themes that need .name / .avatar.
 	if c.AuthorName != "" {
 		fm["author"] = c.AuthorName
+		fm["author_name"] = c.AuthorName
 		authorObj := map[string]interface{}{"name": c.AuthorName}
 		if c.AuthorAvatar != "" {
+			fm["author_avatar"] = c.AuthorAvatar
 			authorObj["avatar"] = c.AuthorAvatar
 		}
 		fm["authors"] = []map[string]interface{}{authorObj}
@@ -912,6 +917,30 @@ func resolveContentExportPath(wd string, c render.ContentRecord, fallbackSlug st
 		contentDir = filepath.Join(wd, "content", filepath.FromSlash(fallbackSlug))
 	}
 	return filepath.Join(contentDir, "index.md"), fallbackSlug
+}
+
+func legacyRootAliases(c render.ContentRecord, fallbackSlug string) []string {
+	slug := strings.Trim(fallbackSlug, "/")
+	if slug == "" || strings.Contains(slug, "/") {
+		return nil
+	}
+
+	section := strings.Trim(strings.TrimSpace(resolveContentSection(c)), "/")
+	if section == "" {
+		return nil
+	}
+
+	logical := normalizedContentRelativePath(c)
+	if logical == "" {
+		return []string{"/" + slug + "/"}
+	}
+	logical = strings.Trim(logical, "/")
+	for _, prefix := range []string{section + "/" + slug + "/", section + "/" + slug + ".md", section + "/" + slug + ".markdown"} {
+		if strings.HasPrefix(logical, prefix) || logical == strings.TrimSuffix(prefix, "/") {
+			return []string{"/" + slug + "/"}
+		}
+	}
+	return nil
 }
 
 func normalizedContentRelativePath(c render.ContentRecord) string {

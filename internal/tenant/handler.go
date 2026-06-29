@@ -804,8 +804,8 @@ func (h *Handler) ListPlatformThemes(c *gin.Context) {
 			continue
 		}
 		dirPath := filepath.Join(h.themesDir, entry.Name())
-		// Use the multi-format loader: supports theme.toml (Hugo), theme.yaml, theme.yml
-		tc, err := tmpl.LoadThemeDescriptor(dirPath)
+		// Supports descriptors and descriptorless Hugo themes with layouts/.
+		tc, err := tmpl.LoadThemeDescriptorOrFallback(dirPath)
 		if err != nil {
 			continue // not a valid theme directory
 		}
@@ -933,7 +933,7 @@ func (h *Handler) ActivateTheme(c *gin.Context) {
 	var detectedEngine string
 	if req.ThemeMode == "platform" || req.ThemeMode == "custom" {
 		themeDir := filepath.Join(h.themesDir, req.ThemeName)
-		if _, err := tmpl.FindThemeDescriptorPath(themeDir); err != nil {
+		if !tmpl.IsThemeDirectory(themeDir) {
 			response.BadRequest(c, "主题不存在或路径无效，请使用主题目录名称（如 my-theme）而非显示名称: "+req.ThemeName)
 			return
 		}
@@ -2043,10 +2043,9 @@ func (h *Handler) AdminUpdateTenantTheme(c *gin.Context) {
 	}
 
 	// For platform/custom modes, validate that the theme exists in local themes dir.
-	// Supports theme.toml (Hugo community themes), theme.yaml, and theme.yml.
 	if req.ThemeMode == "platform" || req.ThemeMode == "custom" {
 		themeDir := filepath.Join(h.themesDir, req.ThemeName)
-		if _, err := tmpl.FindThemeDescriptorPath(themeDir); err != nil {
+		if !tmpl.IsThemeDirectory(themeDir) {
 			response.BadRequest(c, "主题不存在: "+req.ThemeName)
 			return
 		}

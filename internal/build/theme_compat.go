@@ -37,11 +37,18 @@ type ThemeCompatPatch struct {
 	ID string
 	// Description explains what the patch does.
 	Description string
+	// Source records where this compatibility rule came from.
+	Source string
+	// Risk is "low", "medium", or "high". Only low/medium rules are applied
+	// automatically; high-risk migrations should be surfaced to operators.
+	Risk string
 	// Pattern matches the incompatible template code.
 	Pattern *regexp.Regexp
 	// Replacement is the Go template code that replaces the match.
 	// May use $1, $2 etc. for capture groups.
 	Replacement string
+	// ErrorPattern matches Hugo output that points to this incompatibility.
+	ErrorPattern *regexp.Regexp
 }
 
 // ThemeCompatReport summarises patches applied during a build.
@@ -69,13 +76,20 @@ var knownPatches = []ThemeCompatPatch{
 		// Safe replacement: false (we never run in server mode for SSG).
 		ID:          "site-isserver",
 		Description: "Replace .Site.IsServer with false (not available in SSG builds)",
+		Source:      "Hugo template runtime: server-only flag unavailable in static builds",
+		Risk:        "low",
 		Pattern:     regexp.MustCompile(`\.\s*Site\s*\.\s*IsServer\b`),
 		Replacement: "false",
+		ErrorPattern: regexp.MustCompile(
+			`(?i)(can't evaluate field IsServer|\.Site\.IsServer)`,
+		),
 	},
 	{
 		// hugo.IsServer — same issue, function-style variant.
 		ID:          "hugo-isserver",
 		Description: "Replace hugo.IsServer with false",
+		Source:      "Hugo template runtime: static builds never run in server mode",
+		Risk:        "low",
 		Pattern:     regexp.MustCompile(`\bhugo\s*\.\s*IsServer\b`),
 		Replacement: "false",
 	},
@@ -84,20 +98,32 @@ var knownPatches = []ThemeCompatPatch{
 		// The old .Hugo global was removed; templates referencing it fail.
 		ID:          "hugo-generator-dot",
 		Description: "Replace .Hugo.Generator with hugo.Generator",
+		Source:      "Hugo 0.120+ migration: .Hugo namespace moved to hugo template package",
+		Risk:        "low",
 		Pattern:     regexp.MustCompile(`\.\s*Hugo\s*\.\s*Generator\b`),
 		Replacement: "hugo.Generator",
+		ErrorPattern: regexp.MustCompile(
+			`(?i)(can't evaluate field Generator|\.Hugo\.Generator)`,
+		),
 	},
 	{
 		// .Hugo.Version — same deprecation; use hugo.Version instead.
 		ID:          "hugo-version-dot",
 		Description: "Replace .Hugo.Version with hugo.Version",
+		Source:      "Hugo 0.120+ migration: .Hugo namespace moved to hugo template package",
+		Risk:        "low",
 		Pattern:     regexp.MustCompile(`\.\s*Hugo\s*\.\s*Version\b`),
 		Replacement: "hugo.Version",
+		ErrorPattern: regexp.MustCompile(
+			`(?i)(can't evaluate field Version|\.Hugo\.Version)`,
+		),
 	},
 	{
 		// .Hugo.Environment — deprecated; use hugo.Environment.
 		ID:          "hugo-environment-dot",
 		Description: "Replace .Hugo.Environment with hugo.Environment",
+		Source:      "Hugo 0.120+ migration: .Hugo namespace moved to hugo template package",
+		Risk:        "low",
 		Pattern:     regexp.MustCompile(`\.\s*Hugo\s*\.\s*Environment\b`),
 		Replacement: "hugo.Environment",
 	},
@@ -105,6 +131,8 @@ var knownPatches = []ThemeCompatPatch{
 		// .Hugo.CommitHash — deprecated; replace with empty string.
 		ID:          "hugo-commithash-dot",
 		Description: "Replace .Hugo.CommitHash with empty string",
+		Source:      "Hugo 0.120+ migration: .Hugo namespace moved to hugo template package",
+		Risk:        "low",
 		Pattern:     regexp.MustCompile(`\.\s*Hugo\s*\.\s*CommitHash\b`),
 		Replacement: `""`,
 	},
@@ -112,6 +140,8 @@ var knownPatches = []ThemeCompatPatch{
 		// .Hugo.BuildDate — deprecated; replace with now.
 		ID:          "hugo-builddate-dot",
 		Description: "Replace .Hugo.BuildDate with now",
+		Source:      "Hugo 0.120+ migration: .Hugo namespace moved to hugo template package",
+		Risk:        "low",
 		Pattern:     regexp.MustCompile(`\.\s*Hugo\s*\.\s*BuildDate\b`),
 		Replacement: "now",
 	},
@@ -120,6 +150,8 @@ var knownPatches = []ThemeCompatPatch{
 		// Replace with empty string since env vars are not available in SSG.
 		ID:          "os-getenv",
 		Description: `Replace os.Getenv calls with empty string (not available in SSG)`,
+		Source:      "Hugo security model: os.Getenv is not available for tenant SSG builds",
+		Risk:        "medium",
 		Pattern:     regexp.MustCompile(`os\.Getenv\s+"[^"]*"`),
 		Replacement: `""`,
 	},
@@ -129,8 +161,13 @@ var knownPatches = []ThemeCompatPatch{
 		// we substitute the standard /index.xml path.
 		ID:          "site-rsslink",
 		Description: "Replace .Site.RSSLink with /index.xml (removed in Hugo 0.114+)",
+		Source:      "Hugo release history: .Site.RSSLink removed; RSS output lives at index.xml by convention",
+		Risk:        "low",
 		Pattern:     regexp.MustCompile(`\.Site\s*\.\s*RSSLink\b`),
 		Replacement: `"/index.xml"`,
+		ErrorPattern: regexp.MustCompile(
+			`(?i)(can't evaluate field RSSLink|\.Site\.RSSLink)`,
+		),
 	},
 	{
 		// .Site.DisqusShortname — removed in Hugo 0.120+.
@@ -139,6 +176,8 @@ var knownPatches = []ThemeCompatPatch{
 		// conditional block evaluates to false.
 		ID:          "site-disqusshortname",
 		Description: "Replace .Site.DisqusShortname with empty string (removed in Hugo 0.120+)",
+		Source:      "Hugo 0.120+ deprecation: site.DisqusShortname moved under site.Config.Services",
+		Risk:        "medium",
 		Pattern:     regexp.MustCompile(`\.Site\s*\.\s*DisqusShortname\b`),
 		Replacement: `""`,
 	},
@@ -147,6 +186,8 @@ var knownPatches = []ThemeCompatPatch{
 		// Replaced by .Site.Config.Services.GoogleAnalytics.ID.
 		ID:          "site-googleanalytics",
 		Description: "Replace .Site.GoogleAnalytics with empty string (removed in Hugo 0.120+)",
+		Source:      "Hugo 0.120+ deprecation: site.GoogleAnalytics moved under site.Config.Services",
+		Risk:        "medium",
 		Pattern:     regexp.MustCompile(`\.Site\s*\.\s*GoogleAnalytics\b`),
 		Replacement: `""`,
 	},
@@ -156,6 +197,8 @@ var knownPatches = []ThemeCompatPatch{
 		// .Site.Params.author so themes that iterate over it still work.
 		ID:          "site-author",
 		Description: "Replace .Site.Author with .Site.Params.author (removed in Hugo 0.120+)",
+		Source:      "Hugo 0.120+ deprecation: site.Author moved to params",
+		Risk:        "low",
 		Pattern:     regexp.MustCompile(`\.Site\s*\.\s*Author\b`),
 		Replacement: `.Site.Params.author`,
 	},
@@ -164,8 +207,76 @@ var knownPatches = []ThemeCompatPatch{
 		// Was a map, now lives in .Site.Params.social.
 		ID:          "site-social",
 		Description: "Replace .Site.Social with .Site.Params.social (removed in Hugo 0.120+)",
+		Source:      "Hugo 0.120+ deprecation: site.Social moved to params",
+		Risk:        "low",
 		Pattern:     regexp.MustCompile(`\.Site\s*\.\s*Social\b`),
 		Replacement: `.Site.Params.social`,
+	},
+	{
+		// Some older/simple themes use .Term on taxonomy/list pages. In current
+		// Hugo this is not available on every list page; .Title is the stable
+		// display value for section/taxonomy/list contexts.
+		ID:          "page-term-title",
+		Description: "Replace .Term with .Title on list/taxonomy pages",
+		Source:      "Hugo page API: .Title is stable across section, taxonomy, and list pages",
+		Risk:        "medium",
+		Pattern:     regexp.MustCompile(`\.\s*Term\b`),
+		Replacement: `.Title`,
+		ErrorPattern: regexp.MustCompile(
+			`(?i)(can't evaluate field Term|\.Term)`,
+		),
+	},
+	{
+		// CMS exports per-page author as a string for PaperMod compatibility.
+		// Themes that expect an object can read the flat alias instead.
+		ID:          "params-author-avatar",
+		Description: "Replace .Params.author.avatar with .Params.author_avatar",
+		Source:      "CMS front matter compatibility: author is exported as a PaperMod-compatible string plus flat aliases",
+		Risk:        "medium",
+		Pattern:     regexp.MustCompile(`\.\s*Params\s*\.\s*author\s*\.\s*avatar\b`),
+		Replacement: `.Params.author_avatar`,
+		ErrorPattern: regexp.MustCompile(
+			`(?i)(can't evaluate field avatar|author\.avatar|author is string|type string)`,
+		),
+	},
+	{
+		// Same object-vs-string author compatibility as above.
+		ID:          "params-author-name",
+		Description: "Replace .Params.author.name with .Params.author",
+		Source:      "CMS front matter compatibility: author is exported as a PaperMod-compatible string plus flat aliases",
+		Risk:        "medium",
+		Pattern:     regexp.MustCompile(`\.\s*Params\s*\.\s*author\s*\.\s*name\b`),
+		Replacement: `.Params.author`,
+		ErrorPattern: regexp.MustCompile(
+			`(?i)(can't evaluate field name|author\.name|author is string|type string)`,
+		),
+	},
+	{
+		// Several platform-native Go themes were authored against our GoEngine
+		// helper named "contains". Hugo's equivalent template function is "in".
+		ID:          "func-contains-in",
+		Description: "Replace GoEngine contains helper with Hugo in",
+		Source:      "Hugo collections API: use collections.In/in for membership checks",
+		Risk:        "low",
+		Pattern:     regexp.MustCompile(`\bcontains\s+`),
+		Replacement: `in `,
+		ErrorPattern: regexp.MustCompile(
+			`(?i)function "contains" not defined`,
+		),
+	},
+	{
+		// Pang-style helper partials assign .Params.author into $author and then
+		// read $author.name. CMS keeps .Params.author as a string for PaperMod, so
+		// use the value directly in the workspace copy.
+		ID:          "var-author-name",
+		Description: "Replace $author.name with $author for string author params",
+		Source:      "CMS front matter compatibility: author is exported as a string for broad theme support",
+		Risk:        "medium",
+		Pattern:     regexp.MustCompile(`\$author\s*\.\s*name\b`),
+		Replacement: `$author`,
+		ErrorPattern: regexp.MustCompile(
+			`(?i)(can't evaluate field name|author is string|type string)`,
+		),
 	},
 }
 
@@ -186,13 +297,37 @@ type PatchThemeCompatOptions struct {
 // Returns a report of all patches applied. Safe to call with empty
 // ThemeName (returns immediately with zero report).
 func PatchThemeCompat(opts PatchThemeCompatOptions) (*ThemeCompatReport, error) {
+	return patchThemeCompatWithPatches(opts, knownPatches)
+}
+
+// PatchThemeCompatForBuildError applies only rules whose error trigger matches
+// the Hugo output. It is used after a failed build and is intentionally limited
+// to one retry by the caller.
+func PatchThemeCompatForBuildError(opts PatchThemeCompatOptions, hugoOutput string) (*ThemeCompatReport, error) {
+	var patches []ThemeCompatPatch
+	for _, patch := range knownPatches {
+		if patch.ErrorPattern == nil || !patch.ErrorPattern.MatchString(hugoOutput) {
+			continue
+		}
+		if patch.Risk == "high" {
+			continue
+		}
+		patches = append(patches, patch)
+	}
+	if len(patches) == 0 {
+		return &ThemeCompatReport{}, nil
+	}
+	return patchThemeCompatWithPatches(opts, patches)
+}
+
+func patchThemeCompatWithPatches(opts PatchThemeCompatOptions, patches []ThemeCompatPatch) (*ThemeCompatReport, error) {
 	report := &ThemeCompatReport{}
 	logf := opts.Log
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
 
-	if opts.ThemeName == "" || opts.WorkDir == "" {
+	if opts.ThemeName == "" || opts.WorkDir == "" || len(patches) == 0 {
 		return report, nil
 	}
 
@@ -225,7 +360,7 @@ func PatchThemeCompat(opts PatchThemeCompatOptions) (*ThemeCompatReport, error) 
 		if d.IsDir() {
 			return nil
 		}
-		if !strings.HasSuffix(strings.ToLower(d.Name()), ".html") {
+		if !isHugoTemplateFile(d.Name()) {
 			return nil
 		}
 
@@ -239,16 +374,16 @@ func PatchThemeCompat(opts PatchThemeCompatOptions) (*ThemeCompatReport, error) 
 		original := content
 		patched := false
 
-		for _, patch := range knownPatches {
+		for _, patch := range patches {
 			if patch.Pattern.MatchString(content) {
 				content = patch.Pattern.ReplaceAllString(content, patch.Replacement)
 				rel, _ := filepath.Rel(opts.WorkDir, path)
 				report.PatchesApplied = append(report.PatchesApplied, ThemeCompatPatchEntry{
 					File:    rel,
 					PatchID: patch.ID,
-					Desc:    patch.Description,
+					Desc:    fmt.Sprintf("%s [risk=%s source=%s]", patch.Description, patch.Risk, patch.Source),
 				})
-				logf("[compat] patched %s: %s", rel, patch.ID)
+				logf("[compat] patched %s: %s risk=%s source=%s", rel, patch.ID, patch.Risk, patch.Source)
 				patched = true
 			}
 		}
@@ -270,4 +405,13 @@ func PatchThemeCompat(opts PatchThemeCompatOptions) (*ThemeCompatReport, error) 
 	logf("[compat] scanned %d files, patched %d, %d patches applied",
 		report.FilesScanned, report.FilesPatched, len(report.PatchesApplied))
 	return report, nil
+}
+
+func isHugoTemplateFile(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".html", ".xml", ".json", ".rss", ".atom", ".amp":
+		return true
+	default:
+		return false
+	}
 }

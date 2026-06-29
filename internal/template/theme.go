@@ -30,16 +30,16 @@ import (
 //
 // For themes that use YAML descriptors the same fields apply with yaml: tags.
 type ThemeConfig struct {
-	Name        string                 `yaml:"name"         json:"name"`
-	DirName     string                 `yaml:"-"            json:"dir_name"` // filesystem directory slug — never from descriptor
-	Version     string                 `yaml:"version"      json:"version"`
-	Description string                 `yaml:"description"  json:"description"`
+	Name        string `yaml:"name"         json:"name"`
+	DirName     string `yaml:"-"            json:"dir_name"` // filesystem directory slug — never from descriptor
+	Version     string `yaml:"version"      json:"version"`
+	Description string `yaml:"description"  json:"description"`
 	// Author stores the display name of the theme author.
 	// In YAML themes this is typically a plain string ("author: John").
 	// In Hugo TOML themes it comes from the [author] table; AuthorName() normalises
 	// both forms.
-	Author      string                 `yaml:"author"       json:"author"`
-	License     string                 `yaml:"license"      json:"license"`
+	Author  string `yaml:"author"       json:"author"`
+	License string `yaml:"license"      json:"license"`
 	// LicenseLink mirrors Hugo's "licenselink" TOML key.
 	LicenseLink string                 `yaml:"licenselink"  json:"license_link,omitempty"`
 	Homepage    string                 `yaml:"homepage"     json:"homepage,omitempty"`
@@ -95,10 +95,8 @@ func NewThemeManager(themesDir, activeTheme string) *ThemeManager {
 	}
 }
 
-// ListThemes scans themesDir for directories containing a theme descriptor
-// (theme.toml, theme.yaml, or theme.yml) and returns the parsed ThemeConfig
-// for each one.  Directories without any recognisable descriptor are silently
-// skipped so that non-theme directories in the themes folder are harmless.
+// ListThemes scans themesDir for directories containing a theme descriptor or a
+// Hugo-style layouts/ directory and returns the parsed ThemeConfig for each one.
 func (m *ThemeManager) ListThemes() ([]ThemeConfig, error) {
 	entries, err := os.ReadDir(m.themesDir)
 	if err != nil {
@@ -110,9 +108,9 @@ func (m *ThemeManager) ListThemes() ([]ThemeConfig, error) {
 		if !entry.IsDir() {
 			continue
 		}
-		tc, err := loadThemeDescriptor(filepath.Join(m.themesDir, entry.Name()))
+		tc, err := LoadThemeDescriptorOrFallback(filepath.Join(m.themesDir, entry.Name()))
 		if err != nil {
-			// skip directories without a theme descriptor
+			// skip non-theme directories
 			continue
 		}
 		// DirName is always the filesystem directory slug, never overridden from descriptor
@@ -133,7 +131,7 @@ func (m *ThemeManager) GetActiveTheme() (*ThemeConfig, error) {
 		return m.config, nil
 	}
 
-	tc, err := loadThemeDescriptor(filepath.Join(m.themesDir, m.active))
+	tc, err := LoadThemeDescriptorOrFallback(filepath.Join(m.themesDir, m.active))
 	if err != nil {
 		return nil, fmt.Errorf("theme %q: %w", m.active, err)
 	}
@@ -148,8 +146,8 @@ func (m *ThemeManager) GetActiveTheme() (*ThemeConfig, error) {
 // SetActiveTheme validates that the given theme exists and sets it as active.
 func (m *ThemeManager) SetActiveTheme(name string) error {
 	themeDir := filepath.Join(m.themesDir, name)
-	if _, err := findThemeDescriptorPath(themeDir); err != nil {
-		return fmt.Errorf("theme %q does not exist (no theme.toml/theme.yaml/theme.yml): %w", name, err)
+	if !IsThemeDirectory(themeDir) {
+		return fmt.Errorf("theme %q does not exist (no theme.toml/theme.yaml/theme.yml or layouts directory)", name)
 	}
 	m.active = name
 	m.config = nil // force reload on next GetActiveTheme
@@ -186,6 +184,16 @@ func (m *ThemeManager) GetStaticPath() string {
 // Exported so other packages (e.g. tenant) can validate theme directories.
 func FindThemeDescriptorPath(dir string) (string, error) {
 	return findThemeDescriptorPath(dir)
+}
+
+// IsThemeDirectory reports whether dir is a usable platform theme. Descriptor
+// files are preferred, but many imported Hugo themes only contain layouts/.
+func IsThemeDirectory(dir string) bool {
+	if _, err := findThemeDescriptorPath(dir); err == nil {
+		return true
+	}
+	info, err := os.Stat(filepath.Join(dir, "layouts"))
+	return err == nil && info.IsDir()
 }
 
 // findThemeDescriptorPath returns the path to the first theme descriptor found
@@ -230,6 +238,20 @@ func DetectThemeEngine(dir string) string {
 		return "hugo"
 	}
 	return "go"
+}
+
+// LoadThemeDescriptorOrFallback loads descriptor metadata when present. For
+// descriptorless Hugo themes it returns a minimal config so list/activate flows
+// stay consistent with DetectThemeEngine.
+func LoadThemeDescriptorOrFallback(dir string) (*ThemeConfig, error) {
+	tc, err := loadThemeDescriptor(dir)
+	if err == nil {
+		return tc, nil
+	}
+	if !IsThemeDirectory(dir) {
+		return nil, err
+	}
+	return &ThemeConfig{Name: filepath.Base(dir)}, nil
 }
 
 // DetectSourceFormat returns the source_format string for theme_marketplace.
@@ -286,9 +308,9 @@ func parseThemeYAML(data []byte) (*ThemeConfig, error) {
 // handling:
 //
 //  1. The [author] key is a table in Hugo themes:
-//       [author]
-//         name     = "John Doe"
-//         homepage = "https://..."
+//     [author]
+//     name     = "John Doe"
+//     homepage = "https://..."
 //     rather than a plain string as in YAML themes.
 //
 //  2. Hugo uses "licenselink" (no separator) while our YAML themes use
@@ -312,15 +334,15 @@ func parseThemeTOML(data []byte) (*ThemeConfig, error) {
 func themeConfigFromRawMap(m map[string]interface{}) *ThemeConfig {
 	tc := &ThemeConfig{}
 
-	tc.Name        = rawString(m, "name")
-	tc.Version     = rawString(m, "version")
+	tc.Name = rawString(m, "name")
+	tc.Version = rawString(m, "version")
 	tc.Description = rawString(m, "description")
-	tc.License     = rawString(m, "license")
+	tc.License = rawString(m, "license")
 	tc.LicenseLink = rawString(m, "licenselink", "license_link")
-	tc.Homepage    = rawString(m, "homepage")
-	tc.MinVersion  = rawString(m, "min_version", "minVersion", "minversion")
-	tc.Tags        = rawStringSlice(m, "tags")
-	tc.Features    = rawStringSlice(m, "features")
+	tc.Homepage = rawString(m, "homepage")
+	tc.MinVersion = rawString(m, "min_version", "minVersion", "minversion")
+	tc.Tags = rawStringSlice(m, "tags")
+	tc.Features = rawStringSlice(m, "features")
 
 	// author — Hugo TOML: [author] table or plain string
 	if v, ok := m["author"]; ok {

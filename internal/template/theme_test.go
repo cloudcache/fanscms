@@ -339,6 +339,32 @@ func TestThemeManager_ListThemes_MixedFormats(t *testing.T) {
 	}
 }
 
+func TestThemeManager_ListThemes_IncludesDescriptorlessHugoTheme(t *testing.T) {
+	root := t.TempDir()
+
+	dirA := filepath.Join(root, "legacy-hugo")
+	os.MkdirAll(filepath.Join(dirA, "layouts", "_default"), 0755)
+	os.WriteFile(filepath.Join(dirA, "layouts", "_default", "single.html"), []byte(`{{ .Title }}`), 0644)
+
+	dirB := filepath.Join(root, "not-a-theme")
+	os.MkdirAll(dirB, 0755)
+
+	mgr := NewThemeManager(root, "legacy-hugo")
+	themes, err := mgr.ListThemes()
+	if err != nil {
+		t.Fatalf("ListThemes: %v", err)
+	}
+	if len(themes) != 1 {
+		t.Fatalf("len(themes) = %d, want 1: %+v", len(themes), themes)
+	}
+	if themes[0].DirName != "legacy-hugo" || themes[0].Name != "legacy-hugo" {
+		t.Fatalf("unexpected theme: %+v", themes[0])
+	}
+	if DetectThemeEngine(dirA) != "hugo" {
+		t.Fatalf("descriptorless layouts theme should be detected as hugo")
+	}
+}
+
 func TestThemeManager_SetActiveTheme_TOML(t *testing.T) {
 	root := t.TempDir()
 	dirA := filepath.Join(root, "a")
@@ -351,5 +377,23 @@ func TestThemeManager_SetActiveTheme_TOML(t *testing.T) {
 	}
 	if err := mgr.SetActiveTheme("nonexistent"); err == nil {
 		t.Error("expected error for nonexistent theme")
+	}
+}
+
+func TestThemeManager_SetActiveTheme_DescriptorlessHugoTheme(t *testing.T) {
+	root := t.TempDir()
+	dirA := filepath.Join(root, "legacy-hugo")
+	os.MkdirAll(filepath.Join(dirA, "layouts"), 0755)
+
+	mgr := NewThemeManager(root, "legacy-hugo")
+	if err := mgr.SetActiveTheme("legacy-hugo"); err != nil {
+		t.Fatalf("SetActiveTheme: %v", err)
+	}
+	cfg, err := mgr.GetActiveTheme()
+	if err != nil {
+		t.Fatalf("GetActiveTheme: %v", err)
+	}
+	if cfg.Name != "legacy-hugo" || cfg.DirName != "legacy-hugo" {
+		t.Fatalf("unexpected config: %+v", cfg)
 	}
 }
