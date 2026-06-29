@@ -390,12 +390,12 @@ func (h *Handler) bindSiteWorkspaceRevision(c *gin.Context, tenantID uint64) (*w
 	return rev, nil
 }
 
-func (h *Handler) publishSiteWorkspaceBuild(ctx context.Context, tenantID uint64, reason string, rev *workspace.WorkspaceRevision) {
+func (h *Handler) publishSiteWorkspaceBuild(ctx context.Context, tenantID uint64, reason string, rev *workspace.WorkspaceRevision) error {
 	if h.buildPublisher == nil {
-		return
+		return nil
 	}
 	if rev != nil {
-		h.buildPublisher.PublishBuild(
+		_, err := h.buildPublisher.PublishBuild(
 			ctx,
 			tenantID,
 			reason,
@@ -403,9 +403,10 @@ func (h *Handler) publishSiteWorkspaceBuild(ctx context.Context, tenantID uint64
 			build.WithBuildInputMode(build.BuildInputModeOverlay),
 			build.WithFullRebuild(),
 		)
-		return
+		return err
 	}
-	h.buildPublisher.PublishBuild(ctx, tenantID, reason, build.WithFullRebuild())
+	_, err := h.buildPublisher.PublishBuild(ctx, tenantID, reason, build.WithFullRebuild())
+	return err
 }
 
 // UpdateSite handles PUT /creator/site
@@ -450,7 +451,10 @@ func (h *Handler) UpdateSite(c *gin.Context) {
 	}
 
 	// Site meta changes affect global templates; trigger a full tenant rebuild.
-	h.publishSiteWorkspaceBuild(c.Request.Context(), tenant.ID, "site_update", rev)
+	if err := h.publishSiteWorkspaceBuild(c.Request.Context(), tenant.ID, "site_update", rev); err != nil {
+		response.InternalError(c, "触发站点构建失败: "+err.Error())
+		return
+	}
 
 	response.Success(c, updated)
 }
@@ -492,7 +496,10 @@ func (h *Handler) UpdateDesign(c *gin.Context) {
 	}
 
 	// Design changes (theme params/CSS) should be reflected on all pages.
-	h.publishSiteWorkspaceBuild(c.Request.Context(), tenant.ID, "design_update", rev)
+	if err := h.publishSiteWorkspaceBuild(c.Request.Context(), tenant.ID, "design_update", rev); err != nil {
+		response.InternalError(c, "触发站点构建失败: "+err.Error())
+		return
+	}
 
 	h.decorateTenantQuickAccess(updated)
 	response.Success(c, updated)
@@ -527,7 +534,10 @@ func (h *Handler) UpdateNavigation(c *gin.Context) {
 	}
 
 	// Navigation is rendered in shared header partials; rebuild all pages.
-	h.publishSiteWorkspaceBuild(c.Request.Context(), tenant.ID, "navigation_update", rev)
+	if err := h.publishSiteWorkspaceBuild(c.Request.Context(), tenant.ID, "navigation_update", rev); err != nil {
+		response.InternalError(c, "触发站点构建失败: "+err.Error())
+		return
+	}
 
 	h.decorateTenantQuickAccess(updated)
 	response.Success(c, updated)
@@ -559,7 +569,10 @@ func (h *Handler) UpdateMenus(c *gin.Context) {
 		response.InternalError(c, "回写 workspace 站点配置失败: "+err.Error())
 		return
 	}
-	h.publishSiteWorkspaceBuild(c.Request.Context(), tenant.ID, "menus_update", rev)
+	if err := h.publishSiteWorkspaceBuild(c.Request.Context(), tenant.ID, "menus_update", rev); err != nil {
+		response.InternalError(c, "触发站点构建失败: "+err.Error())
+		return
+	}
 	h.decorateTenantQuickAccess(updated)
 	response.Success(c, updated)
 }
@@ -593,7 +606,10 @@ func (h *Handler) UpdateSEO(c *gin.Context) {
 	}
 
 	// SEO fields are injected into page templates and metadata.
-	h.publishSiteWorkspaceBuild(c.Request.Context(), tenant.ID, "seo_update", rev)
+	if err := h.publishSiteWorkspaceBuild(c.Request.Context(), tenant.ID, "seo_update", rev); err != nil {
+		response.InternalError(c, "触发站点构建失败: "+err.Error())
+		return
+	}
 
 	h.decorateTenantQuickAccess(updated)
 	response.Success(c, updated)
@@ -653,7 +669,10 @@ func (h *Handler) UpdateLocalization(c *gin.Context) {
 		response.InternalError(c, "回写 workspace 站点配置失败: "+err.Error())
 		return
 	}
-	h.publishSiteWorkspaceBuild(c.Request.Context(), tenant.ID, "localization_update", rev)
+	if err := h.publishSiteWorkspaceBuild(c.Request.Context(), tenant.ID, "localization_update", rev); err != nil {
+		response.InternalError(c, "触发站点构建失败: "+err.Error())
+		return
+	}
 
 	loc, err := h.service.GetLocalization(c.Request.Context(), updated.ID)
 	if err != nil {
@@ -982,10 +1001,14 @@ func (h *Handler) ActivateTheme(c *gin.Context) {
 		}
 	}
 
-	// Trigger full rebuild after theme change
-	if h.buildPublisher != nil {
-		h.buildPublisher.PublishBuild(c.Request.Context(), tenant.ID, "theme_change",
-			build.WithFullRebuild())
+	rev, err := h.bindSiteWorkspaceRevision(c, tenant.ID)
+	if err != nil {
+		response.InternalError(c, "关联 workspace revision 失败: "+err.Error())
+		return
+	}
+	if err := h.publishSiteWorkspaceBuild(c.Request.Context(), tenant.ID, "theme_change", rev); err != nil {
+		response.InternalError(c, "触发主题构建失败: "+err.Error())
+		return
 	}
 
 	response.Success(c, updated)
@@ -2076,9 +2099,14 @@ func (h *Handler) AdminUpdateTenantTheme(c *gin.Context) {
 		}
 	}
 
-	// Theme changes should rebuild the full static site.
-	if h.buildPublisher != nil {
-		h.buildPublisher.PublishBuild(c.Request.Context(), tenantID, "theme_change", build.WithFullRebuild())
+	rev, err := h.bindSiteWorkspaceRevision(c, tenantID)
+	if err != nil {
+		response.InternalError(c, "关联 workspace revision 失败: "+err.Error())
+		return
+	}
+	if err := h.publishSiteWorkspaceBuild(c.Request.Context(), tenantID, "theme_change", rev); err != nil {
+		response.InternalError(c, "触发主题构建失败: "+err.Error())
+		return
 	}
 
 	response.Success(c, updated)
