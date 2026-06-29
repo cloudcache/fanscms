@@ -1179,6 +1179,101 @@ func TestImportOneEntryOverwriteSyncsTaxonomies(t *testing.T) {
 	}
 }
 
+func TestBackfillTaxonomiesFromArtifact(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:importer-taxonomy-backfill?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	mustCreateImporterExecutionSchema(t, db)
+
+	const tenantID uint64 = 22
+	const creatorID uint64 = 220
+	if err := db.Exec(`INSERT INTO tenants (id, creator_id, slug, name, plan, status, language, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+		tenantID, creatorID, "creator-backfill", "Creator Backfill", "free", "active", "zh").Error; err != nil {
+		t.Fatalf("seed tenant: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO contents (id, uuid, tenant_id, title, slug, author_id, type, status, render_mode, visibility, language, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+		902, "existing-backfill", tenantID, "Hello", "hello", creatorID, "post", "published", "static", "public", "zh", 1).Error; err != nil {
+		t.Fatalf("seed content: %v", err)
+	}
+
+	tmp := t.TempDir()
+	zipPath := filepath.Join(tmp, "content.zip")
+	if err := writeZip(zipPath, map[string]string{
+		"content/posts/_index.md": "---\ntitle: Posts\n---\n",
+		"content/posts/hello.md": `---
+title: "Hello"
+slug: "hello"
+tags: ["hugo", "cms"]
+---
+hello body
+`,
+	}); err != nil {
+		t.Fatalf("write zip: %v", err)
+	}
+	artifact := &ImportArtifact{
+		StoragePath:  zipPath,
+		OriginalName: "content.zip",
+		DetectedType: "hugo",
+	}
+	if err := db.Create(artifact).Error; err != nil {
+		t.Fatalf("seed artifact: %v", err)
+	}
+
+	svc := NewService(db, nil, nil, filepath.Join(tmp, "imports"), filepath.Join(tmp, "content"))
+	report, err := svc.BackfillTaxonomiesFromArtifact(context.Background(), TaxonomyBackfillOptions{
+		TenantID:   tenantID,
+		ArtifactID: artifact.ID,
+		DryRun:     true,
+	})
+	if err != nil {
+		t.Fatalf("dry-run backfill: %v", err)
+	}
+	if report.Changed != 1 || !report.DryRun {
+		t.Fatalf("unexpected dry-run report: %#v", report)
+	}
+	hasRelations, err := contentHasTaxonomyRelations(context.Background(), db, 902)
+	if err != nil {
+		t.Fatalf("check dry-run relations: %v", err)
+	}
+	if hasRelations {
+		t.Fatalf("dry-run should not persist taxonomy relations")
+	}
+
+	report, err = svc.BackfillTaxonomiesFromArtifact(context.Background(), TaxonomyBackfillOptions{
+		TenantID:   tenantID,
+		ArtifactID: artifact.ID,
+	})
+	if err != nil {
+		t.Fatalf("backfill: %v", err)
+	}
+	if report.Changed != 1 || report.Matched != 1 {
+		t.Fatalf("unexpected report: %#v", report)
+	}
+
+	var catCount int64
+	if err := db.Table("content_categories cc").
+		Joins("JOIN categories c ON c.id = cc.category_id").
+		Where("cc.content_id = ? AND c.slug = ? AND c.name = ?", 902, "posts", "Posts").
+		Count(&catCount).Error; err != nil {
+		t.Fatalf("count category: %v", err)
+	}
+	if catCount != 1 {
+		t.Fatalf("expected posts category relation, got %d", catCount)
+	}
+
+	var tagCount int64
+	if err := db.Table("content_tags ct").
+		Joins("JOIN tags t ON t.id = ct.tag_id").
+		Where("ct.content_id = ? AND t.slug IN ?", 902, []string{"hugo", "cms"}).
+		Count(&tagCount).Error; err != nil {
+		t.Fatalf("count tags: %v", err)
+	}
+	if tagCount != 2 {
+		t.Fatalf("expected two tag relations, got %d", tagCount)
+	}
+}
+
 func TestServiceExecute_FullSiteComplexWorkspacePreservesBaseAndQueuesBuild(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open("file:importer-fullsite-complex?mode=memory&cache=shared"), &gorm.Config{})
 	if err != nil {

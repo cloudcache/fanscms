@@ -1363,13 +1363,9 @@ func (s *Service) syncEntryTaxonomies(ctx context.Context, tx *gorm.DB, tenantID
 			if findErr != nil {
 				continue // non-fatal: skip this category
 			}
-			_ = tx.WithContext(ctx).
-				Table("content_categories").
-				Clauses(clause.OnConflict{DoNothing: true}).
-				Create(map[string]interface{}{
-					"content_id":  contentID,
-					"category_id": catID,
-				}).Error
+			if err := insertIgnoreRelation(ctx, tx, "content_categories", "content_id", contentID, "category_id", uint64(catID)); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -1383,16 +1379,34 @@ func (s *Service) syncEntryTaxonomies(ctx context.Context, tx *gorm.DB, tenantID
 			if findErr != nil {
 				continue // non-fatal
 			}
-			_ = tx.WithContext(ctx).
-				Table("content_tags").
-				Clauses(clause.OnConflict{DoNothing: true}).
-				Create(map[string]interface{}{
-					"content_id": contentID,
-					"tag_id":     tagID,
-				}).Error
+			if err := insertIgnoreRelation(ctx, tx, "content_tags", "content_id", contentID, "tag_id", uint64(tagID)); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
+}
+
+func insertIgnoreRelation(ctx context.Context, tx *gorm.DB, table, leftColumn string, leftValue uint64, rightColumn string, rightValue uint64) error {
+	switch tx.Dialector.Name() {
+	case "mysql":
+		return tx.WithContext(ctx).Exec(
+			fmt.Sprintf("INSERT IGNORE INTO %s (%s, %s) VALUES (?, ?)", table, leftColumn, rightColumn),
+			leftValue,
+			rightValue,
+		).Error
+	case "sqlite":
+		return tx.WithContext(ctx).Exec(
+			fmt.Sprintf("INSERT OR IGNORE INTO %s (%s, %s) VALUES (?, ?)", table, leftColumn, rightColumn),
+			leftValue,
+			rightValue,
+		).Error
+	default:
+		return tx.WithContext(ctx).Table(table).Create(map[string]interface{}{
+			leftColumn:  leftValue,
+			rightColumn: rightValue,
+		}).Error
+	}
 }
 
 func (s *Service) findContentBySlug(ctx context.Context, tx *gorm.DB, tenantID uint64, slug string) (*contentRow, error) {
