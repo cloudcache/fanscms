@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/go-git/go-git/v5/plumbing"
@@ -559,9 +560,19 @@ func (e *Executor) atomicSwap(slug string, buildOutputRoot string) error {
 		return fmt.Errorf("mkdir output base: %w", err)
 	}
 
+	unlock, err := e.lockOutputSwap(slug)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	// Clean up any leftover staging/old dirs
-	os.RemoveAll(stagingDir)
-	os.RemoveAll(oldDir)
+	if err := os.RemoveAll(stagingDir); err != nil {
+		return fmt.Errorf("clean staging dir: %w", err)
+	}
+	if err := os.RemoveAll(oldDir); err != nil {
+		return fmt.Errorf("clean old dir: %w", err)
+	}
 
 	// Move build output to staging.
 	// Some build paths already include tenant slug (e.g. _output/@platform),
@@ -599,6 +610,22 @@ func (e *Executor) atomicSwap(slug string, buildOutputRoot string) error {
 	// Clean up old
 	os.RemoveAll(oldDir)
 	return nil
+}
+
+func (e *Executor) lockOutputSwap(slug string) (func(), error) {
+	lockPath := filepath.Join(e.outputBase, ".@"+slug+".publish.lock")
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, fmt.Errorf("open output swap lock: %w", err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("lock output swap: %w", err)
+	}
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+	}, nil
 }
 
 func (e *Executor) resolveBuildOutputDir(buildOutputRoot, slug string) (string, error) {

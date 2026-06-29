@@ -1,6 +1,8 @@
 package build
 
 import (
+	"os"
+	"path/filepath"
 	"time"
 
 	"cms/internal/render"
@@ -64,6 +66,46 @@ func TestShouldBypassCheckout(t *testing.T) {
 				t.Fatalf("shouldBypassCheckout() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestAtomicSwapCleansExistingOldDir(t *testing.T) {
+	root := t.TempDir()
+	outputBase := filepath.Join(root, "public")
+	buildRoot := filepath.Join(root, "build")
+	newOutput := filepath.Join(buildRoot, "_output", "@admin")
+	liveDir := filepath.Join(outputBase, "@admin")
+	oldDir := liveDir + ".old"
+
+	for _, dir := range []string{newOutput, liveDir, oldDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(newOutput, "index.html"), []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(liveDir, "index.html"), []byte("live"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldDir, "index.html"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	exec := &Executor{outputBase: outputBase}
+	if err := exec.atomicSwap("admin", buildRoot); err != nil {
+		t.Fatalf("atomicSwap: %v", err)
+	}
+
+	body, err := os.ReadFile(filepath.Join(liveDir, "index.html"))
+	if err != nil {
+		t.Fatalf("read live output: %v", err)
+	}
+	if string(body) != "new" {
+		t.Fatalf("live output = %q, want new", body)
+	}
+	if _, err := os.Stat(oldDir); !os.IsNotExist(err) {
+		t.Fatalf("old dir should be removed after swap, stat err=%v", err)
 	}
 }
 
