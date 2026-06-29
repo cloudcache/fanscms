@@ -166,7 +166,7 @@ func (f *BuildFramework) writeAccessArtifacts(req FrameworkBuildRequest, plan *B
 		case "content":
 			templateOrigin = resolver.resolveContent(route.Layout, route.SectionPath, "")
 		case "system":
-			templateOrigin = resolver.resolveHome()
+			templateOrigin = resolver.resolveHome(route.Layout)
 		}
 		if templateOrigin == "" {
 			templateOrigin = inferTemplateOrigin(themeName)

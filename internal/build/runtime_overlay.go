@@ -136,6 +136,7 @@ func (f *BuildFramework) buildContractDocuments(req FrameworkBuildRequest, plan 
 	}
 	routes := make([]routeEntry, 0, estimatedContentCount+1+len(defaultReservedRoutes))
 	rules := make([]accessRuleRecord, 0, estimatedContentCount+1+len(defaultReservedRoutes))
+	homeLayout := workspaceHomeLayout(plan)
 
 	homeRuleID := routeRuleID(0, defaultLanguage(req.TenantCfg), "/")
 	routes = append(routes, routeEntry{
@@ -148,6 +149,7 @@ func (f *BuildFramework) buildContractDocuments(req FrameworkBuildRequest, plan 
 		RedirectFrom:   []string{},
 		Public:         true,
 		Protected:      false,
+		Layout:         homeLayout,
 		PublicPath:     filepath.ToSlash(filepath.Join("public", "index.html")),
 		TemplateOrigin: templateOrigin,
 	})

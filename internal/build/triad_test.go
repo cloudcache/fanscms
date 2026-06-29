@@ -72,6 +72,33 @@ func TestCanRenderKind(t *testing.T) {
 	}
 }
 
+func TestTemplateOriginResolverHomeHonorsExplicitLayoutBeforeRuntimeFallback(t *testing.T) {
+	resolver := templateOriginResolver{
+		activeLayouts:  layoutSet("home.html"),
+		runtimeLayouts: layoutSet("index.html"),
+	}
+	hit := resolver.inspectHome("home")
+	if hit.Origin != "active_theme" {
+		t.Fatalf("Origin = %q, want active_theme", hit.Origin)
+	}
+	if hit.HitPath != "home.html" {
+		t.Fatalf("HitPath = %q, want home.html", hit.HitPath)
+	}
+}
+
+func TestTemplateOriginResolverHomeFallsBackOnlyWhenThemeHomeMissing(t *testing.T) {
+	resolver := templateOriginResolver{
+		runtimeLayouts: layoutSet("index.html"),
+	}
+	hit := resolver.inspectHome("home")
+	if hit.Origin != "cms_runtime" {
+		t.Fatalf("Origin = %q, want cms_runtime", hit.Origin)
+	}
+	if hit.HitPath != "index.html" {
+		t.Fatalf("HitPath = %q, want index.html", hit.HitPath)
+	}
+}
+
 func TestValidateMenuTriad_AllReachable(t *testing.T) {
 	menus := map[string]map[string][]MenuItem{
 		"zh": {"main": {

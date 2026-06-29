@@ -95,6 +95,45 @@ func TestBuildContractDocumentsPrefersWorkspaceContentScan(t *testing.T) {
 	}
 }
 
+func TestBuildContractDocumentsReadsWorkspaceHomeLayout(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	plan := &BuildWorkspacePlan{
+		BuildInputMode:   BuildInputModeOverlay,
+		BaseSourceDir:    filepath.Join(root, "base"),
+		OverlaySourceDir: filepath.Join(root, "overlay"),
+	}
+	if err := writeFrontMatter(filepath.Join(plan.BaseSourceDir, "content", "_index.md"), map[string]interface{}{
+		"title":  "Base Home",
+		"layout": "base-home",
+	}, "base"); err != nil {
+		t.Fatalf("write base home: %v", err)
+	}
+	if err := writeFrontMatter(filepath.Join(plan.OverlaySourceDir, "content", "_index.md"), map[string]interface{}{
+		"title":  "Overlay Home",
+		"layout": "home",
+	}, "overlay"); err != nil {
+		t.Fatalf("write overlay home: %v", err)
+	}
+
+	framework := NewBuildFramework(FrameworkConfig{})
+	routesDoc, _, err := framework.buildContractDocuments(FrameworkBuildRequest{}, plan, nil)
+	if err != nil {
+		t.Fatalf("buildContractDocuments: %v", err)
+	}
+
+	for _, route := range routesDoc.Routes {
+		if route.RoutePath == "/" && route.RouteKind == "system" {
+			if route.Layout != "home" {
+				t.Fatalf("home route layout = %q, want home", route.Layout)
+			}
+			return
+		}
+	}
+	t.Fatalf("home system route not found")
+}
+
 func TestBuildContractDocumentsScansBaseAndOverlaySources(t *testing.T) {
 	t.Parallel()
 

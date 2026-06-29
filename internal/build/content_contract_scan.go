@@ -108,6 +108,32 @@ func workspaceContractScanFailure(plan *BuildWorkspacePlan, contentCount int) er
 	return fmt.Errorf("workspace contract scan found no content files under source/base or source/overlay for %d exported content records", contentCount)
 }
 
+func workspaceHomeLayout(plan *BuildWorkspacePlan) string {
+	if plan == nil {
+		return ""
+	}
+	layout := ""
+	for _, contentRoot := range []string{
+		filepath.Join(strings.TrimSpace(plan.BaseSourceDir), "content"),
+		filepath.Join(strings.TrimSpace(plan.OverlaySourceDir), "content"),
+	} {
+		if strings.TrimSpace(contentRoot) == "" {
+			continue
+		}
+		for _, name := range []string{"_index.md", "index.md"} {
+			raw, err := os.ReadFile(filepath.Join(contentRoot, name))
+			if err != nil {
+				continue
+			}
+			meta, _ := parseContentContractFrontMatter(string(raw))
+			if value := strings.TrimSpace(toStringValue(meta["layout"])); value != "" {
+				layout = value
+			}
+		}
+	}
+	return layout
+}
+
 func (f *BuildFramework) buildScannedContentContract(req FrameworkBuildRequest, relPath string, meta map[string]interface{}, body string) scannedContentContract {
 	relPath = filepath.ToSlash(strings.TrimSpace(relPath))
 	dir := filepath.ToSlash(filepath.Dir(relPath))

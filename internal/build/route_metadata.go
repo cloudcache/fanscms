@@ -64,16 +64,16 @@ func newTemplateOriginResolver(materializedDir string) templateOriginResolver {
 	}
 }
 
-func (r templateOriginResolver) resolveHome() string {
-	return r.resolve(layoutCandidatesForKind(urlKindHome)...)
+func (r templateOriginResolver) resolveHome(layout string) string {
+	return r.resolve(homeLayoutCandidates(layout)...)
 }
 
 func (r templateOriginResolver) resolveContent(layout, section, contentType string) string {
 	return r.resolve(contentLayoutCandidates(layout, section, contentType)...)
 }
 
-func (r templateOriginResolver) inspectHome() templateHit {
-	return r.inspect(layoutCandidatesForKind(urlKindHome)...)
+func (r templateOriginResolver) inspectHome(layout string) templateHit {
+	return r.inspect(homeLayoutCandidates(layout)...)
 }
 
 func (r templateOriginResolver) inspectContent(layout, section, contentType string) templateHit {
@@ -167,7 +167,7 @@ func contentLayoutCandidates(layout, section, contentType string) []string {
 func layoutCandidatesForKind(kind urlKind) []string {
 	switch kind {
 	case urlKindHome:
-		return []string{"index.html", "_default/home.html", "_default/list.html", "_default/baseof.html"}
+		return homeLayoutCandidates("")
 	case urlKindSection:
 		return []string{"_default/list.html", "_default/section.html"}
 	case urlKindTaxonomy:
@@ -179,6 +179,22 @@ func layoutCandidatesForKind(kind urlKind) []string {
 	default:
 		return nil
 	}
+}
+
+func homeLayoutCandidates(layout string) []string {
+	candidates := make([]string, 0, 8)
+	if layout = strings.TrimSpace(layout); layout != "" {
+		name := layout + ".html"
+		candidates = append(candidates, name, filepath.ToSlash(filepath.Join("_default", name)))
+	}
+	candidates = append(candidates,
+		"index.html",
+		"home.html",
+		"_default/home.html",
+		"_default/list.html",
+		"_default/baseof.html",
+	)
+	return uniqueStrings(candidates)
 }
 
 func uniqueStrings(in []string) []string {
@@ -210,7 +226,7 @@ func buildRouteMetadata(plan *BuildWorkspacePlan, routesDoc routesDocument, acce
 		case "content":
 			hit = resolver.inspectContent(route.Layout, route.SectionPath, "")
 		case "system":
-			hit = resolver.inspectHome()
+			hit = resolver.inspectHome(route.Layout)
 		}
 		templateOrigin := route.TemplateOrigin
 		if templateOrigin == "" {
