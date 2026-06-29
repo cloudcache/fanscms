@@ -698,6 +698,16 @@ const runtimeThemeIndexLayout = `{{ define "main" }}
 <section class="cms-runtime-home">
   <header><h1>{{ .Site.Title }}</h1></header>
   <div class="cms-runtime-body">{{ .Content }}</div>
+  {{ $pages := where (where site.RegularPages "Type" "in" (slice "post" "article" "posts" "articles")) "Draft" false }}
+  {{ if not $pages }}{{ $pages = where site.RegularPages "Draft" false }}{{ end }}
+  {{ if $pages }}
+  {{ $paginator := .Paginate ($pages.ByDate.Reverse) 12 }}
+  <ul>
+    {{ range $paginator.Pages }}
+      <li><a href="{{ .RelPermalink }}">{{ .Title }}</a></li>
+    {{ end }}
+  </ul>
+  {{ end }}
 </section>
 {{ end }}`
 

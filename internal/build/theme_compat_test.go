@@ -260,6 +260,65 @@ func TestPatchThemeCompat_PagerNumberAndGetPageRootPath(t *testing.T) {
 	}
 }
 
+func TestPatchThemeCompat_PangDisablesRootIndex(t *testing.T) {
+	workDir := t.TempDir()
+	layoutsDir := filepath.Join(workDir, "themes", "pang", "layouts")
+	if err := os.MkdirAll(layoutsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(layoutsDir, "index.html"), []byte(`{{ define "main" }}pang home{{ end }}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(layoutsDir, "list.html"), []byte(`{{ define "main" }}list{{ end }}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := PatchThemeCompat(PatchThemeCompatOptions{
+		WorkDir:   workDir,
+		ThemeName: "pang",
+	})
+	if err != nil {
+		t.Fatalf("PatchThemeCompat: %v", err)
+	}
+	if len(report.PatchesApplied) != 1 {
+		t.Fatalf("PatchesApplied = %d, want 1", len(report.PatchesApplied))
+	}
+	if report.PatchesApplied[0].PatchID != "pang-disable-root-index" {
+		t.Fatalf("PatchID = %q, want pang-disable-root-index", report.PatchesApplied[0].PatchID)
+	}
+	if _, err := os.Stat(filepath.Join(layoutsDir, "index.html")); !os.IsNotExist(err) {
+		t.Fatalf("pang index.html should be disabled, stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(layoutsDir, "index.html.cms-disabled")); err != nil {
+		t.Fatalf("disabled pang index missing: %v", err)
+	}
+}
+
+func TestPatchThemeCompat_DoesNotDisableOtherThemeRootIndex(t *testing.T) {
+	workDir := t.TempDir()
+	layoutsDir := filepath.Join(workDir, "themes", "other", "layouts")
+	if err := os.MkdirAll(layoutsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(layoutsDir, "index.html"), []byte(`{{ define "main" }}theme home{{ end }}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := PatchThemeCompat(PatchThemeCompatOptions{
+		WorkDir:   workDir,
+		ThemeName: "other",
+	})
+	if err != nil {
+		t.Fatalf("PatchThemeCompat: %v", err)
+	}
+	if len(report.PatchesApplied) != 0 {
+		t.Fatalf("PatchesApplied = %d, want 0", len(report.PatchesApplied))
+	}
+	if _, err := os.Stat(filepath.Join(layoutsDir, "index.html")); err != nil {
+		t.Fatalf("other theme index should remain: %v", err)
+	}
+}
+
 func TestPatchThemeCompat_PlatformDocsFixture(t *testing.T) {
 	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
