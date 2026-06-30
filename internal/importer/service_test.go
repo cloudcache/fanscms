@@ -96,6 +96,49 @@ hello en
 	}
 }
 
+func TestParseHugoArchive_PreservesFrontMatterTypeAndSingularTaxonomies(t *testing.T) {
+	tmp := t.TempDir()
+	zipPath := filepath.Join(tmp, "hugo.zip")
+	if err := writeZip(zipPath, map[string]string{
+		"content/status/bgp/index.md": `---
+title: "BGP"
+type: "status"
+layout: "network"
+category: "动态"
+tag: "BGP"
+weight: -200
+---
+network body
+`,
+	}); err != nil {
+		t.Fatalf("write zip: %v", err)
+	}
+
+	got, err := parseImportArtifact("hugo", zipPath)
+	if err != nil {
+		t.Fatalf("parseImportArtifact(hugo) error: %v", err)
+	}
+	if len(got.Entries) != 1 {
+		t.Fatalf("entries = %d, want 1", len(got.Entries))
+	}
+	entry := got.Entries[0]
+	if entry.Type != "status" {
+		t.Fatalf("type = %q, want status", entry.Type)
+	}
+	if entry.Layout != "network" {
+		t.Fatalf("layout = %q, want network", entry.Layout)
+	}
+	if strings.Join(entry.Categories, ",") != "动态" {
+		t.Fatalf("categories = %#v, want 动态", entry.Categories)
+	}
+	if strings.Join(entry.FrontMatterTags, ",") != "BGP" {
+		t.Fatalf("tags = %#v, want BGP", entry.FrontMatterTags)
+	}
+	if !strings.Contains(entry.MetaJSON, `"weight":-200`) {
+		t.Fatalf("expected weight in meta_json, got %s", entry.MetaJSON)
+	}
+}
+
 func TestParseHugoArchive_CapturesWorkspaceRoots(t *testing.T) {
 	tmp := t.TempDir()
 	zipPath := filepath.Join(tmp, "workspace.zip")

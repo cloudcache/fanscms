@@ -516,7 +516,7 @@ func parseHugoContentFile(path string, raw string) (importEntry, bool) {
 	if getMetaBool(meta, "draft") || strings.ToLower(getMetaString(meta, "status")) == "draft" {
 		status = "draft"
 	}
-	typ := inferContentTypeFromPath(path)
+	typ := pickFirstNonEmpty(getMetaString(meta, "type"), inferContentTypeFromPath(path))
 	publishedAt := parseFlexibleTime(getMetaString(meta, "date"))
 	if publishedAt == nil {
 		publishedAt = parseFlexibleTime(getMetaString(meta, "publishDate"))
@@ -553,8 +553,14 @@ func parseHugoContentFile(path string, raw string) (importEntry, bool) {
 	}
 
 	// Extract categories and tags from front matter.
-	fmCategories := extractFrontMatterList(meta, "categories")
-	fmTags := extractFrontMatterList(meta, "tags")
+	fmCategories := mergeFrontMatterLists(
+		extractFrontMatterList(meta, "categories"),
+		extractFrontMatterList(meta, "category"),
+	)
+	fmTags := mergeFrontMatterLists(
+		extractFrontMatterList(meta, "tags"),
+		extractFrontMatterList(meta, "tag"),
+	)
 
 	// If no front matter categories but we have a section, use the section
 	// as an implicit category — this preserves the Hugo convention where
@@ -1097,7 +1103,7 @@ func extractHugoSection(path string) string {
 // extractFrontMatterList extracts a string slice from front matter.
 // Handles both []interface{} and []string representations.
 func extractFrontMatterList(meta map[string]interface{}, key string) []string {
-	val, ok := meta[key]
+	val, ok := getMetaValue(meta, key)
 	if !ok {
 		return nil
 	}
@@ -1119,6 +1125,26 @@ func extractFrontMatterList(meta map[string]interface{}, key string) []string {
 		}
 	}
 	return nil
+}
+
+func mergeFrontMatterLists(lists ...[]string) []string {
+	seen := map[string]struct{}{}
+	var out []string
+	for _, list := range lists {
+		for _, item := range list {
+			item = strings.TrimSpace(item)
+			if item == "" {
+				continue
+			}
+			key := strings.ToLower(item)
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, item)
+		}
+	}
+	return out
 }
 
 func detectLanguageFromHugoPath(path string) string {
@@ -1171,12 +1197,19 @@ func parseFlexibleTime(s string) *time.Time {
 }
 
 func getMetaString(meta map[string]interface{}, key string) string {
-	for k, v := range meta {
-		if strings.EqualFold(strings.TrimSpace(k), key) {
-			return strings.TrimSpace(fmt.Sprintf("%v", v))
-		}
+	if v, ok := getMetaValue(meta, key); ok {
+		return strings.TrimSpace(fmt.Sprintf("%v", v))
 	}
 	return ""
+}
+
+func getMetaValue(meta map[string]interface{}, key string) (interface{}, bool) {
+	for k, v := range meta {
+		if strings.EqualFold(strings.TrimSpace(k), key) {
+			return v, true
+		}
+	}
+	return nil, false
 }
 
 func getMetaBool(meta map[string]interface{}, key string) bool {
