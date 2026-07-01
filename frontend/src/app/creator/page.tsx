@@ -10,10 +10,11 @@ import {
   FileText,
   Eye,
   Heart,
+  Image as ImageIcon,
+  MessageSquareText,
   Users,
   PenLine,
-  Wallet,
-  BarChart3,
+  Video,
   ArrowRight,
   CheckCircle2,
   XCircle,
@@ -62,6 +63,45 @@ const STAT_CONFIGS = [
   { key: 'follower_count' as const, label: '粉丝数', icon: Users, bg: 'bg-purple-50', iconColor: 'text-purple-600' },
 ];
 
+const COMPOSE_ACTIONS = [
+  {
+    href: '/creator/contents/new/article',
+    label: '写文章',
+    description: '激扬文字，精彩故事',
+    icon: PenLine,
+    className: 'border-primary bg-primary text-white hover:bg-primary-hover',
+    iconClassName: 'bg-white/15 text-white',
+    descriptionClassName: 'text-white/75',
+  },
+  {
+    href: '/creator/contents/new/post',
+    label: '发帖子',
+    description: '奇思妙想，生活点滴',
+    icon: MessageSquareText,
+    className: 'border-sky-200 bg-sky-50 text-sky-900 hover:border-sky-300 hover:bg-sky-100',
+    iconClassName: 'bg-sky-100 text-sky-700',
+    descriptionClassName: 'text-sky-700/75',
+  },
+  {
+    href: '/creator/contents/new/photo',
+    label: '晒照片',
+    description: '良辰美景，佳人丽质',
+    icon: ImageIcon,
+    className: 'border-rose-200 bg-rose-50 text-rose-900 hover:border-rose-300 hover:bg-rose-100',
+    iconClassName: 'bg-rose-100 text-rose-700',
+    descriptionClassName: 'text-rose-700/75',
+  },
+  {
+    href: '/creator/contents/new/video',
+    label: '拍视频',
+    description: '动感生活，时尚节奏',
+    icon: Video,
+    className: 'border-violet-200 bg-violet-50 text-violet-900 hover:border-violet-300 hover:bg-violet-100',
+    iconClassName: 'bg-violet-100 text-violet-700',
+    descriptionClassName: 'text-violet-700/75',
+  },
+];
+
 export default function CreatorDashboardPage() {
   const { user } = useAuth();
   const [dashboard, setDashboard] = useState<CreatorDashboard | null>(null);
@@ -99,21 +139,45 @@ export default function CreatorDashboardPage() {
     <div className="max-w-5xl space-y-8">
 
       {/* Greeting */}
-      <div className="flex items-center justify-between">
+      <div>
         <div>
           <h1 className="text-2xl font-bold text-text">
             你好，{user?.display_name || user?.username || '创作者'}
           </h1>
           <p className="text-text-muted text-sm mt-1">{today}</p>
         </div>
-        {/* Primary CTA */}
-        <Link
-          href="/creator/contents/new"
-          className="hidden sm:inline-flex items-center gap-2 px-5 py-2.5 bg-primary text-white text-sm font-semibold rounded-lg hover:bg-primary-hover transition-colors shadow-sm"
-        >
-          <PenLine size={16} />
-          写文章
-        </Link>
+      </div>
+
+      <div className="rounded-xl border border-border bg-white p-4 shadow-sm">
+        <div className="mb-4 flex items-center justify-between gap-3">
+          <h2 className="text-base font-semibold text-text">开始创作</h2>
+          <Link href="/creator/contents" className="text-sm font-medium text-primary hover:text-primary-hover">
+            全部内容
+          </Link>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {COMPOSE_ACTIONS.map((action) => {
+            const Icon = action.icon;
+            return (
+              <Link
+                key={action.href}
+                href={action.href}
+                className={`group flex min-h-32 flex-col justify-between rounded-xl border p-4 transition-all hover:-translate-y-0.5 hover:shadow-md ${action.className}`}
+              >
+                <div className={`flex h-11 w-11 items-center justify-center rounded-lg ${action.iconClassName}`}>
+                  <Icon size={22} strokeWidth={2.2} />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-xl font-bold">{action.label}</span>
+                    <ArrowRight size={18} className="opacity-45 transition-transform group-hover:translate-x-0.5 group-hover:opacity-80" />
+                  </div>
+                  <p className={`mt-1 text-sm ${action.descriptionClassName}`}>{action.description}</p>
+                </div>
+              </Link>
+            );
+          })}
+        </div>
       </div>
 
       {/* Stat Cards */}
@@ -192,85 +256,6 @@ export default function CreatorDashboardPage() {
         </Link>
       )}
 
-      {/* Three-line shortcut cards */}
-      <div className="grid sm:grid-cols-3 gap-4">
-        {/* 发布闭环: 写 → 设元数据 → 发布 → 看到站点 */}
-        <div className="bg-white rounded-xl border border-border p-5 space-y-3">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-primary/10 flex items-center justify-center">
-              <PenLine size={16} className="text-primary" />
-            </div>
-            <span className="text-sm font-semibold text-text">发布中心</span>
-          </div>
-          <div className="space-y-1.5 text-sm">
-            <Link href="/creator/contents/new" className="flex items-center justify-between text-text-secondary hover:text-primary transition-colors group py-0.5">
-              <span>写新文章</span>
-              <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
-            </Link>
-            <Link href="/creator/contents" className="flex items-center justify-between text-text-secondary hover:text-primary transition-colors group py-0.5">
-              <span>全部内容</span>
-              <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
-            </Link>
-            <Link href="/creator/taxonomy" className="flex items-center justify-between text-text-secondary hover:text-primary transition-colors group py-0.5">
-              <span>分类与标签</span>
-              <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
-            </Link>
-            <Link href="/creator/imports" className="flex items-center justify-between text-text-secondary hover:text-primary transition-colors group py-0.5">
-              <span>内容导入</span>
-              <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
-            </Link>
-          </div>
-        </div>
-
-        {/* 变现 */}
-        <div className="bg-white rounded-xl border border-border p-5 space-y-3">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-green-50 flex items-center justify-center">
-              <Wallet size={16} className="text-green-600" />
-            </div>
-            <span className="text-sm font-semibold text-text">变现中心</span>
-          </div>
-          <div className="space-y-1.5 text-sm">
-            <Link href="/creator/visitor-plans" className="flex items-center justify-between text-text-secondary hover:text-primary transition-colors group py-0.5">
-              <span>订阅方案</span>
-              <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
-            </Link>
-            <Link href="/creator/earnings" className="flex items-center justify-between text-text-secondary hover:text-primary transition-colors group py-0.5">
-              <span>收益中心</span>
-              <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
-            </Link>
-            <Link href="/creator/settings/payment" className="flex items-center justify-between text-text-secondary hover:text-primary transition-colors group py-0.5">
-              <span>收款设置</span>
-              <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
-            </Link>
-          </div>
-        </div>
-
-        {/* 成长闭环: 看流量数据 → SEO 优化 → 套餐升级 → 解锁更多能力 */}
-        <div className="bg-white rounded-xl border border-border p-5 space-y-3">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-purple-50 flex items-center justify-center">
-              <BarChart3 size={16} className="text-purple-600" />
-            </div>
-            <span className="text-sm font-semibold text-text">成长中心</span>
-          </div>
-          <div className="space-y-1.5 text-sm">
-            <Link href="/creator/stats" className="flex items-center justify-between text-text-secondary hover:text-primary transition-colors group py-0.5">
-              <span>数据中心</span>
-              <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
-            </Link>
-            <Link href="/creator/settings/seo" className="flex items-center justify-between text-text-secondary hover:text-primary transition-colors group py-0.5">
-              <span>SEO 优化</span>
-              <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
-            </Link>
-            <Link href="/creator/settings/billing" className="flex items-center justify-between text-text-secondary hover:text-primary transition-colors group py-0.5">
-              <span>套餐管理</span>
-              <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
-            </Link>
-          </div>
-        </div>
-      </div>
-
       {/* Recent contents */}
       {loading ? (
         <div className="bg-white rounded-xl border border-border animate-pulse">
@@ -316,7 +301,7 @@ export default function CreatorDashboardPage() {
                 <FileText size={32} className="mx-auto text-text-muted mb-2" />
                 <p className="text-sm text-text-muted">还没有创作内容</p>
                 <Link
-                  href="/creator/contents/new"
+                  href="/creator/contents/new/article"
                   className="text-sm text-primary hover:underline mt-1 inline-block"
                 >
                   开始写作

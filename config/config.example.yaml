@@ -32,8 +32,8 @@ content_file:
   base_path: ./content-files
 
 media:
-  max_image_size: 10485760       # 10MB
-  max_video_size: 524288000      # 500MB
+  max_image_size: 209715200      # 200MB
+  max_video_size: 209715200      # 200MB
   allowed_image_types:
     - image/jpeg
     - image/png

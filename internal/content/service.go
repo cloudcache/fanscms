@@ -2,11 +2,14 @@ package content
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 
+	"cms/internal/media"
 	"cms/internal/moderation"
 	"cms/pkg/utils"
 
@@ -16,6 +19,24 @@ import (
 
 // ErrModerationRequired is returned when content is redirected to review.
 var ErrModerationRequired = errors.New("内容已提交审核，等待管理员审批")
+
+const (
+	ContentKindArticle  = "article"
+	ContentKindTextPost = "text_post"
+	ContentKindPhoto    = "photo"
+	ContentKindVideo    = "video"
+	MaxTextPostRunes    = 280
+)
+
+type ComposeContentRequest struct {
+	Action     string   `json:"action" binding:"required,oneof=text_post photo video"`
+	Title      string   `json:"title"`
+	Body       string   `json:"body"`
+	MediaIDs   []string `json:"media_ids"`
+	Status     string   `json:"status" binding:"omitempty,oneof=draft published"`
+	Visibility string   `json:"visibility"`
+	Language   string   `json:"language"`
+}
 
 // Allowed status transitions (state machine).
 var allowedTransitions = map[string][]string{
@@ -110,7 +131,14 @@ func (s *ContentService) List(params ContentListParams) ([]Content, int64, error
 	if params.PerPage < 1 || params.PerPage > 100 {
 		params.PerPage = 20
 	}
-	return s.repo.List(params)
+	items, total, err := s.repo.List(params)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := s.AttachContentMedia(context.Background(), items); err != nil {
+		return nil, 0, err
+	}
+	return items, total, nil
 }
 
 // Create creates a new content item.
@@ -138,19 +166,21 @@ func (s *ContentService) Create(req CreateContentRequest, authorID uint64, tenan
 	if visibility == "" {
 		visibility = "public"
 	}
+	contentKind := normalizeContentKind(req.ContentKind)
 
 	content := &Content{
-		UUID:       uuid.New().String(),
-		TenantID:   tenantID,
-		Title:      req.Title,
-		Slug:       uniqueSlug,
-		AuthorID:   authorID,
-		Type:       req.Type,
-		Status:     "draft",
-		RenderMode: renderMode,
-		Language:   language,
-		Visibility: visibility,
-		Version:    1,
+		UUID:        uuid.New().String(),
+		TenantID:    tenantID,
+		Title:       req.Title,
+		Slug:        uniqueSlug,
+		AuthorID:    authorID,
+		Type:        req.Type,
+		ContentKind: contentKind,
+		Status:      "draft",
+		RenderMode:  renderMode,
+		Language:    language,
+		Visibility:  visibility,
+		Version:     1,
 	}
 
 	if req.Excerpt != "" {
@@ -171,9 +201,18 @@ func (s *ContentService) Create(req CreateContentRequest, authorID uint64, tenan
 		raw := string(req.PricingRule)
 		content.PricingRule = &raw
 	}
+	if len(req.MetaJSON) > 0 {
+		raw := string(req.MetaJSON)
+		content.MetaJSON = &raw
+	}
 
 	if err := s.repo.Create(content); err != nil {
 		return nil, fmt.Errorf("failed to create content: %w", err)
+	}
+	if len(req.MediaIDs) > 0 {
+		if err := s.SetContentMedia(context.Background(), tenantID, content.ID, req.MediaIDs, "body"); err != nil {
+			return nil, fmt.Errorf("failed to set media: %w", err)
+		}
 	}
 
 	// Set category and tag relations.
@@ -191,14 +230,162 @@ func (s *ContentService) Create(req CreateContentRequest, authorID uint64, tenan
 	return content, nil
 }
 
+func (s *ContentService) Compose(ctx context.Context, req ComposeContentRequest, authorID, tenantID uint64) (*Content, string, error) {
+	if err := s.validateComposeRequest(ctx, req, tenantID); err != nil {
+		return nil, "", err
+	}
+	mediaItems, err := s.mediaByUUIDs(ctx, tenantID, req.MediaIDs)
+	if err != nil {
+		return nil, "", err
+	}
+	kind := composeActionToContentKind(req.Action)
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		switch req.Action {
+		case ContentKindTextPost:
+			title = firstTextLine(req.Body, "未命名帖子")
+		case ContentKindPhoto:
+			title = "新照片"
+		case ContentKindVideo:
+			title = "新视频"
+		}
+	}
+	meta := map[string]interface{}{"composer_action": req.Action}
+	metaJSON, _ := json.Marshal(meta)
+	ct, err := s.Create(CreateContentRequest{
+		Title:       title,
+		Type:        "post",
+		ContentKind: kind,
+		Visibility:  firstNonEmpty(req.Visibility, "public"),
+		Language:    req.Language,
+		MetaJSON:    metaJSON,
+	}, authorID, tenantID)
+	if err != nil {
+		return nil, "", err
+	}
+	role := "body"
+	switch req.Action {
+	case ContentKindPhoto:
+		role = "gallery"
+	case ContentKindVideo:
+		role = "video"
+	}
+	if len(req.MediaIDs) > 0 {
+		if err := s.SetContentMedia(ctx, tenantID, ct.ID, req.MediaIDs, role); err != nil {
+			return nil, "", err
+		}
+	}
+	return ct, s.renderComposeMarkdown(req, mediaItems), nil
+}
+
+func (s *ContentService) validateComposeRequest(ctx context.Context, req ComposeContentRequest, tenantID uint64) error {
+	switch req.Action {
+	case ContentKindTextPost:
+		if strings.TrimSpace(req.Body) == "" {
+			return errors.New("帖子内容不能为空")
+		}
+		if len([]rune(stripTextPostMediaSyntax(req.Body))) > MaxTextPostRunes {
+			return fmt.Errorf("帖子不能超过 %d 字", MaxTextPostRunes)
+		}
+	case ContentKindPhoto:
+		if len(req.MediaIDs) == 0 {
+			return errors.New("晒照片至少需要上传一张图片")
+		}
+	case ContentKindVideo:
+		if len(req.MediaIDs) != 1 {
+			return errors.New("拍视频需要且只能选择一个视频文件")
+		}
+	default:
+		return errors.New("不支持的发布类型")
+	}
+	if len(req.MediaIDs) == 0 {
+		return nil
+	}
+	items, err := s.mediaByUUIDs(ctx, tenantID, req.MediaIDs)
+	if err != nil {
+		return err
+	}
+	if len(items) != len(req.MediaIDs) {
+		return errors.New("部分媒体文件不存在")
+	}
+	for _, item := range items {
+		switch req.Action {
+		case ContentKindPhoto:
+			if !strings.HasPrefix(item.MimeType, "image/") {
+				return errors.New("晒照片只能选择图片文件")
+			}
+		case ContentKindVideo:
+			if !strings.HasPrefix(item.MimeType, "video/") {
+				return errors.New("拍视频只能选择视频文件")
+			}
+		}
+	}
+	return nil
+}
+
+func (s *ContentService) renderComposeMarkdown(req ComposeContentRequest, mediaItems []media.Media) string {
+	body := strings.TrimSpace(req.Body)
+	switch req.Action {
+	case ContentKindTextPost:
+		return body + "\n"
+	case ContentKindPhoto:
+		var b strings.Builder
+		if body != "" {
+			b.WriteString(body)
+			b.WriteString("\n\n")
+		}
+		if len(mediaItems) == 1 {
+			b.WriteString(fmt.Sprintf("![%s](%s)\n", markdownAlt(mediaItems[0]), mediaURL(mediaItems[0])))
+			return b.String()
+		}
+		b.WriteString("{{< gallery columns=\"3\" >}}\n")
+		for _, item := range mediaItems {
+			b.WriteString(fmt.Sprintf("![%s](%s)\n", markdownAlt(item), mediaURL(item)))
+		}
+		b.WriteString("{{< /gallery >}}\n")
+		return b.String()
+	case ContentKindVideo:
+		if len(mediaItems) == 0 {
+			return body + "\n"
+		}
+		title := strings.TrimSpace(req.Title)
+		if title == "" {
+			title = strings.TrimSpace(mediaItems[0].Filename)
+		}
+		line := fmt.Sprintf("{{< video src=\"%s\" title=\"%s\" >}}\n", mediaURL(mediaItems[0]), escapeShortcodeAttr(title))
+		if body == "" {
+			return line
+		}
+		return line + "\n" + body + "\n"
+	default:
+		return body + "\n"
+	}
+}
+
 // GetByUUID retrieves a content by UUID.
 func (s *ContentService) GetByUUID(uuid string) (*Content, error) {
-	return s.repo.FindByUUID(uuid)
+	ct, err := s.repo.FindByUUID(uuid)
+	if err != nil {
+		return nil, err
+	}
+	mediaItems, mediaErr := s.ListContentMedia(context.Background(), ct.TenantID, ct.ID)
+	if mediaErr == nil {
+		ct.Media = mediaItems
+	}
+	return ct, nil
 }
 
 // GetByUUIDForTenant retrieves a content by UUID within a tenant.
 func (s *ContentService) GetByUUIDForTenant(uuid string, tenantID uint64) (*Content, error) {
-	return s.repo.FindByUUIDAndTenant(uuid, tenantID)
+	ct, err := s.repo.FindByUUIDAndTenant(uuid, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	mediaItems, mediaErr := s.ListContentMedia(context.Background(), tenantID, ct.ID)
+	if mediaErr == nil {
+		ct.Media = mediaItems
+	}
+	return ct, nil
 }
 
 // GetBySlug retrieves a content by slug.
@@ -269,6 +456,9 @@ func (s *ContentService) Update(content *Content, req UpdateContentRequest, edit
 	if req.Layout != nil {
 		content.Layout = *req.Layout
 	}
+	if req.ContentKind != nil {
+		content.ContentKind = normalizeContentKind(*req.ContentKind)
+	}
 	if req.MetaJSON != nil {
 		// Empty string is a meaningful "clear" signal; persist as NULL.
 		if *req.MetaJSON == "" {
@@ -325,8 +515,220 @@ func (s *ContentService) Update(content *Content, req UpdateContentRequest, edit
 			return fmt.Errorf("failed to update tags: %w", err)
 		}
 	}
+	if req.MediaIDs != nil {
+		if err := s.SetContentMedia(context.Background(), content.TenantID, content.ID, *req.MediaIDs, "body"); err != nil {
+			return fmt.Errorf("failed to update media: %w", err)
+		}
+	}
 
 	return nil
+}
+
+func (s *ContentService) SetContentMedia(ctx context.Context, tenantID, contentID uint64, mediaUUIDs []string, role string) error {
+	role = normalizeContentMediaRole(role)
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("content_id = ? AND role = ?", contentID, role).Delete(&ContentMedia{}).Error; err != nil {
+			return err
+		}
+		if len(mediaUUIDs) == 0 {
+			return nil
+		}
+		var mediaRows []media.Media
+		if err := tx.Where("tenant_id = ? AND uuid IN ?", tenantID, mediaUUIDs).Find(&mediaRows).Error; err != nil {
+			return err
+		}
+		byUUID := make(map[string]media.Media, len(mediaRows))
+		for _, row := range mediaRows {
+			byUUID[row.UUID] = row
+		}
+		for i, id := range mediaUUIDs {
+			row, ok := byUUID[id]
+			if !ok {
+				return fmt.Errorf("media %s not found", id)
+			}
+			if err := tx.Create(&ContentMedia{
+				TenantID:  tenantID,
+				ContentID: contentID,
+				MediaID:   row.ID,
+				Role:      role,
+				SortOrder: i,
+			}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (s *ContentService) ListContentMedia(ctx context.Context, tenantID, contentID uint64) ([]ContentMediaItem, error) {
+	type row struct {
+		UUID         string  `gorm:"column:uuid"`
+		Filename     string  `gorm:"column:filename"`
+		PublicURL    *string `gorm:"column:public_url"`
+		MimeType     string  `gorm:"column:mime_type"`
+		FileSize     int64   `gorm:"column:file_size"`
+		Width        *uint   `gorm:"column:width"`
+		Height       *uint   `gorm:"column:height"`
+		DurationMS   *int64  `gorm:"column:duration_ms"`
+		AltText      *string `gorm:"column:alt_text"`
+		Role         string  `gorm:"column:role"`
+		SortOrder    int     `gorm:"column:sort_order"`
+		MetadataJSON *string `gorm:"column:metadata_json"`
+	}
+	var rows []row
+	err := s.db.WithContext(ctx).Raw(`
+		SELECT m.uuid, m.filename, m.public_url, m.mime_type, m.file_size,
+		       m.width, m.height, m.duration_ms, m.alt_text,
+		       cm.role, cm.sort_order, cm.metadata_json
+		  FROM content_media cm
+		  JOIN media m ON m.id = cm.media_id
+		 WHERE cm.tenant_id = ? AND cm.content_id = ? AND m.deleted_at IS NULL
+		 ORDER BY cm.role, cm.sort_order, cm.id`, tenantID, contentID).Scan(&rows).Error
+	if err != nil {
+		if isMissingContentMediaTableErr(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	items := make([]ContentMediaItem, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, ContentMediaItem{
+			ID:           r.UUID,
+			Filename:     r.Filename,
+			PublicURL:    r.PublicURL,
+			MimeType:     r.MimeType,
+			FileSize:     r.FileSize,
+			Width:        r.Width,
+			Height:       r.Height,
+			DurationMS:   r.DurationMS,
+			AltText:      r.AltText,
+			Role:         r.Role,
+			SortOrder:    r.SortOrder,
+			MetadataJSON: r.MetadataJSON,
+		})
+	}
+	return items, nil
+}
+
+func (s *ContentService) AttachContentMedia(ctx context.Context, items []Content) error {
+	for i := range items {
+		mediaItems, err := s.ListContentMedia(ctx, items[i].TenantID, items[i].ID)
+		if err != nil {
+			return err
+		}
+		items[i].Media = mediaItems
+	}
+	return nil
+}
+
+func (s *ContentService) mediaByUUIDs(ctx context.Context, tenantID uint64, mediaUUIDs []string) ([]media.Media, error) {
+	if len(mediaUUIDs) == 0 {
+		return nil, nil
+	}
+	var rows []media.Media
+	if err := s.db.WithContext(ctx).Where("tenant_id = ? AND uuid IN ?", tenantID, mediaUUIDs).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	byUUID := make(map[string]media.Media, len(rows))
+	for _, row := range rows {
+		byUUID[row.UUID] = row
+	}
+	out := make([]media.Media, 0, len(mediaUUIDs))
+	for _, id := range mediaUUIDs {
+		if row, ok := byUUID[id]; ok {
+			out = append(out, row)
+		}
+	}
+	return out, nil
+}
+
+func normalizeContentKind(v string) string {
+	switch strings.TrimSpace(v) {
+	case ContentKindTextPost, ContentKindPhoto, ContentKindVideo:
+		return strings.TrimSpace(v)
+	default:
+		return ContentKindArticle
+	}
+}
+
+func composeActionToContentKind(action string) string {
+	switch action {
+	case ContentKindTextPost, ContentKindPhoto, ContentKindVideo:
+		return action
+	default:
+		return ContentKindArticle
+	}
+}
+
+func normalizeContentMediaRole(role string) string {
+	switch strings.TrimSpace(role) {
+	case "cover", "gallery", "video", "poster", "attachment":
+		return strings.TrimSpace(role)
+	default:
+		return "body"
+	}
+}
+
+func mediaURL(m media.Media) string {
+	if m.PublicURL != nil && strings.TrimSpace(*m.PublicURL) != "" {
+		return strings.TrimSpace(*m.PublicURL)
+	}
+	return "/api/v1/media/" + m.UUID + "/file"
+}
+
+func markdownAlt(m media.Media) string {
+	if m.AltText != nil && strings.TrimSpace(*m.AltText) != "" {
+		return strings.TrimSpace(*m.AltText)
+	}
+	return strings.TrimSpace(m.Filename)
+}
+
+func escapeShortcodeAttr(v string) string {
+	v = strings.ReplaceAll(v, `\`, `\\`)
+	return strings.ReplaceAll(v, `"`, `\"`)
+}
+
+var (
+	markdownImageSyntaxRE  = regexp.MustCompile(`!\[[^\]]*]\([^)]+\)`)
+	videoShortcodeSyntaxRE = regexp.MustCompile(`\{\{<\s*video\b[^>]*>\}\}`)
+)
+
+func stripTextPostMediaSyntax(body string) string {
+	body = markdownImageSyntaxRE.ReplaceAllString(body, "")
+	body = videoShortcodeSyntaxRE.ReplaceAllString(body, "")
+	return strings.TrimSpace(body)
+}
+
+func firstTextLine(body, fallback string) string {
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			runes := []rune(line)
+			if len(runes) > 32 {
+				line = string(runes[:32])
+			}
+			return line
+		}
+	}
+	return fallback
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func isMissingContentMediaTableErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "content_media") &&
+		(strings.Contains(msg, "no such table") || strings.Contains(msg, "doesn't exist"))
 }
 
 // UpdateStatus transitions the content status according to the state machine.

@@ -113,6 +113,7 @@ type ContentRecord struct {
 	Title        string
 	Slug         string
 	Type         string
+	ContentKind  string
 	Excerpt      string
 	CoverImage   string
 	AuthorID     uint64
@@ -150,6 +151,15 @@ type ContentRecord struct {
 	Featured    bool // .Params.featured — global "精华/精选" marker
 	Recommended bool // .Params.recommended — global "推荐" marker
 	Pinned      bool // .Params.pinned — global "置顶" marker
+}
+
+func normalizeContentRecordKind(kind string) string {
+	switch strings.TrimSpace(kind) {
+	case "text_post", "photo", "video":
+		return strings.TrimSpace(kind)
+	default:
+		return "article"
+	}
 }
 
 // BuildResult summarises the outcome of a build run.
@@ -1316,6 +1326,7 @@ func (b *SSGBuilder) queryContents(where string, args []interface{}) ([]ContentR
 		Title         string     `gorm:"column:title"`
 		Slug          string     `gorm:"column:slug"`
 		Type          string     `gorm:"column:type"`
+		ContentKind   string     `gorm:"column:content_kind"`
 		Excerpt       string     `gorm:"column:excerpt"`
 		CoverImage    string     `gorm:"column:cover_image"`
 		AuthorID      uint64     `gorm:"column:author_id"`
@@ -1340,7 +1351,7 @@ func (b *SSGBuilder) queryContents(where string, args []interface{}) ([]ContentR
 	}
 
 	query := `
-		SELECT c.id, c.uuid, c.title, c.slug, c.type, c.excerpt,
+		SELECT c.id, c.uuid, c.title, c.slug, c.type, COALESCE(c.content_kind, 'article') AS content_kind, c.excerpt,
 		       c.cover_image_url AS cover_image,
 		       c.author_id, u.display_name AS author_name, u.avatar_url,
 		       c.status, c.visibility,
@@ -1371,6 +1382,7 @@ func (b *SSGBuilder) queryContents(where string, args []interface{}) ([]ContentR
 			Title:             r.Title,
 			Slug:              r.Slug,
 			Type:              r.Type,
+			ContentKind:       normalizeContentRecordKind(r.ContentKind),
 			Excerpt:           r.Excerpt,
 			CoverImage:        r.CoverImage,
 			AuthorID:          r.AuthorID,

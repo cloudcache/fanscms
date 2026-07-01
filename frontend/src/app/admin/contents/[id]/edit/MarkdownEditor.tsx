@@ -29,7 +29,8 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '@/lib/api';
-import type { VisitorPlan } from '@/types';
+import { filesFromClipboard, filesFromDrop, isImageFile, isVideoFile } from '@/lib/media-input';
+import type { Media, VisitorPlan } from '@/types';
 
 interface MarkdownEditorProps {
   value: string;
@@ -38,6 +39,8 @@ interface MarkdownEditorProps {
   contentId?: string;
   visitorPlans?: VisitorPlan[];
   locatePattern?: string;
+  uploadImage?: (file: File) => Promise<{ url: string }>;
+  uploadMedia?: (file: File) => Promise<Media>;
 }
 
 interface BlockInsertItem {
@@ -246,8 +249,18 @@ function buildPaidMenuOptions(plans?: VisitorPlan[]): PaidMenuOption[] {
   return options;
 }
 
-export default function MarkdownEditor({ value, onChange, onSave, contentId, visitorPlans, locatePattern }: MarkdownEditorProps) {
+export default function MarkdownEditor({
+  value,
+  onChange,
+  onSave,
+  contentId,
+  visitorPlans,
+  locatePattern,
+  uploadImage: uploadImageProp,
+  uploadMedia,
+}: MarkdownEditorProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const videoInputRef = useRef<HTMLInputElement>(null);
   const dragOverRef = useRef(false);
   const [uploading, setUploading] = useState(false);
   const [toolbarMenu, setToolbarMenu] = useState<ToolbarMenuKey | null>(null);
@@ -612,25 +625,74 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
     [value]
   );
 
-  const uploadImage = useCallback(
+  const insertAtCursor = useCallback(
+    (template: string) => {
+      const textarea = textareaRef.current;
+      const pos = textarea ? textarea.selectionStart : value.length;
+      const newValue = value.substring(0, pos) + template + value.substring(pos);
+      onChange(newValue);
+      requestAnimationFrame(() => {
+        textarea?.focus();
+        textarea?.setSelectionRange(pos + template.length, pos + template.length);
+      });
+    },
+    [onChange, value]
+  );
+
+  const uploadVideo = useCallback(
     async (file: File) => {
-      if (!contentId) return;
+      if (!uploadMedia) return;
       setUploading(true);
       try {
-        const res = await api.adminUploadMarkdownImage(contentId, file);
-        const url = res.data.url;
-        const textarea = textareaRef.current;
-        const pos = textarea ? textarea.selectionStart : value.length;
-        const imageMd = `\n![${file.name}](${url})\n`;
-        const newValue = value.substring(0, pos) + imageMd + value.substring(pos);
-        onChange(newValue);
+        const media = await uploadMedia(file);
+        const src = media.public_url || `/api/v1/media/${media.id}/file`;
+        const title = file.name.replace(/"/g, '\\"');
+        insertAtCursor(`\n{{< video src="${src}" title="${title}" >}}\n`);
       } catch (err) {
-        console.error('图片上传失败', err);
+        console.error('视频上传失败', err);
+      } finally {
+        setUploading(false);
+        if (videoInputRef.current) videoInputRef.current.value = '';
+      }
+    },
+    [insertAtCursor, uploadMedia]
+  );
+
+  const uploadFilesAsMarkdown = useCallback(
+    async (files: File[]) => {
+      const mediaFiles = files.filter((file) => isImageFile(file) || isVideoFile(file));
+      if (mediaFiles.length === 0) return;
+      setUploading(true);
+      try {
+        const snippets: string[] = [];
+        for (const originalFile of mediaFiles) {
+          if (isImageFile(originalFile)) {
+            const file = ensureReadableImageName(originalFile);
+            const result = uploadImageProp
+              ? await uploadImageProp(file)
+              : contentId
+                ? { url: (await api.adminUploadMarkdownImage(contentId, file)).data.url }
+                : null;
+            if (result?.url) snippets.push(`![${file.name}](${result.url})`);
+            continue;
+          }
+          if (isVideoFile(originalFile) && uploadMedia) {
+            const media = await uploadMedia(originalFile);
+            const src = media.public_url || `/api/v1/media/${media.id}/file`;
+            const title = originalFile.name.replace(/"/g, '\\"');
+            snippets.push(`{{< video src="${src}" title="${title}" >}}`);
+          }
+        }
+        if (snippets.length > 0) {
+          insertAtCursor(`\n${snippets.join('\n\n')}\n`);
+        }
+      } catch (err) {
+        console.error('媒体上传失败', err);
       } finally {
         setUploading(false);
       }
     },
-    [contentId, value, onChange]
+    [contentId, insertAtCursor, uploadImageProp, uploadMedia]
   );
 
   const insertSyntax = useCallback(
@@ -842,22 +904,13 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
 
   const handlePaste = useCallback(
     (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-      const items = e.clipboardData?.items;
-      if (!items) return;
-      for (let i = 0; i < items.length; i++) {
-        const item = items[i];
-        if (item.type.startsWith('image/')) {
-          e.preventDefault();
-          const file = item.getAsFile();
-          if (file) {
-            uploadImage(ensureReadableImageName(file));
-          }
-          return;
-        }
-      }
-      // If no image found, let the default paste behavior handle text.
+      const files = filesFromClipboard(e);
+      const mediaFiles = files.filter((file) => isImageFile(file) || isVideoFile(file));
+      if (mediaFiles.length === 0) return;
+      e.preventDefault();
+      void uploadFilesAsMarkdown(mediaFiles);
     },
-    [uploadImage]
+    [uploadFilesAsMarkdown]
   );
 
   const handleTextareaChange = useCallback(
@@ -886,13 +939,15 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     dragOverRef.current = false;
-    const files = e.dataTransfer.files;
+    const files = filesFromDrop(e);
     if (files.length > 0) {
-      const file = files[0];
-      if (file.type.startsWith('image/')) {
-        uploadImage(file);
-      }
+      void uploadFilesAsMarkdown(files);
     }
+  };
+
+  const handleVideoInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) uploadVideo(file);
   };
 
   const formatMenuItems = [
@@ -1113,9 +1168,30 @@ export default function MarkdownEditor({ value, onChange, onSave, contentId, vis
           );
         })}
 
-        <div className="ml-auto flex items-center gap-1 px-2 text-xs text-text-muted">
+        <div className="ml-auto flex items-center gap-2 px-2 text-xs text-text-muted">
+          {uploadMedia && (
+            <>
+              <input
+                ref={videoInputRef}
+                type="file"
+                accept="video/mp4,video/webm,video/quicktime"
+                className="hidden"
+                onChange={handleVideoInputChange}
+              />
+              <button
+                type="button"
+                onClick={() => videoInputRef.current?.click()}
+                disabled={uploading}
+                className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs font-medium text-text-secondary transition hover:bg-bg-secondary disabled:opacity-50"
+                title="上传视频"
+              >
+                <Video size={12} />
+                视频
+              </button>
+            </>
+          )}
           {uploading ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} />}
-          {uploading ? '上传中...' : '拖放或粘贴图片上传'}
+          {uploading ? '上传中...' : uploadMedia ? '拖放/粘贴图片，或拖放视频上传' : '拖放或粘贴图片上传'}
         </div>
       </div>
 

@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
 import type { Content, Category, ApiResponse } from '@/types';
-import { Plus, Search, ChevronLeft, ChevronRight, Trash2, Pencil, Eye, Heart, MessageCircle, FolderOpen, Star } from 'lucide-react';
+import { Plus, Search, ChevronLeft, ChevronRight, Trash2, Pencil, Heart, MessageCircle, FolderOpen, Star } from 'lucide-react';
 import CurationModal from '@/components/CurationModal';
 
 const STATUS_OPTIONS = [
@@ -23,6 +23,21 @@ const STATUS_LABELS: Record<string, string> = {
   deleted: '已删除',
 };
 
+const KIND_OPTIONS = [
+  { value: '', label: '全部' },
+  { value: 'article', label: '文章' },
+  { value: 'text_post', label: '帖子' },
+  { value: 'photo', label: '图片' },
+  { value: 'video', label: '视频' },
+];
+
+const KIND_LABELS: Record<string, string> = {
+  article: '文章',
+  text_post: '帖子',
+  photo: '图片',
+  video: '视频',
+};
+
 function StatusBadge({ status }: { status: string }) {
   const styles: Record<string, string> = {
     draft: 'bg-gray-100 text-gray-600',
@@ -34,6 +49,15 @@ function StatusBadge({ status }: { status: string }) {
   return (
     <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-medium ${styles[status] || 'bg-gray-100 text-gray-600'}`}>
       {STATUS_LABELS[status] || status}
+    </span>
+  );
+}
+
+function KindBadge({ kind }: { kind?: string }) {
+  const safeKind = kind || 'article';
+  return (
+    <span className="inline-block rounded-full bg-bg-secondary px-2 py-0.5 text-xs font-medium text-text-secondary">
+      {KIND_LABELS[safeKind] || safeKind}
     </span>
   );
 }
@@ -82,6 +106,7 @@ export default function CreatorContentsPage() {
   const [total, setTotal] = useState(0);
   const [perPage] = useState(20);
   const [statusFilter, setStatusFilter] = useState('');
+  const [kindFilter, setKindFilter] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
   const [keyword, setKeyword] = useState('');
   const [searchInput, setSearchInput] = useState('');
@@ -111,6 +136,7 @@ export default function CreatorContentsPage() {
         per_page: String(perPage),
       };
       if (statusFilter) params.status = statusFilter;
+      if (kindFilter) params.kind = kindFilter;
       if (categoryFilter) params.category_id = categoryFilter;
       if (keyword) params.keyword = keyword;
       const res = (await api.creatorGetContents(params)) as ApiResponse<Content[]>;
@@ -121,12 +147,12 @@ export default function CreatorContentsPage() {
     } finally {
       setLoading(false);
     }
-  }, [page, perPage, statusFilter, categoryFilter, keyword]);
+  }, [page, perPage, statusFilter, kindFilter, categoryFilter, keyword]);
 
   useEffect(() => { fetchContents(); }, [fetchContents]);
 
   // clear selection on filter/page change
-  useEffect(() => { setSelectedIds(new Set()); }, [page, statusFilter, categoryFilter, keyword]);
+  useEffect(() => { setSelectedIds(new Set()); }, [page, statusFilter, kindFilter, categoryFilter, keyword]);
 
   const totalPages = Math.ceil(total / perPage);
 
@@ -198,11 +224,11 @@ export default function CreatorContentsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
         <h1 className="text-2xl font-bold text-text">我的内容</h1>
         <Link
-          href="/creator/contents/new"
+          href="/creator/contents/new/article"
           className="inline-flex items-center gap-2 px-4 py-2 bg-primary text-white text-sm font-medium rounded-lg hover:bg-primary-hover transition-colors"
         >
           <Plus size={16} />
-          新建内容
+          写文章
         </Link>
       </div>
 
@@ -217,6 +243,23 @@ export default function CreatorContentsPage() {
             <option key={opt.value} value={opt.value}>{opt.label}</option>
           ))}
         </select>
+
+        <div className="flex rounded-lg border border-border bg-white p-0.5">
+          {KIND_OPTIONS.map((opt) => (
+            <button
+              key={opt.value || 'all'}
+              type="button"
+              onClick={() => { setKindFilter(opt.value); setPage(1); }}
+              className={`h-8 rounded-md px-3 text-xs font-medium transition ${
+                kindFilter === opt.value
+                  ? 'bg-primary text-white'
+                  : 'text-text-secondary hover:bg-bg-secondary'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
 
         <select
           value={categoryFilter}
@@ -361,6 +404,9 @@ export default function CreatorContentsPage() {
                         >
                           {content.title}
                         </Link>
+                        <span className="ml-2">
+                          <KindBadge kind={content.content_kind} />
+                        </span>
                         <CategoryBadges categories={content.categories} />
                       </div>
                       <StatusBadge status={content.status} />
@@ -420,6 +466,7 @@ export default function CreatorContentsPage() {
                   />
                 </th>
                 <th className="text-left px-4 py-3 font-medium text-text-secondary">标题</th>
+                <th className="text-left px-3 py-3 font-medium text-text-secondary w-20">类型</th>
                 <th className="text-left px-3 py-3 font-medium text-text-secondary w-28">分类</th>
                 <th className="text-left px-3 py-3 font-medium text-text-secondary w-20">状态</th>
                 <th className="text-center px-3 py-3 font-medium text-text-secondary w-16">赞</th>
@@ -440,11 +487,12 @@ export default function CreatorContentsPage() {
                     <td className="px-3 py-4"><div className="h-4 w-8 bg-bg-tertiary rounded mx-auto" /></td>
                     <td className="px-3 py-4"><div className="h-4 w-28 bg-bg-tertiary rounded" /></td>
                     <td className="px-3 py-4"><div className="h-4 w-16 bg-bg-tertiary rounded" /></td>
+                    <td className="px-3 py-4"><div className="h-4 w-16 bg-bg-tertiary rounded" /></td>
                   </tr>
                 ))
               ) : contents.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-5 py-12 text-center text-text-muted">
+                  <td colSpan={9} className="px-5 py-12 text-center text-text-muted">
                     暂无内容
                   </td>
                 </tr>
@@ -476,6 +524,9 @@ export default function CreatorContentsPage() {
                           <p className="text-xs text-text-muted mt-0.5">{content.slug}</p>
                         )}
                       </div>
+                    </td>
+                    <td className="px-3 py-3">
+                      <KindBadge kind={content.content_kind} />
                     </td>
                     <td className="px-3 py-3">
                       {content.categories && content.categories.length > 0 ? (

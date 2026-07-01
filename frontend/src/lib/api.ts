@@ -58,6 +58,7 @@ import type {
   CreatorEarnings,
   EarningRecord,
   WithdrawalRequest,
+  ComposeContentPayload,
 } from '@/types';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE || '/api/v1';
@@ -1200,6 +1201,13 @@ class ApiClient {
     });
   }
 
+  async creatorComposeContent(payload: ComposeContentPayload) {
+    return this.request<ApiResponse<{ content: Content; edit_url: string; public_route_path: string }>>('/creator/contents/compose', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
   async creatorGetContent(id: string) {
     return this.request<ApiResponse<Content>>(`/creator/contents/${id}`);
   }
@@ -1251,6 +1259,14 @@ class ApiClient {
     const formData = new FormData();
     formData.append('file', file);
     return this.upload<ApiResponse<UploadResult>>(`/creator/contents/${id}/markdown/upload-image`, formData);
+  }
+
+  async creatorUploadMedia(file: File, options?: { alt_text?: string; access_level?: string }) {
+    const formData = new FormData();
+    formData.append('file', file);
+    if (options?.alt_text) formData.append('alt_text', options.alt_text);
+    if (options?.access_level) formData.append('access_level', options.access_level);
+    return this.upload<ApiResponse<Media>>('/media', formData);
   }
 
   async creatorGetVersions(id: string) {

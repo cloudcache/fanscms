@@ -86,6 +86,7 @@ type ContentPayload struct {
 	Title             string   `json:"title"`
 	Slug              string   `json:"slug"`
 	Type              string   `json:"type"`
+	ContentKind       string   `json:"content_kind,omitempty"`
 	Excerpt           string   `json:"excerpt,omitempty"`
 	CoverImage        string   `json:"cover_image,omitempty"`
 	AuthorID          uint64   `json:"author_id"`

@@ -1048,6 +1048,7 @@ func mqPayloadToPreFetched(p *mq.BuildPayload) *render.PreFetchedData {
 			Title:               c.Title,
 			Slug:                c.Slug,
 			Type:                c.Type,
+			ContentKind:         c.ContentKind,
 			Excerpt:             c.Excerpt,
 			CoverImage:          c.CoverImage,
 			AuthorID:            c.AuthorID,

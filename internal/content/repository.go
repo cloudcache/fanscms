@@ -126,6 +126,9 @@ func (r *ContentRepository) List(params ContentListParams) ([]Content, int64, er
 	if params.Type != "" {
 		q = q.Where("type = ?", params.Type)
 	}
+	if params.ContentKind != "" {
+		q = q.Where("content_kind = ?", params.ContentKind)
+	}
 	if params.Status != "" {
 		q = q.Where("status = ?", params.Status)
 	}

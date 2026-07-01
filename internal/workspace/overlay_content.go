@@ -22,6 +22,7 @@ type overlayContentRow struct {
 	Title         string     `gorm:"column:title"`
 	Slug          string     `gorm:"column:slug"`
 	Type          string     `gorm:"column:type"`
+	ContentKind   string     `gorm:"column:content_kind"`
 	CategorySlug  *string    `gorm:"column:category_slug"`
 	Excerpt       *string    `gorm:"column:excerpt"`
 	CoverImageURL *string    `gorm:"column:cover_image_url"`
@@ -45,6 +46,15 @@ type overlayNameRow struct {
 	Name string `gorm:"column:name"`
 }
 
+type overlayMediaRow struct {
+	ID           string  `gorm:"column:id"`
+	URL          string  `gorm:"column:url"`
+	MimeType     string  `gorm:"column:mime_type"`
+	Role         string  `gorm:"column:role"`
+	SortOrder    int     `gorm:"column:sort_order"`
+	MetadataJSON *string `gorm:"column:metadata_json"`
+}
+
 var (
 	overlayPaidOpenRE  = regexp.MustCompile(`(?i)<!--\s*(paid(?:_once)?)([^>]*)-->`)
 	overlayPaidCloseRE = regexp.MustCompile(`(?i)<!--\s*/(paid(?:_once)?)\s*-->`)
@@ -65,28 +75,14 @@ func (s *Service) SyncOverlayContent(ctx context.Context, revisionID, contentID 
 	}
 
 	var row overlayContentRow
-	if err := s.db.WithContext(ctx).Raw(`
-		SELECT c.id, c.tenant_id, t.slug AS tenant_slug, c.uuid, c.title, c.slug, c.type,
-		       (
-		           SELECT LOWER(TRIM(cat.slug))
-		           FROM content_categories cc
-		           JOIN categories cat ON cat.id = cc.category_id
-		           WHERE cc.content_id = c.id
-		           ORDER BY cc.category_id ASC
-		           LIMIT 1
-		       ) AS category_slug,
-		       c.excerpt, c.cover_image_url,
-		       COALESCE(u.display_name, '') AS author_name,
-		       COALESCE(u.avatar_url, '') AS author_avatar,
-		       c.status, c.visibility, c.access_policy, c.pricing_rule,
-		       c.language, c.layout, c.meta_json, c.logical_path, c.bundle_kind,
-		       c.section_path, c.published_at, c.updated_at
-		  FROM contents c
-		  JOIN tenants t ON t.id = c.tenant_id
-		  LEFT JOIN users u ON u.id = c.author_id
-		 WHERE c.id = ? AND c.deleted_at IS NULL
-		 LIMIT 1`, contentID).Scan(&row).Error; err != nil {
-		return err
+	if err := s.scanOverlayContentRow(ctx, contentID, &row); err != nil {
+		if !isMissingOverlayContentKindColumnErr(err) {
+			return err
+		}
+		row = overlayContentRow{}
+		if fallbackErr := s.scanOverlayContentRowWithKindExpr(ctx, contentID, "'article'", &row); fallbackErr != nil {
+			return fallbackErr
+		}
 	}
 	if row.ID == 0 || row.TenantSlug == "" {
 		return nil
@@ -174,6 +170,27 @@ func (s *Service) SyncOverlayContent(ctx context.Context, revisionID, contentID 
 		}
 		fm["tags"] = names
 	}
+	fm["content_kind"] = normalizeOverlayContentKind(row.ContentKind)
+	if mediaRows, err := s.loadOverlayContentMedia(ctx, row.TenantID, row.ID); err == nil && len(mediaRows) > 0 {
+		items := make([]map[string]interface{}, 0, len(mediaRows))
+		for _, item := range mediaRows {
+			out := map[string]interface{}{
+				"id":         item.ID,
+				"url":        item.URL,
+				"mime_type":  item.MimeType,
+				"role":       item.Role,
+				"sort_order": item.SortOrder,
+			}
+			if item.MetadataJSON != nil && strings.TrimSpace(*item.MetadataJSON) != "" {
+				var meta map[string]interface{}
+				if err := json.Unmarshal([]byte(*item.MetadataJSON), &meta); err == nil {
+					out["metadata"] = meta
+				}
+			}
+			items = append(items, out)
+		}
+		fm["media"] = items
+	}
 	if row.Visibility != "" && row.Visibility != "public" {
 		fm["paid"] = true
 		fm["access_policy"] = row.Visibility
@@ -194,6 +211,35 @@ func (s *Service) SyncOverlayContent(ctx context.Context, revisionID, contentID 
 	}
 
 	return writeOverlayFrontMatter(targetPath, fm, convertOverlayPaidMarkers(utils.NormalizeWrappedTableLines(markdown)))
+}
+
+func (s *Service) scanOverlayContentRow(ctx context.Context, contentID uint64, row *overlayContentRow) error {
+	return s.scanOverlayContentRowWithKindExpr(ctx, contentID, "COALESCE(c.content_kind, 'article')", row)
+}
+
+func (s *Service) scanOverlayContentRowWithKindExpr(ctx context.Context, contentID uint64, contentKindExpr string, row *overlayContentRow) error {
+	return s.db.WithContext(ctx).Raw(fmt.Sprintf(`
+		SELECT c.id, c.tenant_id, t.slug AS tenant_slug, c.uuid, c.title, c.slug, c.type,
+		       %s AS content_kind,
+		       (
+		           SELECT LOWER(TRIM(cat.slug))
+		           FROM content_categories cc
+		           JOIN categories cat ON cat.id = cc.category_id
+		           WHERE cc.content_id = c.id
+		           ORDER BY cc.category_id ASC
+		           LIMIT 1
+		       ) AS category_slug,
+		       c.excerpt, c.cover_image_url,
+		       COALESCE(u.display_name, '') AS author_name,
+		       COALESCE(u.avatar_url, '') AS author_avatar,
+		       c.status, c.visibility, c.access_policy, c.pricing_rule,
+		       c.language, c.layout, c.meta_json, c.logical_path, c.bundle_kind,
+		       c.section_path, c.published_at, c.updated_at
+		  FROM contents c
+		  JOIN tenants t ON t.id = c.tenant_id
+		  LEFT JOIN users u ON u.id = c.author_id
+		 WHERE c.id = ? AND c.deleted_at IS NULL
+		 LIMIT 1`, contentKindExpr), contentID).Scan(row).Error
 }
 
 // DeleteOverlayContent removes one content file from source/overlay/content for
@@ -266,6 +312,55 @@ func resolveOverlayRelativePath(row overlayContentRow) string {
 		return filepath.ToSlash(filepath.Join(section, slug, "index.md"))
 	}
 	return filepath.ToSlash(filepath.Join(slug, "index.md"))
+}
+
+func (s *Service) loadOverlayContentMedia(ctx context.Context, tenantID, contentID uint64) ([]overlayMediaRow, error) {
+	var rows []overlayMediaRow
+	err := s.db.WithContext(ctx).Raw(`
+		SELECT m.uuid AS id,
+		       COALESCE(m.public_url, CONCAT('/api/v1/media/', m.uuid, '/file')) AS url,
+		       m.mime_type,
+		       cm.role,
+		       cm.sort_order,
+		       cm.metadata_json
+		  FROM content_media cm
+		  JOIN media m ON m.id = cm.media_id
+		 WHERE cm.tenant_id = ? AND cm.content_id = ? AND m.deleted_at IS NULL
+		 ORDER BY cm.role, cm.sort_order, cm.id`, tenantID, contentID).Scan(&rows).Error
+	if err != nil {
+		if isMissingOverlayContentMediaTableErr(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return rows, nil
+}
+
+func normalizeOverlayContentKind(kind string) string {
+	switch strings.TrimSpace(kind) {
+	case "text_post", "photo", "video":
+		return strings.TrimSpace(kind)
+	default:
+		return "article"
+	}
+}
+
+func isMissingOverlayContentMediaTableErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "content_media") &&
+		(strings.Contains(msg, "no such table") || strings.Contains(msg, "doesn't exist"))
+}
+
+func isMissingOverlayContentKindColumnErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "content_kind") &&
+		(strings.Contains(msg, "no such column") || strings.Contains(msg, "unknown column"))
 }
 
 func normalizeOverlayLogicalPath(logicalPath, bundleKind *string) string {
@@ -393,7 +488,7 @@ func isReservedOverlayFrontMatterKey(key string) bool {
 	case "title", "slug", "draft", "date", "publishdate", "lastmod", "layout",
 		"description", "summary", "cover", "image", "author", "authors",
 		"categories", "tags", "paid", "access_policy", "required_tier",
-		"language", "content_id":
+		"language", "content_id", "content_kind", "media":
 		return true
 	default:
 		return false

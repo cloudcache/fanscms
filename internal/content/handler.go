@@ -23,6 +23,7 @@ type CreateContentRequest struct {
 	Title         string          `json:"title" binding:"required,max=512"`
 	Slug          string          `json:"slug"`
 	Type          string          `json:"type" binding:"required,oneof=post page article creator_content custom"`
+	ContentKind   string          `json:"content_kind" binding:"omitempty,oneof=article text_post photo video"`
 	RenderMode    string          `json:"render_mode" binding:"omitempty,oneof=static dynamic hybrid markdown"`
 	Language      string          `json:"language"`
 	SEOMeta       json.RawMessage `json:"seo_meta"`
@@ -31,14 +32,17 @@ type CreateContentRequest struct {
 	Visibility    string          `json:"visibility" binding:"omitempty,oneof=public login_required subscribed subscribers_only subscription_required tier_required purchased hidden"`
 	AccessPolicy  json.RawMessage `json:"access_policy"`
 	PricingRule   json.RawMessage `json:"pricing_rule"`
+	MetaJSON      json.RawMessage `json:"meta_json"`
 	Excerpt       string          `json:"excerpt"`
 	CoverImageURL string          `json:"cover_image_url"`
+	MediaIDs      []string        `json:"media_ids"`
 }
 
 // UpdateContentRequest is the payload for updating an existing content.
 type UpdateContentRequest struct {
 	Title         string  `json:"title"`
 	Slug          string  `json:"slug"`
+	ContentKind   *string `json:"content_kind" binding:"omitempty,oneof=article text_post photo video"`
 	Excerpt       *string `json:"excerpt"`
 	CoverImageURL *string `json:"cover_image_url"`
 	RenderMode    string  `json:"render_mode" binding:"omitempty,oneof=static dynamic hybrid markdown"`
@@ -56,6 +60,7 @@ type UpdateContentRequest struct {
 	PricingRule  json.RawMessage `json:"pricing_rule"`
 	CategoryIDs  *[]uint         `json:"category_ids"`
 	TagIDs       *[]uint         `json:"tag_ids"`
+	MediaIDs     *[]string       `json:"media_ids"`
 	ChangeNote   *string         `json:"change_note"`
 }
 
@@ -91,14 +96,15 @@ type RollbackRequest struct {
 
 // ContentListParams holds query parameters for listing contents.
 type ContentListParams struct {
-	Page       int    `form:"page,default=1"`
-	PerPage    int    `form:"per_page,default=20"`
-	Type       string `form:"type"`
-	Status     string `form:"status"`
-	AuthorID   uint64 `form:"author_id"`
-	CategoryID uint   `form:"category_id"`
-	Keyword    string `form:"keyword"`
-	TenantID   uint64 `form:"-"` // set programmatically, not from query
+	Page        int    `form:"page,default=1"`
+	PerPage     int    `form:"per_page,default=20"`
+	Type        string `form:"type"`
+	ContentKind string `form:"kind"`
+	Status      string `form:"status"`
+	AuthorID    uint64 `form:"author_id"`
+	CategoryID  uint   `form:"category_id"`
+	Keyword     string `form:"keyword"`
+	TenantID    uint64 `form:"-"` // set programmatically, not from query
 }
 
 // ContentHandler contains HTTP handlers for content endpoints.

@@ -30,6 +30,7 @@ var allowedMIMETypes = map[string]bool{
 	"image/svg+xml":   true,
 	"video/mp4":       true,
 	"video/webm":      true,
+	"video/quicktime": true,
 	"audio/mpeg":      true,
 	"audio/ogg":       true,
 	"audio/wav":       true,
@@ -63,9 +64,9 @@ func (s *MediaService) Upload(ctx context.Context, tenantID uint64, uploaderID u
 	if err != nil && err != io.EOF {
 		return nil, fmt.Errorf("read file header: %w", err)
 	}
-	detectedMIME := http.DetectContentType(buf[:n])
+	detectedMIME := detectUploadMIME(header, http.DetectContentType(buf[:n]))
 
-	if !allowedMIMETypes[detectedMIME] {
+	if !isAllowedUploadMIME(detectedMIME) {
 		return nil, fmt.Errorf("unsupported file type: %s", detectedMIME)
 	}
 
@@ -249,6 +250,8 @@ func extensionFromMIME(mime string) string {
 		return ".mp4"
 	case "video/webm":
 		return ".webm"
+	case "video/quicktime":
+		return ".mov"
 	case "audio/mpeg":
 		return ".mp3"
 	case "audio/ogg":
@@ -259,6 +262,39 @@ func extensionFromMIME(mime string) string {
 		return ".pdf"
 	default:
 		return ".bin"
+	}
+}
+
+func detectUploadMIME(header *multipart.FileHeader, sniffed string) string {
+	sniffed = strings.TrimSpace(strings.ToLower(sniffed))
+	if sniffed != "application/octet-stream" {
+		return sniffed
+	}
+	if header == nil || !isVideoExtension(header.Filename) {
+		return sniffed
+	}
+	switch strings.ToLower(filepath.Ext(header.Filename)) {
+	case ".mp4", ".m4v":
+		return "video/mp4"
+	case ".mov", ".qt":
+		return "video/quicktime"
+	case ".webm":
+		return "video/webm"
+	default:
+		return sniffed
+	}
+}
+
+func isAllowedUploadMIME(mimeType string) bool {
+	return allowedMIMETypes[strings.TrimSpace(strings.ToLower(mimeType))]
+}
+
+func isVideoExtension(filename string) bool {
+	switch strings.ToLower(filepath.Ext(filename)) {
+	case ".mp4", ".m4v", ".mov", ".qt", ".webm":
+		return true
+	default:
+		return false
 	}
 }
 

@@ -27,7 +27,6 @@ type Config struct {
 	// Do NOT configure payment credentials in config.yaml.
 }
 
-
 type CaddyConfig struct {
 	AdminAPI            string               `yaml:"admin_api"`              // Caddy admin API URL
 	BackendAddr         string               `yaml:"backend_addr"`           // Backend upstream address
@@ -69,8 +68,9 @@ type TemplateConfig struct {
 
 // TenantDataConfig controls per-tenant isolated data directories.
 // Layout: {TenantDataRoot}/{slug}/themes/{theme_name}/layouts/
-//         {TenantDataRoot}/{slug}/public/   (build output)
-//         {TenantDataRoot}/{slug}/uploads/  (media)
+//
+//	{TenantDataRoot}/{slug}/public/   (build output)
+//	{TenantDataRoot}/{slug}/uploads/  (media)
 type TenantDataConfig struct {
 	TenantDataRoot string `yaml:"tenant_data_root"` // default "./data/tenants"
 }
@@ -79,7 +79,7 @@ type ServerConfig struct {
 	Port           int    `yaml:"port"`
 	Mode           string `yaml:"mode"`
 	PlatformDomain string `yaml:"platform_domain"` // e.g. "example.com" for subdomain tenant resolution
-	InternalKey    string `yaml:"internal_key"`     // shared secret for internal API calls (e.g. router→server)
+	InternalKey    string `yaml:"internal_key"`    // shared secret for internal API calls (e.g. router→server)
 }
 
 type DatabaseConfig struct {
@@ -187,7 +187,10 @@ func setDefaults(cfg *Config) {
 		cfg.Security.AccountLockMinutes = 15
 	}
 	if cfg.Media.MaxImageSize == 0 {
-		cfg.Media.MaxImageSize = 10 * 1024 * 1024
+		cfg.Media.MaxImageSize = 200 * 1024 * 1024
+	}
+	if cfg.Media.MaxVideoSize == 0 {
+		cfg.Media.MaxVideoSize = 200 * 1024 * 1024
 	}
 	if cfg.ContentFile.BasePath == "" {
 		cfg.ContentFile.BasePath = "./content-files"

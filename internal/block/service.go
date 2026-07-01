@@ -218,7 +218,7 @@ func (s *MarkdownService) UploadImage(ctx context.Context, contentID uint64, fil
 	}
 
 	// Enforce per-plan / global media upload size limit.
-	const defaultImageFallback = 10 * 1024 * 1024 // 10 MB if no config
+	const defaultImageFallback = 200 * 1024 * 1024 // 200 MB if no config
 	maxBytes := plangate.ResolveMediaSizeBytes(ctx, s.db, contentMeta.TenantID, defaultImageFallback)
 	if maxBytes > 0 && header.Size > maxBytes {
 		maxMB := maxBytes / (1024 * 1024)

@@ -244,6 +244,8 @@ CREATE TABLE IF NOT EXISTS `media` (
     `file_size`    BIGINT          NOT NULL DEFAULT 0,
     `width`        INT             NULL DEFAULT NULL,
     `height`       INT             NULL DEFAULT NULL,
+    `duration_ms`  BIGINT          NULL DEFAULT NULL,
+    `metadata_json` JSON           NULL,
     `alt_text`     VARCHAR(512)    NULL DEFAULT NULL,
     `access_level` ENUM('public','login_required','subscribed','purchased') NOT NULL DEFAULT 'public',
     `created_at`   DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -251,6 +253,7 @@ CREATE TABLE IF NOT EXISTS `media` (
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_media_uuid` (`uuid`),
     INDEX `idx_media_tenant` (`tenant_id`),
+    INDEX `idx_media_tenant_mime` (`tenant_id`, `mime_type`),
     INDEX `idx_media_uploader_id` (`uploader_id`),
     CONSTRAINT `fk_media_uploader` FOREIGN KEY (`uploader_id`) REFERENCES `users` (`id`) ON DELETE SET NULL ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -268,6 +271,7 @@ CREATE TABLE IF NOT EXISTS `contents` (
     `cover_image_url` VARCHAR(512)    NULL DEFAULT NULL,
     `author_id`       BIGINT          NOT NULL,
     `type`            ENUM('post','page','article','creator_content','custom') NOT NULL DEFAULT 'post',
+    `content_kind`    VARCHAR(32)     NOT NULL DEFAULT 'article',
     `status`          ENUM('draft','review','scheduled','published','archived','hidden','deleted') NOT NULL DEFAULT 'draft',
     `render_mode`     ENUM('static','dynamic','hybrid') NOT NULL DEFAULT 'static',
     `visibility`      ENUM('public','login_required','subscribed','subscribers_only','subscription_required','tier_required','purchased','hidden') NOT NULL DEFAULT 'public',
@@ -304,6 +308,8 @@ CREATE TABLE IF NOT EXISTS `contents` (
     INDEX `idx_contents_author_id` (`author_id`),
     INDEX `idx_contents_type` (`type`),
     INDEX `idx_contents_status` (`status`),
+    INDEX `idx_contents_tenant_kind_status` (`tenant_id`, `content_kind`, `status`),
+    INDEX `idx_contents_tenant_type_kind` (`tenant_id`, `type`, `content_kind`),
     INDEX `idx_contents_visibility` (`visibility`),
     INDEX `idx_contents_published_at` (`published_at`),
     INDEX `idx_contents_created_at` (`created_at`),
@@ -353,6 +359,25 @@ CREATE TABLE IF NOT EXISTS `content_tags` (
     PRIMARY KEY (`content_id`, `tag_id`),
     CONSTRAINT `fk_content_tags_content` FOREIGN KEY (`content_id`) REFERENCES `contents` (`id`) ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT `fk_content_tags_tag`     FOREIGN KEY (`tag_id`)     REFERENCES `tags` (`id`)     ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- 15a. content_media — media bindings for article/post/photo/video composers
+-- ─────────────────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS `content_media` (
+    `id`            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `tenant_id`     BIGINT UNSIGNED NOT NULL,
+    `content_id`    BIGINT UNSIGNED NOT NULL,
+    `media_id`      BIGINT UNSIGNED NOT NULL,
+    `role`          VARCHAR(32)     NOT NULL DEFAULT 'body',
+    `sort_order`    INT             NOT NULL DEFAULT 0,
+    `metadata_json` JSON            NULL,
+    `created_at`    TIMESTAMP       DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_content_media_role_order` (`content_id`, `role`, `sort_order`),
+    KEY `idx_content_media_content` (`content_id`),
+    KEY `idx_content_media_media` (`media_id`),
+    KEY `idx_content_media_tenant_role` (`tenant_id`, `role`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ─────────────────────────────────────────────────────────────────────────────
@@ -1425,16 +1450,26 @@ INSERT IGNORE INTO `roles` (`name`, `display_name`, `description`) VALUES
     ('finance',     'Finance',     '财务：查看资金/订单/收益、审批提现，不可改内容与权限');
 
 -- ─────────────────────────────────────────────────────────────────────────────
--- creator_plans  (Free plan — migration 008)
+-- creator_plans  (creator identity plans)
 -- ─────────────────────────────────────────────────────────────────────────────
 INSERT IGNORE INTO `creator_plans`
     (`name`, `slug`, `description`, `price`, `currency`, `billing_cycle`, `trial_days`,
      `features`, `sort_order`, `is_default`, `highlight`, `status`)
 VALUES (
-    'Free', 'free', '免费计划，适合新手创作者',
+    '普通', 'free', '普通创作者，拥有子域名和基础发布能力',
     0, 'CNY', 'free', 0,
     '{"storage_mb":500,"custom_domains":0,"visitor_plans":0,"custom_pages":0,"collaborators":0,"custom_payment":false,"custom_ads":false,"custom_branding":false,"paid_themes":false,"api_access":false,"priority_build":false,"multi_language":false,"max_import_size_mb":0,"max_media_size_mb":0}',
     0, 1, 0, 'active'
+);
+
+INSERT IGNORE INTO `creator_plans`
+    (`name`, `slug`, `description`, `price`, `currency`, `billing_cycle`, `trial_days`,
+     `features`, `sort_order`, `is_default`, `highlight`, `status`)
+VALUES (
+    '认证', 'verified', '认证创作者，解锁域名绑定、订阅计划和内容变现能力',
+    0, 'CNY', 'monthly', 0,
+    '{"storage_mb":5120,"custom_domains":1,"visitor_plans":-1,"custom_pages":-1,"collaborators":0,"custom_payment":true,"custom_ads":false,"custom_branding":true,"paid_themes":true,"api_access":false,"priority_build":false,"multi_language":false,"max_import_size_mb":0,"max_media_size_mb":0}',
+    20, 0, 1, 'active'
 );
 
 -- ─────────────────────────────────────────────────────────────────────────────
@@ -1651,6 +1686,6 @@ INSERT IGNORE INTO `site_configs` (`config_key`, `config_value`, `value_type`, `
 -- migration 020: import file size
 ('platform.import.max_file_size_mb',        '50',      'int',    'Import tool: max upload file size in MB. 0 = platform default. Per-plan override via creator_plans.features.max_import_size_mb (-1 = unlimited, N = MB cap).'),
 -- migration 021: media upload size
-('platform.media.max_upload_size_mb',       '10',      'int',    'Media library and editor image upload max size in MB. Per-plan override via creator_plans.features.max_media_size_mb (-1 = unlimited, N = explicit MB cap, 0 = inherit this value).');
+('platform.media.max_upload_size_mb',       '200',     'int',    'Media library and editor image upload max size in MB. Per-plan override via creator_plans.features.max_media_size_mb (-1 = unlimited, N = explicit MB cap, 0 = inherit this value).');
 
 SET FOREIGN_KEY_CHECKS = 1;

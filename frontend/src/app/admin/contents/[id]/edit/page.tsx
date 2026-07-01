@@ -574,6 +574,14 @@ export default function EditContentPage() {
             contentId={id}
             visitorPlans={visitorPlans}
             locatePattern={locatePattern}
+            uploadImage={async (file) => {
+              const res = await api.adminUploadMarkdownImage(id, file);
+              return { url: res.data.url };
+            }}
+            uploadMedia={async (file) => {
+              const res = await api.adminUploadMedia(file);
+              return res.data;
+            }}
           />
         </div>
 

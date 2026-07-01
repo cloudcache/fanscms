@@ -72,6 +72,7 @@ func (h *CreatorHandler) RegisterRoutes(
 
 	creatorGroup.GET("/contents", h.ListMyContents)
 	creatorGroup.POST("/contents", h.CreateContent)
+	creatorGroup.POST("/contents/compose", h.ComposeContent)
 	creatorGroup.GET("/contents/:id", h.GetMyContent)
 	creatorGroup.GET("/contents/:id/visual-editor", h.GetMyVisualEditorProfile)
 	creatorGroup.PUT("/contents/:id/visual-editor/components/:component", h.UpdateMyVisualEditorComponent)
@@ -378,6 +379,80 @@ func (h *CreatorHandler) CreateContent(c *gin.Context) {
 		"code":    0,
 		"message": "success",
 		"data":    ct,
+	})
+}
+
+// ComposeContent handles lightweight post/photo/video publishing.
+func (h *CreatorHandler) ComposeContent(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	tenantID := h.getCreatorTenantID(c, userID)
+	if !h.ensureWorkspaceEditable(c, tenantID) {
+		return
+	}
+	if h.mdSvc == nil {
+		response.InternalError(c, "Markdown 服务未启用")
+		return
+	}
+
+	var req content.ComposeContentRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	ct, markdown, err := h.csvc(c).Compose(c.Request.Context(), req, userID, tenantID)
+	if err != nil {
+		response.UnprocessableEntity(c, 42207, err.Error())
+		return
+	}
+	if err := h.mdSvc.SaveMarkdown(c.Request.Context(), ct.ID, userID, markdown, false); err != nil {
+		response.InternalError(c, "保存内容失败: "+err.Error())
+		return
+	}
+	rev, err := h.bindContentWorkspaceRevision(c, ct, userID)
+	if err != nil {
+		response.InternalError(c, "关联 workspace revision 失败: "+err.Error())
+		return
+	}
+	if rev != nil && h.workspaceSvc != nil {
+		if syncErr := h.workspaceSvc.SyncOverlayContent(c.Request.Context(), rev.ID, ct.ID, markdown); syncErr != nil {
+			response.InternalError(c, "回写 workspace overlay 失败: "+syncErr.Error())
+			return
+		}
+	}
+
+	message := "success"
+	if req.Status == "published" {
+		if err := h.csvc(c).UpdateStatus(ct, content.UpdateStatusRequest{Status: "published"}, false); err != nil {
+			if err == content.ErrModerationRequired {
+				message = "内容已提交审核，等待管理员审批"
+			} else {
+				response.UnprocessableEntity(c, 42201, err.Error())
+				return
+			}
+		}
+		if ct.Status == "published" && h.buildPublisher != nil {
+			var revisionID *uint64
+			if rev != nil {
+				revisionID = &rev.ID
+			}
+			h.publishWorkspaceBuild(c, ct.TenantID, "compose_publish", revisionID, build.WithFullRebuild())
+		}
+	}
+
+	profile := content.BuildVisualEditorContentProfile(ct, markdown)
+	c.JSON(http.StatusCreated, response.Response{
+		Code:    0,
+		Message: message,
+		Data: gin.H{
+			"content":           ct,
+			"edit_url":          "/creator/contents/" + ct.UUID + "/edit",
+			"public_route_path": profile.RoutePath,
+		},
 	})
 }
 

@@ -57,9 +57,9 @@ type StorageParams struct {
 // SiteParams holds site/platform configuration.
 type SiteParams struct {
 	PlatformDomain string `json:"platform_domain"` // e.g. "example.com"
-	BaseURL        string `json:"base_url"`         // e.g. "https://example.com"
-	ContentPath    string `json:"content_path"`     // default "./content-files"
-	Port           int    `json:"port"`             // default 8080
+	BaseURL        string `json:"base_url"`        // e.g. "https://example.com"
+	ContentPath    string `json:"content_path"`    // default "./content-files"
+	Port           int    `json:"port"`            // default 8080
 }
 
 // AdminParams holds the initial admin user to create.
@@ -393,7 +393,8 @@ security:
   account_lock_minutes: 15
 
 media:
-  max_image_size: 10485760
+  max_image_size: 209715200
+  max_video_size: 209715200
 
 comment:
   allow_guest: true

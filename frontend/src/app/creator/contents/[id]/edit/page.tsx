@@ -626,6 +626,14 @@ export default function CreatorEditContentPage() {
             contentId={id}
             visitorPlans={visitorPlans}
             locatePattern={locatePattern}
+            uploadImage={async (file) => {
+              const res = await api.creatorUploadImage(id, file);
+              return { url: res.data.url };
+            }}
+            uploadMedia={async (file) => {
+              const res = await api.creatorUploadMedia(file);
+              return res.data;
+            }}
           />
         </div>
 

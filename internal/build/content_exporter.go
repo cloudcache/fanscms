@@ -781,9 +781,10 @@ func exportContentWithBody(wd string, c render.ContentRecord, body string) error
 
 	// Build front matter.
 	fm := map[string]interface{}{
-		"title":      c.Title,
-		"draft":      c.Status != "published",
-		"content_id": c.ID,
+		"title":        c.Title,
+		"draft":        c.Status != "published",
+		"content_id":   c.ID,
+		"content_kind": normalizeExportContentKind(c.ContentKind),
 	}
 	if normalizedContentRelativePath(c) == "" && strings.TrimSpace(frontMatterSlug) != "" {
 		fm["slug"] = frontMatterSlug
@@ -901,6 +902,15 @@ func exportContentWithBody(wd string, c render.ContentRecord, body string) error
 	body = convertPaidMarkers(body)
 
 	return writeFrontMatter(targetPath, fm, body)
+}
+
+func normalizeExportContentKind(kind string) string {
+	switch strings.TrimSpace(kind) {
+	case "text_post", "photo", "video":
+		return strings.TrimSpace(kind)
+	default:
+		return "article"
+	}
 }
 
 func resolveContentExportPath(wd string, c render.ContentRecord, fallbackSlug string) (string, string) {
@@ -1058,7 +1068,7 @@ func isReservedFrontMatterKey(k string) bool {
 	switch k {
 	case "title", "slug", "type", "draft",
 		"date", "publishDate", "lastmod",
-		"layout",
+		"layout", "content_kind", "media",
 		"categories", "tags",
 		"aliases", "url",
 		"paid", "access_policy", "required_tier", "plan_ids",

@@ -34,6 +34,7 @@ type prefetchedContentRow struct {
 	Visibility          string     `gorm:"column:visibility"`
 	RequiredTier        string     `gorm:"column:required_tier"`
 	PricingRule         string     `gorm:"column:pricing_rule"`
+	ContentKind         string     `gorm:"column:content_kind"`
 	Language            string     `gorm:"column:language"`
 	Layout              string     `gorm:"column:layout"`
 	MetaJSON            string     `gorm:"column:meta_json"`
@@ -117,7 +118,7 @@ func prefetchBuildPayload(db *gorm.DB, tenantID uint64, workspaceRevisionID *uin
 	}
 	var contentRows []prefetchedContentRow
 	contentQuery := `
-		SELECT c.id, c.title, c.slug, c.type,
+		SELECT c.id, c.title, c.slug, c.type, COALESCE(c.content_kind,'article') AS content_kind,
 		    COALESCE(c.excerpt,'') AS excerpt,
 		    COALESCE(c.cover_image_url,'') AS cover_image,
 		    c.author_id, COALESCE(u.display_name,'') AS author_name,
@@ -245,7 +246,7 @@ func prefetchBuildPayload(db *gorm.DB, tenantID uint64, workspaceRevisionID *uin
 	for _, r := range contentRows {
 		rx := reactionsByContent[r.ID]
 		cp := mq.ContentPayload{
-			ID: r.ID, Title: r.Title, Slug: r.Slug, Type: r.Type, Excerpt: r.Excerpt,
+			ID: r.ID, Title: r.Title, Slug: r.Slug, Type: r.Type, ContentKind: r.ContentKind, Excerpt: r.Excerpt,
 			CoverImage: r.CoverImage, AuthorID: r.AuthorID, AuthorName: r.AuthorName,
 			AuthorAvatar: r.AuthorAvatar, Status: r.Status, Visibility: r.Visibility,
 			RequiredTier: r.RequiredTier, RequiredPlanSlugs: parseRequiredPlanSlugsFromPricingRule(r.PricingRule), Language: r.Language, Version: r.Version,

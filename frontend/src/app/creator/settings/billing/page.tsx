@@ -37,14 +37,14 @@ function formatQuota(value: number, unit?: string): string {
 
 const NUMERIC_FEATURES: { key: keyof PlanFeatures; label: string; unit?: string }[] = [
   { key: 'storage_mb', label: '存储空间', unit: 'MB' },
-  { key: 'custom_domains', label: '自定义域名', unit: '个' },
-  { key: 'visitor_plans', label: '访客订阅方案', unit: '个' },
+  { key: 'custom_domains', label: '域名绑定', unit: '个' },
+  { key: 'visitor_plans', label: '订阅计划', unit: '个' },
   { key: 'custom_pages', label: '自定义页面', unit: '个' },
   { key: 'collaborators', label: '协作者', unit: '人' },
 ];
 
 const BOOLEAN_FEATURES: { key: keyof PlanFeatures; label: string }[] = [
-  { key: 'custom_payment', label: '自定义支付' },
+  { key: 'custom_payment', label: '自定义收款' },
   { key: 'custom_ads', label: '自定义广告' },
   { key: 'custom_branding', label: '自定义品牌' },
   { key: 'paid_themes', label: '付费主题' },
@@ -55,8 +55,8 @@ const BOOLEAN_FEATURES: { key: keyof PlanFeatures; label: string }[] = [
 // usage key → feature key mapping
 const USAGE_KEYS: { usageKey: string; featureKey: keyof PlanFeatures; label: string; unit: string }[] = [
   { usageKey: 'storage_mb', featureKey: 'storage_mb', label: '存储空间', unit: 'MB' },
-  { usageKey: 'custom_domains', featureKey: 'custom_domains', label: '自定义域名', unit: '个' },
-  { usageKey: 'visitor_plans', featureKey: 'visitor_plans', label: '访客订阅方案', unit: '个' },
+  { usageKey: 'custom_domains', featureKey: 'custom_domains', label: '域名绑定', unit: '个' },
+  { usageKey: 'visitor_plans', featureKey: 'visitor_plans', label: '订阅计划', unit: '个' },
   { usageKey: 'custom_pages', featureKey: 'custom_pages', label: '自定义页面', unit: '个' },
 ];
 
@@ -218,8 +218,8 @@ export default function BillingSettingsPage() {
 
   return (
     <div className="max-w-5xl">
-      <h1 className="text-2xl font-bold text-text mb-2">套餐管理</h1>
-      <p className="text-sm text-text-muted mb-6">管理你的套餐、查看用量和升级</p>
+      <h1 className="text-2xl font-bold text-text mb-2">认证与能力</h1>
+      <p className="text-sm text-text-muted mb-6">普通创作者可以发布内容并使用子域名；认证创作者可以使用域名绑定、订阅计划、内容变现和自定义收款。</p>
 
       {message && (
         <div className={`mb-4 px-4 py-2 rounded-lg text-sm flex items-center gap-2 ${
@@ -296,7 +296,7 @@ export default function BillingSettingsPage() {
       </div>
 
       {/* ── All plans grid ── */}
-      <h2 className="text-lg font-bold text-text mb-4">全部套餐</h2>
+      <h2 className="text-lg font-bold text-text mb-4">创作者身份</h2>
       <div
         className="grid gap-5 mb-8"
         style={{ gridTemplateColumns: `repeat(${Math.min(allPlans.length, 4)}, minmax(0, 1fr))` }}
@@ -382,7 +382,7 @@ export default function BillingSettingsPage() {
                       : 'border border-border text-text hover:bg-bg-secondary'
                   } disabled:opacity-60 disabled:cursor-wait`}
                 >
-                  {upgradingPlanId === plan.id ? '跳转支付…' : '升级'}
+                  {upgradingPlanId === plan.id ? '跳转支付…' : '升级认证'}
                 </button>
               )}
             </div>

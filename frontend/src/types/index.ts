@@ -24,6 +24,7 @@ export interface Content {
   cover_image_url?: string;
   author?: Author;
   type: string;
+  content_kind?: 'article' | 'text_post' | 'photo' | 'video';
   status: string;
   render_mode: string;
   visibility: string;
@@ -48,6 +49,7 @@ export interface Content {
   // Theme-specific front matter (JSON object stringified).
   meta_json?: string;
   workspace_revision_id?: number;
+  media?: Media[];
 }
 
 export interface Author {
@@ -225,10 +227,24 @@ export interface Media {
   file_size: number;
   width?: number;
   height?: number;
+  duration_ms?: number;
+  metadata_json?: string;
   alt_text?: string;
   access_level: string;
   uploader_id: number;
   created_at: string;
+}
+
+export type ComposeAction = 'text_post' | 'photo' | 'video';
+
+export interface ComposeContentPayload {
+  action: ComposeAction;
+  title?: string;
+  body?: string;
+  media_ids?: string[];
+  status?: 'draft' | 'published';
+  visibility?: string;
+  language?: string;
 }
 
 export interface Order {

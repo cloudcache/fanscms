@@ -11,6 +11,8 @@ import type { ApiResponse, CreatorPermissions } from '@/types';
 import {
   BarChart3,
   FileText,
+  Image,
+  MessageSquareText,
   PenLine,
   TrendingUp,
   Settings,
@@ -40,6 +42,7 @@ import {
   PanelLeftOpen,
   LayoutDashboard,
   GitBranch,
+  Video,
 } from 'lucide-react';
 
 const CREATOR_ROLES = ['creator', 'editor', 'admin', 'super_admin'];
@@ -53,6 +56,7 @@ type NavItem =
       icon: React.ComponentType<{ size?: number; strokeWidth?: number; className?: string }>;
       permissionCode?: string;
       isCta?: boolean;
+      composeTone?: 'article' | 'post' | 'photo' | 'video';
     }
   | { type: 'divider'; label: string };
 
@@ -81,7 +85,10 @@ const NAV_ITEMS: NavItem[] = [
 
   // ── 发布闭环 ──────────────────────────────────────────────────────────────
   { type: 'divider', label: '发布' },
-  { href: '/creator/contents/new', label: '写文章', icon: PenLine, isCta: true },
+  { href: '/creator/contents/new/article', label: '写文章', icon: PenLine, isCta: true, composeTone: 'article' },
+  { href: '/creator/contents/new/post', label: '发帖子', icon: MessageSquareText, isCta: true, composeTone: 'post' },
+  { href: '/creator/contents/new/photo', label: '晒照片', icon: Image, isCta: true, composeTone: 'photo' },
+  { href: '/creator/contents/new/video', label: '拍视频', icon: Video, isCta: true, composeTone: 'video' },
   { href: '/creator/contents', label: '全部内容', icon: FileText, permissionCode: 'menu.creator.contents.list' },
   { href: '/creator/taxonomy', label: '分类与标签', icon: FolderTree, permissionCode: 'menu.creator.taxonomy' },
   { href: '/creator/imports', label: '内容导入', icon: FileUp, permissionCode: 'menu.creator.imports' },
@@ -90,7 +97,7 @@ const NAV_ITEMS: NavItem[] = [
   { type: 'divider', label: '变现' },
   { href: '/creator/visitor-plans', label: '订阅方案', icon: Users, permissionCode: 'menu.creator.visitor_plans' },
   { href: '/creator/earnings', label: '收益中心', icon: Wallet },
-  { href: '/creator/settings/payment', label: '收款设置', icon: CreditCard, permissionCode: 'menu.creator.settings.payment' },
+  { href: '/creator/settings/payment', label: '收款设置', icon: CreditCard },
 
   // ── 成长闭环 ──────────────────────────────────────────────────────────────
   { type: 'divider', label: '成长' },
@@ -228,11 +235,10 @@ export default function CreatorLayout({ children }: { children: React.ReactNode 
   }
 
   function isActive(href: string) {
-    // "写文章" new page: only exact match (so /creator/contents doesn't highlight it)
-    if (href === '/creator/contents/new') return pathname === '/creator/contents/new';
+    if (href.startsWith('/creator/contents/new/')) return pathname === href;
     // content list: match /creator/contents but not /new
     if (href === '/creator/contents') {
-      return pathname.startsWith('/creator/contents') && pathname !== '/creator/contents/new';
+      return pathname.startsWith('/creator/contents') && !pathname.startsWith('/creator/contents/new');
     }
     if (href === '/creator') return pathname === '/creator';
     return pathname.startsWith(href);
@@ -241,6 +247,13 @@ export default function CreatorLayout({ children }: { children: React.ReactNode 
   const handleLogout = async () => {
     await logout();
     router.replace('/login');
+  };
+
+  const composeNavTone: Record<NonNullable<Extract<NavItem, { href: string }>['composeTone']>, string> = {
+    article: 'bg-primary/10 text-primary hover:bg-primary hover:text-white',
+    post: 'bg-sky-50 text-sky-700 hover:bg-sky-600 hover:text-white',
+    photo: 'bg-rose-50 text-rose-700 hover:bg-rose-600 hover:text-white',
+    video: 'bg-violet-50 text-violet-700 hover:bg-violet-600 hover:text-white',
   };
 
   return (
@@ -299,19 +312,19 @@ export default function CreatorLayout({ children }: { children: React.ReactNode 
             const Icon = item.icon;
             const active = isActive(item.href);
 
-            // Primary CTA: 写文章 — full-width filled button style
             if (item.isCta) {
+              const idleTone = item.composeTone ? composeNavTone[item.composeTone] : 'bg-primary/10 text-primary hover:bg-primary hover:text-white';
               return (
                 <Link
                   key={item.href}
                   href={item.href}
                   onClick={closeSidebar}
-                  className={`flex items-center rounded-lg text-sm font-semibold mb-2 transition-colors ${
-                    desktopSidebarCollapsed ? 'justify-center px-2 py-2.5' : 'gap-2 px-3 py-2'
+                  className={`flex items-center rounded-lg text-sm font-semibold mb-1.5 transition-colors ${
+                    desktopSidebarCollapsed ? 'justify-center px-2 py-2.5' : 'gap-2.5 px-3 py-2.5'
                   } ${
                     active
                       ? 'bg-primary text-white shadow-sm'
-                      : 'bg-primary/10 text-primary hover:bg-primary hover:text-white'
+                      : idleTone
                   }`}
                   title={desktopSidebarCollapsed ? item.label : undefined}
                 >
