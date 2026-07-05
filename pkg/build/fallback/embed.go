@@ -59,6 +59,8 @@ import (
 //go:embed layouts/partials/cms-chrome-notice.html
 //go:embed layouts/partials/cms-social-links.html
 //go:embed layouts/partials/cms-social-icon.html
+//go:embed layouts/shortcodes/video.html
+//go:embed layouts/shortcodes/gallery.html
 //go:embed static/css/cms-shell.css
 //go:embed i18n/zh.toml
 //go:embed i18n/en.toml
@@ -125,7 +127,10 @@ var PartialFiles = []string{
 
 // ShortcodeFiles lists fallback shortcodes. Injected only when the theme
 // does not provide its own version (same name takes precedence).
-var ShortcodeFiles = []string{}
+var ShortcodeFiles = []string{
+	"video.html",
+	"gallery.html",
+}
 
 // SupportedI18nLangs are the language codes for which a fallback dictionary
 // exists. P0 ships zh + en; P1 will add ja/ko/es/fr/de/ru.

@@ -67,11 +67,28 @@ func TestInjectFallbackBundle_EmptyTheme(t *testing.T) {
 		"layouts/index.html",
 		"layouts/partials/cms-head.html",
 		"layouts/partials/cms-footer-credit.html",
+		"layouts/shortcodes/video.html",
+		"layouts/shortcodes/gallery.html",
 		"static/css/cms-shell.css",
 	} {
 		if _, err := os.Stat(filepath.Join(workDir, rel)); err != nil {
 			t.Errorf("expected %s to exist: %v", rel, err)
 		}
+	}
+}
+
+func TestInjectFallbackBundle_ShortcodeFallbackRespectsTheme(t *testing.T) {
+	workDir, themeDir := setupInjectTest(t)
+	writeThemeLayout(t, themeDir, "shortcodes/video.html", "<!-- theme video -->")
+
+	if _, err := InjectFallbackBundle(InjectOptions{WorkDir: workDir, ThemeDir: themeDir}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(workDir, "layouts", "shortcodes", "gallery.html")); err != nil {
+		t.Fatalf("expected gallery fallback shortcode to exist: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(workDir, "layouts", "shortcodes", "video.html")); !os.IsNotExist(err) {
+		t.Fatalf("expected video fallback shortcode to be skipped when theme provides it, err=%v", err)
 	}
 }
 
