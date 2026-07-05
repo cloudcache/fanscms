@@ -346,6 +346,14 @@ func (f *BuildFramework) writeRuntimeOverlayScaffold(plan *BuildWorkspacePlan) e
 		filepath.Join(rootDir, "layouts", "shortcodes", "cms_subscribe_cta.html"): cmsSubscribeCTAShortcode,
 		filepath.Join(rootDir, "layouts", "shortcodes", "cms_purchase_cta.html"):  cmsPurchaseCTAShortcode,
 	}
+	for _, sc := range fallback.ShortcodeFiles {
+		body, err := fs.ReadFile(fallback.FS, "layouts/shortcodes/"+sc)
+		if err != nil {
+			return fmt.Errorf("runtime overlay shortcode %s: %w", sc, err)
+		}
+		shortcodes[filepath.Join(rootDir, "layouts", "shortcodes", sc)] = string(body)
+		shortcodes[filepath.Join(rootDir, "themes", "cms-runtime", "layouts", "shortcodes", sc)] = string(body)
+	}
 	for path, body := range shortcodes {
 		if err := writeFile(path, []byte(body)); err != nil {
 			return err
