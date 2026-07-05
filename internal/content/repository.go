@@ -159,11 +159,11 @@ func (r *ContentRepository) List(params ContentListParams) ([]Content, int64, er
 // because they are structural records, not readable articles.
 func (r *ContentRepository) ListPublished(params PublishedContentListParams) ([]Content, int64, error) {
 	q := r.db.Model(&Content{}).
-		Where("status = ?", "published").
-		Where("visibility IN (?)", []string{"public", "login_required"}).
+		Where("contents.status = ?", "published").
+		Where("contents.visibility IN (?)", []string{"public", "login_required"}).
 		// Exclude Hugo branch bundles: root-level (_index / index) and
 		// section-level (any/path/_index or any/path/index).
-		Where("slug NOT IN ? AND slug NOT LIKE ? AND slug NOT LIKE ?",
+		Where("contents.slug NOT IN ? AND contents.slug NOT LIKE ? AND contents.slug NOT LIKE ?",
 			[]string{"_index", "index", ""},
 			"%/_index",
 			"%/index")
@@ -199,7 +199,7 @@ func (r *ContentRepository) ListPublished(params PublishedContentListParams) ([]
 	}
 
 	var total int64
-	if err := q.Distinct("contents.id").Count(&total).Error; err != nil {
+	if err := q.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
 
@@ -209,7 +209,7 @@ func (r *ContentRepository) ListPublished(params PublishedContentListParams) ([]
 		q = q.Order("CASE WHEN platform_pin.id IS NULL THEN 1 ELSE 0 END ASC").
 			Order("platform_pin.sort_order ASC")
 	}
-	err := q.Order("published_at DESC").Offset(offset).Limit(params.PerPage).Find(&contents).Error
+	err := q.Order("contents.published_at DESC").Offset(offset).Limit(params.PerPage).Find(&contents).Error
 	return contents, total, err
 }
 
