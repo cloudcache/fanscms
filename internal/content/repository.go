@@ -157,7 +157,7 @@ func (r *ContentRepository) List(params ContentListParams) ([]Content, int64, er
 // ListPublished returns published and visible contents for public access.
 // Branch bundles (_index / index used as Hugo section metadata) are excluded
 // because they are structural records, not readable articles.
-func (r *ContentRepository) ListPublished(page, perPage int, contentType string, tenantID uint64) ([]Content, int64, error) {
+func (r *ContentRepository) ListPublished(params PublishedContentListParams) ([]Content, int64, error) {
 	q := r.db.Model(&Content{}).
 		Where("status = ?", "published").
 		Where("visibility IN (?)", []string{"public", "login_required"}).
@@ -168,22 +168,59 @@ func (r *ContentRepository) ListPublished(page, perPage int, contentType string,
 			"%/_index",
 			"%/index")
 
-	if tenantID > 0 {
-		q = q.Where("tenant_id = ?", tenantID)
+	if params.TenantID > 0 {
+		q = q.Where("tenant_id = ?", params.TenantID)
 	}
-	if contentType != "" {
-		q = q.Where("type = ?", contentType)
+	if params.Type != "" {
+		q = q.Where("type = ?", params.Type)
+	}
+	if params.CategorySlug != "" {
+		q = q.Joins("JOIN content_categories cc_filter ON cc_filter.content_id = contents.id").
+			Joins("JOIN categories cat_filter ON cat_filter.id = cc_filter.category_id AND cat_filter.slug = ?", params.CategorySlug)
+	}
+	if params.TagSlug != "" {
+		q = q.Joins("JOIN content_tags ct_filter ON ct_filter.content_id = contents.id").
+			Joins("JOIN tags tag_filter ON tag_filter.id = ct_filter.tag_id AND tag_filter.slug = ?", params.TagSlug)
+	}
+
+	pinScopeType, pinScopeKey := platformPinScope(params.CategorySlug, params.TagSlug)
+	if params.TenantID == 0 {
+		q = q.Joins(
+			`LEFT JOIN content_curations platform_pin
+				ON platform_pin.content_id = contents.id
+				AND platform_pin.owner_type = 'platform'
+				AND platform_pin.tenant_id = 0
+				AND platform_pin.kind = 'pinned'
+				AND platform_pin.scope_type = ?
+				AND platform_pin.scope_key = ?`,
+			pinScopeType,
+			pinScopeKey,
+		)
 	}
 
 	var total int64
-	if err := q.Count(&total).Error; err != nil {
+	if err := q.Distinct("contents.id").Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
 
 	var contents []Content
-	offset := (page - 1) * perPage
-	err := q.Order("published_at DESC").Offset(offset).Limit(perPage).Find(&contents).Error
+	offset := (params.Page - 1) * params.PerPage
+	if params.TenantID == 0 {
+		q = q.Order("CASE WHEN platform_pin.id IS NULL THEN 1 ELSE 0 END ASC").
+			Order("platform_pin.sort_order ASC")
+	}
+	err := q.Order("published_at DESC").Offset(offset).Limit(params.PerPage).Find(&contents).Error
 	return contents, total, err
+}
+
+func platformPinScope(categorySlug, tagSlug string) (string, string) {
+	if tagSlug != "" {
+		return "tag", tagSlug
+	}
+	if categorySlug != "" {
+		return "category", categorySlug
+	}
+	return "global", ""
 }
 
 // --- Category / Tag relations ---

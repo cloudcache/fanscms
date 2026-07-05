@@ -16,6 +16,7 @@ import type {
 type Props = {
   contentId: string;
   contentTitle: string;
+  ownerType?: 'creator' | 'platform';
   onClose: () => void;
 };
 
@@ -25,15 +26,29 @@ const KINDS: { kind: CurationKind; label: string; icon: typeof Star; hint: strin
   { kind: 'pinned', label: '置顶', icon: Pin, hint: '在所选范围的列表里排到最前' },
 ];
 
-// scope token format: "global" | "cat:<id>:<slug>" | "tag:<id>:<slug>"
-function scopeToken(scope_type: CurationScopeType, id?: number, slug?: string): string {
+// scope token format:
+// creator: "global" | "cat:<id>:<slug>" | "tag:<id>:<slug>"
+// platform: "global" | "cat:<slug>" | "tag:<slug>"
+function scopeToken(ownerType: Props['ownerType'], scope_type: CurationScopeType, id?: number, slug?: string): string {
   if (scope_type === 'global') return 'global';
+  if (ownerType === 'platform') {
+    return `${scope_type === 'category' ? 'cat' : 'tag'}:${slug || ''}`;
+  }
   return `${scope_type === 'category' ? 'cat' : 'tag'}:${id}:${slug}`;
 }
 
-function tokenToItem(kind: CurationKind, token: string): CurationItem {
+function tokenToItem(ownerType: Props['ownerType'], kind: CurationKind, token: string): CurationItem {
   if (token === 'global') return { kind, scope_type: 'global' };
-  const [pfx, id, slug] = token.split(':');
+  const parts = token.split(':');
+  const pfx = parts[0];
+  if (ownerType === 'platform') {
+    return {
+      kind,
+      scope_type: pfx === 'cat' ? 'category' : 'tag',
+      scope_key: parts.slice(1).join(':'),
+    };
+  }
+  const [, id, slug] = parts;
   return {
     kind,
     scope_type: pfx === 'cat' ? 'category' : 'tag',
@@ -42,12 +57,26 @@ function tokenToItem(kind: CurationKind, token: string): CurationItem {
   };
 }
 
-function entryToToken(e: CurationEntry): string {
+function entryToToken(ownerType: Props['ownerType'], e: CurationEntry): string {
   if (e.scope_type === 'global') return 'global';
+  if (ownerType === 'platform') {
+    return `${e.scope_type === 'category' ? 'cat' : 'tag'}:${e.scope_key || ''}`;
+  }
   return `${e.scope_type === 'category' ? 'cat' : 'tag'}:${e.scope_id}:${e.scope_key || ''}`;
 }
 
-export default function CurationModal({ contentId, contentTitle, onClose }: Props) {
+function uniqueBySlug<T extends { slug: string }>(items: T[]): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  items.forEach((item) => {
+    if (!item.slug || seen.has(item.slug)) return;
+    seen.add(item.slug);
+    out.push(item);
+  });
+  return out;
+}
+
+export default function CurationModal({ contentId, contentTitle, ownerType = 'creator', onClose }: Props) {
   const [categories, setCategories] = useState<Category[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
   // selected scope tokens per kind
@@ -65,22 +94,22 @@ export default function CurationModal({ contentId, contentTitle, onClose }: Prop
     (async () => {
       try {
         const [catRes, tagRes, curRes] = await Promise.all([
-          api.creatorGetCategories() as Promise<ApiResponse<Category[]>>,
-          api.creatorGetTags() as Promise<ApiResponse<Tag[]>>,
-          api.creatorGetCurations(contentId) as Promise<ApiResponse<CurationEntry[]>>,
+          (ownerType === 'platform' ? api.adminGetCategories() : api.creatorGetCategories()) as Promise<ApiResponse<Category[]>>,
+          (ownerType === 'platform' ? api.adminGetTags() : api.creatorGetTags()) as Promise<ApiResponse<Tag[]>>,
+          (ownerType === 'platform' ? api.adminGetCurations(contentId) : api.creatorGetCurations(contentId)) as Promise<ApiResponse<CurationEntry[]>>,
         ]);
         if (cancelled) return;
         // categories may be a tree; flatten one level for selection.
         const flat: Category[] = [];
         const walk = (list: Category[]) => list.forEach((c) => { flat.push(c); if (c.children) walk(c.children); });
         walk(catRes.data || []);
-        setCategories(flat);
-        setTags(tagRes.data || []);
+        setCategories(ownerType === 'platform' ? uniqueBySlug(flat) : flat);
+        setTags(ownerType === 'platform' ? uniqueBySlug(tagRes.data || []) : tagRes.data || []);
         const next: Record<CurationKind, Set<string>> = {
           featured: new Set(), recommended: new Set(), pinned: new Set(),
         };
         (curRes.data || []).forEach((e) => {
-          if (next[e.kind]) next[e.kind].add(entryToToken(e));
+          if (next[e.kind]) next[e.kind].add(entryToToken(ownerType, e));
         });
         setSelected(next);
       } catch {
@@ -90,7 +119,7 @@ export default function CurationModal({ contentId, contentTitle, onClose }: Prop
       }
     })();
     return () => { cancelled = true; };
-  }, [contentId]);
+  }, [contentId, ownerType]);
 
   const toggle = (kind: CurationKind, token: string) => {
     setSelected((prev) => {
@@ -103,16 +132,18 @@ export default function CurationModal({ contentId, contentTitle, onClose }: Prop
   const items = useMemo<CurationItem[]>(() => {
     const out: CurationItem[] = [];
     (Object.keys(selected) as CurationKind[]).forEach((kind) => {
-      selected[kind].forEach((token) => out.push(tokenToItem(kind, token)));
+      selected[kind].forEach((token) => out.push(tokenToItem(ownerType, kind, token)));
     });
     return out;
-  }, [selected]);
+  }, [ownerType, selected]);
 
   const save = async () => {
     setSaving(true);
     setError('');
     try {
-      const res = (await api.creatorSetCurations(contentId, items)) as ApiResponse<null>;
+      const res = (await (ownerType === 'platform'
+        ? api.adminSetCurations(contentId, items)
+        : api.creatorSetCurations(contentId, items))) as ApiResponse<null>;
       if (res.code !== 0) { setError(res.message || '保存失败'); return; }
       onClose();
     } catch {
@@ -130,7 +161,9 @@ export default function CurationModal({ contentId, contentTitle, onClose }: Prop
       >
         <div className="flex items-center justify-between border-b border-border px-5 py-3">
           <div>
-            <h2 className="text-sm font-semibold text-text">内容运营</h2>
+            <h2 className="text-sm font-semibold text-text">
+              {ownerType === 'platform' ? '平台内容运营' : '内容运营'}
+            </h2>
             <p className="text-xs text-text-muted truncate max-w-[24rem]">{contentTitle}</p>
           </div>
           <button onClick={onClose} className="text-text-muted hover:text-text"><X size={18} /></button>
@@ -154,13 +187,13 @@ export default function CurationModal({ contentId, contentTitle, onClose }: Prop
                     onClick={() => toggle(kind, 'global')}
                   />
                   {categories.map((c) => {
-                    const t = scopeToken('category', c.id, c.slug);
+                    const t = scopeToken(ownerType, 'category', c.id, c.slug);
                     return (
                       <ScopeChip key={t} label={`分类·${c.name}`} active={selected[kind].has(t)} onClick={() => toggle(kind, t)} />
                     );
                   })}
                   {tags.map((tg) => {
-                    const t = scopeToken('tag', tg.id, tg.slug);
+                    const t = scopeToken(ownerType, 'tag', tg.id, tg.slug);
                     return (
                       <ScopeChip key={t} label={`标签·${tg.name}`} active={selected[kind].has(t)} onClick={() => toggle(kind, t)} />
                     );

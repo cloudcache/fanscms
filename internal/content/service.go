@@ -824,14 +824,14 @@ func (s *ContentService) RollbackVersion(content *Content, targetVersion uint, e
 }
 
 // ListPublished returns published contents for public access.
-func (s *ContentService) ListPublished(page, perPage int, contentType string, tenantID uint64) ([]Content, int64, error) {
-	if page < 1 {
-		page = 1
+func (s *ContentService) ListPublished(params PublishedContentListParams) ([]Content, int64, error) {
+	if params.Page < 1 {
+		params.Page = 1
 	}
-	if perPage < 1 || perPage > 100 {
-		perPage = 20
+	if params.PerPage < 1 || params.PerPage > 100 {
+		params.PerPage = 20
 	}
-	return s.repo.ListPublished(page, perPage, contentType, tenantID)
+	return s.repo.ListPublished(params)
 }
 
 // CheckAccess determines whether a user can view a content based on visibility settings.

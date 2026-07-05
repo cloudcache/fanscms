@@ -107,6 +107,15 @@ type ContentListParams struct {
 	TenantID    uint64 `form:"-"` // set programmatically, not from query
 }
 
+type PublishedContentListParams struct {
+	Page         int
+	PerPage      int
+	Type         string
+	TenantID     uint64
+	CategorySlug string
+	TagSlug      string
+}
+
 // ContentHandler contains HTTP handlers for content endpoints.
 type ContentHandler struct {
 	svc            *ContentService
@@ -975,12 +984,21 @@ func (h *ContentHandler) PublicListContents(c *gin.Context) {
 		}
 	}
 	contentType := c.Query("type")
+	categorySlug := c.Query("category")
+	tagSlug := c.Query("tag")
 
 	// Get tenant_id from middleware (0 = show all/main site)
 	tenantID, _ := c.Get("tenant_id")
 	tid, _ := tenantID.(uint64)
 
-	contents, total, err := h.svc.ListPublished(page, perPage, contentType, tid)
+	contents, total, err := h.svc.ListPublished(PublishedContentListParams{
+		Page:         page,
+		PerPage:      perPage,
+		Type:         contentType,
+		TenantID:     tid,
+		CategorySlug: categorySlug,
+		TagSlug:      tagSlug,
+	})
 	if err != nil {
 		response.InternalError(c, "获取内容列表失败")
 		return

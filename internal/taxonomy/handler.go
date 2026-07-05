@@ -3,6 +3,7 @@ package taxonomy
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	"cms/internal/tenant"
 	"cms/pkg/middleware"
@@ -67,8 +68,12 @@ func (h *TaxonomyHandler) RegisterCreatorRoutes(rg *gin.RouterGroup) {
 func (h *TaxonomyHandler) ListCategories(c *gin.Context) {
 	tenantID, ok := h.resolveTenantID(c)
 	if !ok {
-		response.BadRequest(c, "无法解析租户信息")
-		return
+		if isPublicTaxonomyRoute(c) {
+			tenantID = 0
+		} else {
+			response.BadRequest(c, "无法解析租户信息")
+			return
+		}
 	}
 
 	tree, err := h.csvc(c).ListCategoryTree(tenantID)
@@ -184,8 +189,12 @@ func (h *TaxonomyHandler) DeleteCategory(c *gin.Context) {
 func (h *TaxonomyHandler) ListTags(c *gin.Context) {
 	tenantID, ok := h.resolveTenantID(c)
 	if !ok {
-		response.BadRequest(c, "无法解析租户信息")
-		return
+		if isPublicTaxonomyRoute(c) {
+			tenantID = 0
+		} else {
+			response.BadRequest(c, "无法解析租户信息")
+			return
+		}
 	}
 	tags, err := h.csvc(c).ListTags(tenantID)
 	if err != nil {
@@ -193,6 +202,10 @@ func (h *TaxonomyHandler) ListTags(c *gin.Context) {
 		return
 	}
 	response.Success(c, tags)
+}
+
+func isPublicTaxonomyRoute(c *gin.Context) bool {
+	return !strings.Contains(c.FullPath(), "/creator/")
 }
 
 // ListTagsAdmin handles GET /admin/tags.
