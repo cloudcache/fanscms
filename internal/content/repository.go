@@ -174,6 +174,9 @@ func (r *ContentRepository) ListPublished(params PublishedContentListParams) ([]
 	if params.Type != "" {
 		q = q.Where("type = ?", params.Type)
 	}
+	if params.ContentKind != "" {
+		q = q.Where("contents.content_kind = ?", params.ContentKind)
+	}
 	if params.CategorySlug != "" {
 		q = q.Joins("JOIN content_categories cc_filter ON cc_filter.content_id = contents.id").
 			Joins("JOIN categories cat_filter ON cat_filter.id = cc_filter.category_id AND cat_filter.slug = ?", params.CategorySlug)

@@ -111,6 +111,7 @@ type PublishedContentListParams struct {
 	Page         int
 	PerPage      int
 	Type         string
+	ContentKind  string
 	TenantID     uint64
 	CategorySlug string
 	TagSlug      string
@@ -984,6 +985,7 @@ func (h *ContentHandler) PublicListContents(c *gin.Context) {
 		}
 	}
 	contentType := c.Query("type")
+	contentKind := c.Query("kind")
 	categorySlug := c.Query("category")
 	tagSlug := c.Query("tag")
 
@@ -995,6 +997,7 @@ func (h *ContentHandler) PublicListContents(c *gin.Context) {
 		Page:         page,
 		PerPage:      perPage,
 		Type:         contentType,
+		ContentKind:  contentKind,
 		TenantID:     tid,
 		CategorySlug: categorySlug,
 		TagSlug:      tagSlug,

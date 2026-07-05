@@ -17,30 +17,17 @@ import Footer from '@/components/Footer';
 import ArticleCard from '@/components/ArticleCard';
 import LoadingSkeleton from '@/components/LoadingSkeleton';
 import { api } from '@/lib/api';
-import type { ApiResponse, Category, Content } from '@/types';
+import type { ApiResponse, Content } from '@/types';
 
 const FALLBACK_TOPICS = ['技术', '生活', '影像', '产品', '成长', '城市', 'AI', '独立创作'];
 
-function flattenCategories(items: Category[]): Category[] {
-  const out: Category[] = [];
-  const walk = (list: Category[]) => {
-    list.forEach((item) => {
-      out.push(item);
-      if (item.children?.length) walk(item.children);
-    });
-  };
-  walk(items);
-  return out;
-}
-
-function uniqueCategoriesBySlug(items: Category[]): Category[] {
-  const seen = new Set<string>();
-  return items.filter((item) => {
-    if (!item.slug || seen.has(item.slug)) return false;
-    seen.add(item.slug);
-    return true;
-  });
-}
+const KIND_TABS = [
+  { value: '', label: '全部', hint: '全站内容流' },
+  { value: 'article', label: '文章', hint: '长文与页面' },
+  { value: 'text_post', label: '帖子', hint: '短内容' },
+  { value: 'photo', label: '照片', hint: '图片与图集' },
+  { value: 'video', label: '视频', hint: '视频内容' },
+];
 
 function formatDate(value?: string): string {
   if (!value) return '';
@@ -58,47 +45,64 @@ function heroImage(content?: Content): string | undefined {
   return content?.cover_image_url || content?.media?.find((item) => item.mime_type.startsWith('image/'))?.public_url || undefined;
 }
 
+function balanceByTenant(items: Content[]): Content[] {
+  const tenantOrder: number[] = [];
+  const groups = new Map<number, Content[]>();
+  items.forEach((item) => {
+    const tenantID = item.tenant_id || 0;
+    if (!groups.has(tenantID)) {
+      groups.set(tenantID, []);
+      tenantOrder.push(tenantID);
+    }
+    groups.get(tenantID)!.push(item);
+  });
+
+  const out: Content[] = [];
+  let changed = true;
+  while (changed) {
+    changed = false;
+    tenantOrder.forEach((tenantID) => {
+      const next = groups.get(tenantID)?.shift();
+      if (next) {
+        out.push(next);
+        changed = true;
+      }
+    });
+  }
+  return out;
+}
+
 export default function HomePage() {
   const [contents, setContents] = useState<Content[]>([]);
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [activeCategory, setActiveCategory] = useState('');
+  const [activeKind, setActiveKind] = useState('');
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(true);
 
-  const flatCategories = useMemo(() => uniqueCategoriesBySlug(flattenCategories(categories)), [categories]);
-  const lead = contents[0];
-  const secondary = contents.slice(1, 4);
-  const feed = contents.slice(lead ? 4 : 0);
-  const topics = flatCategories.length > 0 ? flatCategories.slice(0, 10).map((item) => item.name) : FALLBACK_TOPICS;
+  const balancedContents = useMemo(() => balanceByTenant(contents), [contents]);
+  const activeTab = KIND_TABS.find((tab) => tab.value === activeKind) || KIND_TABS[0];
+  const lead = balancedContents[0];
+  const secondary = balancedContents.slice(1, 4);
+  const feed = balancedContents.slice(lead ? 4 : 0);
 
-  useEffect(() => {
-    api.getCategories()
-      .then((res) => {
-        const data = res as ApiResponse<Category[]>;
-        setCategories(data.data || []);
-      })
-      .catch(() => {});
-  }, []);
-
-  const fetchContents = useCallback(async (pageNum: number, categorySlug: string, append = false) => {
+  const fetchContents = useCallback(async (pageNum: number, kind: string, append = false) => {
     if (append) setLoadingMore(true);
     else setLoading(true);
 
     try {
       const params: Record<string, string> = {
         page: String(pageNum),
-        per_page: '12',
+        per_page: '36',
       };
-      if (categorySlug) params.category = categorySlug;
+      if (kind) params.kind = kind;
 
       const res = (await api.getContents(params)) as ApiResponse<Content[]>;
       const next = res.data || [];
       setContents((prev) => (append ? [...prev, ...next] : next));
 
       const meta = res.meta;
-      setHasMore(meta ? meta.page * meta.per_page < meta.total : next.length >= 12);
+      setHasMore(meta ? meta.page * meta.per_page < meta.total : next.length >= 36);
     } catch {
       if (!append) setContents([]);
       setHasMore(false);
@@ -110,13 +114,13 @@ export default function HomePage() {
 
   useEffect(() => {
     setPage(1);
-    fetchContents(1, activeCategory);
-  }, [activeCategory, fetchContents]);
+    fetchContents(1, activeKind);
+  }, [activeKind, fetchContents]);
 
   const loadMore = () => {
     const nextPage = page + 1;
     setPage(nextPage);
-    fetchContents(nextPage, activeCategory, true);
+    fetchContents(nextPage, activeKind, true);
   };
 
   return (
@@ -132,7 +136,7 @@ export default function HomePage() {
                 编辑置顶
               </span>
               <span className="text-sm text-[#6b7280]">
-                {activeCategory ? `分类：${flatCategories.find((item) => item.slug === activeCategory)?.name || activeCategory}` : '全站精选'}
+                {activeTab.hint}
               </span>
             </div>
 
@@ -192,7 +196,7 @@ export default function HomePage() {
                 发现话题
               </div>
               <div className="flex flex-wrap gap-2">
-                {topics.map((topic) => (
+                {FALLBACK_TOPICS.map((topic) => (
                   <span key={topic} className="rounded-full bg-[#f1f4f9] px-3 py-1.5 text-sm text-[#5f6b7a]">
                     {topic}
                   </span>
@@ -215,22 +219,22 @@ export default function HomePage() {
         <section className="py-6">
           <div className="flex gap-2 overflow-x-auto pb-2">
             <button
-              onClick={() => setActiveCategory('')}
+              onClick={() => setActiveKind('')}
               className={`shrink-0 rounded-full px-4 py-2 text-sm font-semibold transition ${
-                activeCategory === '' ? 'bg-[#171c2a] text-white' : 'bg-white text-[#5f6b7a] hover:text-[#171c2a]'
+                activeKind === '' ? 'bg-[#171c2a] text-white' : 'bg-white text-[#5f6b7a] hover:text-[#171c2a]'
               }`}
             >
               全部
             </button>
-            {flatCategories.slice(0, 16).map((category) => (
+            {KIND_TABS.slice(1).map((tab) => (
               <button
-                key={`${category.tenant_id || 0}-${category.id}`}
-                onClick={() => setActiveCategory(category.slug)}
+                key={tab.value}
+                onClick={() => setActiveKind(tab.value)}
                 className={`shrink-0 rounded-full px-4 py-2 text-sm font-semibold transition ${
-                  activeCategory === category.slug ? 'bg-[#171c2a] text-white' : 'bg-white text-[#5f6b7a] hover:text-[#171c2a]'
+                  activeKind === tab.value ? 'bg-[#171c2a] text-white' : 'bg-white text-[#5f6b7a] hover:text-[#171c2a]'
                 }`}
               >
-                {category.name}
+                {tab.label}
               </button>
             ))}
           </div>
@@ -255,7 +259,7 @@ export default function HomePage() {
           <div className="rounded-[8px] border border-[#e5e7eb] bg-white px-5">
             <div className="flex items-center justify-between border-b border-[#eef1f5] py-4">
               <h2 className="text-lg font-bold text-[#171c2a]">最新发布</h2>
-              <span className="text-sm text-[#7b8494]">{activeCategory ? '分类内容流' : '全站内容流'}</span>
+              <span className="text-sm text-[#7b8494]">{activeTab.hint}</span>
             </div>
 
             {loading ? (
@@ -299,13 +303,13 @@ export default function HomePage() {
               <div className="rounded-[8px] border border-[#e5e7eb] bg-white p-5">
                 <h3 className="mb-4 text-sm font-bold text-[#171c2a]">推荐分类</h3>
                 <div className="space-y-2">
-                  {flatCategories.slice(0, 8).map((category) => (
+                  {KIND_TABS.map((tab) => (
                     <button
-                      key={`side-${category.tenant_id || 0}-${category.id}`}
-                      onClick={() => setActiveCategory(category.slug)}
+                      key={`side-${tab.value || 'all'}`}
+                      onClick={() => setActiveKind(tab.value)}
                       className="block w-full rounded-[8px] px-3 py-2 text-left text-sm text-[#5f6b7a] transition hover:bg-[#f1f4f9] hover:text-[#171c2a]"
                     >
-                      {category.name}
+                      {tab.label}
                     </button>
                   ))}
                 </div>
