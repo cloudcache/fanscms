@@ -50,7 +50,7 @@ func TestExpandPlatformShortcodesVideo(t *testing.T) {
 	if !strings.Contains(out, `<video controls preload="metadata">`) {
 		t.Fatalf("video shortcode was not expanded: %q", out)
 	}
-	if !strings.Contains(out, `<source src="/api/v1/media/id/file" type="video/mp4">`) {
+	if !strings.Contains(out, `<source src="/api/v1/media/id/file?v=1" type="video/mp4">`) {
 		t.Fatalf("video source missing: %q", out)
 	}
 	if strings.Contains(out, "{{< video") {

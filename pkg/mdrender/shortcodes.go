@@ -80,7 +80,7 @@ func renderPlatformVideo(args map[string]string) string {
 </div>
 `, id, title)
 	default:
-		src := escapeAttr(firstNonEmpty(args["src"], args["url"]))
+		src := escapeAttr(withMediaCacheVersion(firstNonEmpty(args["src"], args["url"])))
 		if src == "" {
 			return "<!-- video: missing src -->"
 		}
@@ -109,4 +109,11 @@ func firstNonEmpty(candidates ...string) string {
 		}
 	}
 	return ""
+}
+
+func withMediaCacheVersion(src string) string {
+	if src == "" || !strings.Contains(src, "/api/v1/media/") || strings.Contains(src, "?") {
+		return src
+	}
+	return src + "?v=1"
 }

@@ -1,4 +1,7 @@
 {{- $src := or (.Get "src") (.Get "url") -}}
+{{- if and $src (in $src "/api/v1/media/") (not (in $src "?")) -}}
+  {{- $src = printf "%s?v=1" $src -}}
+{{- end -}}
 {{- $title := or (.Get "title") "Video" -}}
 {{- $poster := .Get "poster" -}}
 {{- $type := or (.Get "type") "video/mp4" -}}

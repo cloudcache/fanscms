@@ -2,6 +2,8 @@ package media
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -179,13 +181,22 @@ func (h *MediaHandler) ServeMediaFile(c *gin.Context) {
 		return
 	}
 
-	data, err := h.svc.storage.Read(storagePath)
+	fullPath := filepath.Join(h.svc.storage.BasePath, storagePath)
+	file, err := os.Open(fullPath)
 	if err != nil {
 		response.InternalError(c, "failed to read file")
 		return
 	}
+	defer file.Close()
 
-	c.Data(http.StatusOK, mimeType, data)
+	info, err := file.Stat()
+	if err != nil {
+		response.InternalError(c, "failed to stat file")
+		return
+	}
+
+	c.Header("Content-Type", mimeType)
+	http.ServeContent(c.Writer, c.Request, filepath.Base(storagePath), info.ModTime(), file)
 }
 
 func (h *MediaHandler) resolveTenantIDForRead(c *gin.Context) (uint64, bool) {
