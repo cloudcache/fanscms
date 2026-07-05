@@ -44,3 +44,26 @@ func TestToHTML_ShortcodesStayAsSource(t *testing.T) {
 		t.Fatalf("shortcode must not be executed in preview, got %q", out)
 	}
 }
+
+func TestExpandPlatformShortcodesVideo(t *testing.T) {
+	out := ExpandPlatformShortcodes(`before {{< video src="/api/v1/media/id/file" title="demo.mp4" >}} after`)
+	if !strings.Contains(out, `<video controls preload="metadata">`) {
+		t.Fatalf("video shortcode was not expanded: %q", out)
+	}
+	if !strings.Contains(out, `<source src="/api/v1/media/id/file" type="video/mp4">`) {
+		t.Fatalf("video source missing: %q", out)
+	}
+	if strings.Contains(out, "{{< video") {
+		t.Fatalf("raw shortcode leaked: %q", out)
+	}
+}
+
+func TestToHTMLWithPlatformShortcodes(t *testing.T) {
+	out, err := ToHTMLWithPlatformShortcodes(`{{< youtube id="abc123" title="Demo" >}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `<iframe src="https://www.youtube.com/embed/abc123"`) {
+		t.Fatalf("youtube shortcode was not expanded: %q", out)
+	}
+}

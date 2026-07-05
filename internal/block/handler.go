@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"cms/internal/workspace"
+	"cms/pkg/mdrender"
 	"cms/pkg/middleware"
 	"cms/pkg/response"
 
@@ -231,7 +232,7 @@ func (h *MarkdownHandler) GetPublicMarkdown(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, gin.H{"content": filtered})
+	response.Success(c, gin.H{"content": mdrender.ExpandPlatformShortcodes(filtered)})
 }
 
 func (h *MarkdownHandler) bindContentWorkspaceRevision(c *gin.Context, contentID, editorID uint64) (*workspace.WorkspaceRevision, error) {

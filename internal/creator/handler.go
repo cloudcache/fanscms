@@ -297,10 +297,9 @@ func (h *CreatorHandler) GetFollowing(c *gin.Context) {
 // ---------------------------------------------------------------------------
 
 // PreviewMarkdown renders the editor's current Markdown buffer to HTML using the SAME
-// goldmark config as the Go SSG engine (pkg/mdrender), so the instant draft preview
-// matches published output for the body. Hugo shortcodes / render hooks / theme
-// templates+CSS are intentionally NOT executed — they pass through as source. The
-// frontend sends the live (possibly unsaved) buffer, so no save/build is needed.
+// goldmark config as the Go SSG engine (pkg/mdrender). Platform-authored media
+// shortcodes are expanded so the instant preview matches published media output.
+// Theme-only shortcodes / render hooks are still left for Hugo builds.
 func (h *CreatorHandler) PreviewMarkdown(c *gin.Context) {
 	var req struct {
 		Markdown string `json:"markdown"`
@@ -309,7 +308,7 @@ func (h *CreatorHandler) PreviewMarkdown(c *gin.Context) {
 		response.BadRequest(c, "请求参数无效")
 		return
 	}
-	html, err := mdrender.ToHTML(req.Markdown)
+	html, err := mdrender.ToHTMLWithPlatformShortcodes(req.Markdown)
 	if err != nil {
 		response.InternalError(c, "渲染失败")
 		return

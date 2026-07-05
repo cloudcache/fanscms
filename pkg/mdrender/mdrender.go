@@ -45,3 +45,9 @@ func ToHTML(raw string) (string, error) {
 	}
 	return buf.String(), nil
 }
+
+// ToHTMLWithPlatformShortcodes expands the small set of platform-authored
+// shortcodes that also need to work in API previews, then renders Markdown.
+func ToHTMLWithPlatformShortcodes(raw string) (string, error) {
+	return ToHTML(ExpandPlatformShortcodes(raw))
+}

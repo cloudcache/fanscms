@@ -18,6 +18,7 @@ import (
 	"cms/internal/plangate"
 	tmpl "cms/internal/template"
 	"cms/internal/workspace"
+	"cms/pkg/mdrender"
 	"cms/pkg/middleware"
 	"cms/pkg/response"
 	"cms/pkg/tenantfs"
@@ -1975,7 +1976,7 @@ func (h *Handler) PublicGetSiteContentMarkdown(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, gin.H{"content": md})
+	response.Success(c, gin.H{"content": mdrender.ExpandPlatformShortcodes(md)})
 }
 
 func valueOrEmpty(v *string) string {
