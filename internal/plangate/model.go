@@ -173,6 +173,9 @@ type UpdateCreatorPlanRequest struct {
 type AssignPlanRequest struct {
 	PlanID uint   `json:"plan_id" binding:"required"`
 	Reason string `json:"reason" binding:"max=500"`
+	// DurationDays, when > 0, sets an expiry (now + days) on the grant; nil/0 means
+	// a permanent admin grant (no expiry). report 12 §P1.
+	DurationDays *int `json:"duration_days"`
 }
 
 // CreateVisitorPlanRequest is the body for POST /creator/visitor-plans.

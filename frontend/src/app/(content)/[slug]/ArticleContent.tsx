@@ -146,7 +146,7 @@ export default function ArticleContent() {
         </div>
       )}
 
-      <div className="max-w-3xl mx-auto px-6">
+      <div className="max-w-4xl mx-auto px-6">
         {/* Article header */}
         <header className={content.cover_image_url ? '-mt-32 relative z-10' : 'pt-10'}>
           <h1

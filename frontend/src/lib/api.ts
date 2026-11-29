@@ -192,8 +192,18 @@ class ApiClient {
       headers,
       body: formData,
     });
-    const data = await res.json();
-    if (data.code !== 0) throw new ApiError(data.code, data.message, data.errors);
+    const text = await res.text();
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      // Non-JSON response — typically a 413 Payload Too Large from a reverse
+      // proxy / WAF in front of the API, or a 502/504 gateway error.
+      throw new ApiError(res.status, text || `HTTP ${res.status}`, []);
+    }
+    if (!res.ok || data.code !== 0) {
+      throw new ApiError(data.code ?? res.status, data.message ?? `HTTP ${res.status}`, data.errors ?? []);
+    }
     return data;
   }
 

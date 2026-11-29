@@ -153,6 +153,7 @@ export default function EditContentPage() {
 
   // Save status
   const [saveStatus, setSaveStatus] = useState<'saved' | 'unsaved' | 'saving'>('saved');
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [metaSaving, setMetaSaving] = useState(false);
   const autoSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastSavedMarkdown = useRef('');
@@ -265,9 +266,16 @@ export default function EditContentPage() {
       await api.adminSaveMarkdown(id, markdown, false);
       lastSavedMarkdown.current = markdown;
       setSaveStatus('saved');
+      setSaveError(null);
       if (showVersions || inspectorTab === 'history') loadVersions();
-    } catch {
+    } catch (err) {
       setSaveStatus('unsaved');
+      const e = err as { code?: number; message?: string };
+      setSaveError(
+        e?.code === 413
+          ? '内容过长，超过服务器请求体限制（413），请缩减或联系管理员'
+          : e?.message || '保存失败，请重试'
+      );
     }
   }, [id, markdown, showVersions, inspectorTab, loadVersions]);
 
@@ -541,6 +549,9 @@ export default function EditContentPage() {
               {saveStatus === 'saved' && '已保存'}
               {saveStatus === 'saving' && '保存中...'}
               {saveStatus === 'unsaved' && '未保存更改'}
+              {saveError && saveStatus === 'unsaved' && (
+                <span className="ml-1 max-w-[220px] truncate text-red-500" title={saveError}>· {saveError}</span>
+              )}
             </span>
           </div>
         </div>

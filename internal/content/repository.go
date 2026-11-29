@@ -2,10 +2,16 @@ package content
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
+
+// ErrVersionConflict is returned when a concurrent edit has already advanced the
+// content's version since the caller loaded it (optimistic concurrency control).
+var ErrVersionConflict = errors.New("content was modified by another session")
 
 // ContentRepository handles data access for content entities.
 type ContentRepository struct {
@@ -94,8 +100,72 @@ func (r *ContentRepository) FindByUUIDAndTenant(uuid string, tenantID uint64) (*
 }
 
 // Update saves changes to an existing content record.
+//
+// Deprecated: prefer UpdateWithVersion/UpdateAndCreateVersion, which guard against
+// lost updates. Kept for any non-editor callers that intentionally overwrite.
 func (r *ContentRepository) Update(content *Content) error {
 	return r.db.Save(content).Error
+}
+
+// UpdateWithVersion writes content only if the stored version still equals
+// expected. It locks the row on MySQL so two writers cannot both pass the check.
+// Returns applied=false (no error) on a conflict.
+func (r *ContentRepository) UpdateWithVersion(content *Content, expected uint) (bool, error) {
+	applied := false
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		current, err := lockedContentVersion(tx, content.ID)
+		if err != nil {
+			return err
+		}
+		if current != expected {
+			return nil
+		}
+		if err := tx.Save(content).Error; err != nil {
+			return err
+		}
+		applied = true
+		return nil
+	})
+	return applied, err
+}
+
+// UpdateAndCreateVersion atomically writes content and appends a version row when
+// the stored version still equals expected. Returns applied=false on conflict.
+func (r *ContentRepository) UpdateAndCreateVersion(content *Content, expected uint, ver *ContentVersion) (bool, error) {
+	applied := false
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		current, err := lockedContentVersion(tx, content.ID)
+		if err != nil {
+			return err
+		}
+		if current != expected {
+			return nil
+		}
+		if err := tx.Save(content).Error; err != nil {
+			return err
+		}
+		if err := tx.Create(ver).Error; err != nil {
+			return err
+		}
+		applied = true
+		return nil
+	})
+	return applied, err
+}
+
+// lockedContentVersion reads contents.version under a row lock on MySQL. On other
+// dialects (e.g. sqlite in tests) it reads without a lock; the version comparison
+// still rejects stale writes.
+func lockedContentVersion(tx *gorm.DB, id uint64) (uint, error) {
+	q := tx.Model(&Content{}).Where("id = ?", id)
+	if tx.Dialector.Name() == "mysql" {
+		q = q.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	var row struct{ Version uint }
+	if err := q.Select("version").Take(&row).Error; err != nil {
+		return 0, err
+	}
+	return row.Version, nil
 }
 
 // SoftDelete performs a soft delete on a content record.

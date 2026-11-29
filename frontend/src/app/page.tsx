@@ -19,7 +19,7 @@ import LoadingSkeleton from '@/components/LoadingSkeleton';
 import { api } from '@/lib/api';
 import type { ApiResponse, Content } from '@/types';
 
-const FALLBACK_TOPICS = ['技术', '生活', '影像', '产品', '成长', '城市', 'AI', '独立创作'];
+const FALLBACK_TOPICS = ['技术', '生活', '影像', '产品', '成长', '城市', 'GEO', '独立创作'];
 
 const KIND_TABS = [
   { value: '', label: '全部', hint: '全站内容流' },
@@ -297,6 +297,7 @@ export default function HomePage() {
                 <div className="space-y-3 text-sm text-[#5f6b7a]">
                   <p>独立站点与绑定域名</p>
                   <p>内容订阅与付费阅读</p>
+                  <p>GEO 内容工程与模型可读分发</p>
                   <p>跨作者编辑推荐与置顶</p>
                 </div>
               </div>

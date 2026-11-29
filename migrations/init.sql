@@ -23,10 +23,11 @@ CREATE TABLE IF NOT EXISTS `users` (
     `password`            VARCHAR(255)    NOT NULL COMMENT 'bcrypt hash',
     `display_name`        VARCHAR(128)    NULL DEFAULT NULL,
     `avatar_url`          VARCHAR(512)    NULL DEFAULT NULL,
-    `status`              ENUM('active','disabled','banned') NOT NULL DEFAULT 'active',
+    `status`              ENUM('active','disabled','banned','deactivated') NOT NULL DEFAULT 'active',
     `is_creator`          BOOLEAN         NOT NULL DEFAULT FALSE,
     `creator_verified_at` TIMESTAMP       NULL DEFAULT NULL,
     `email_verified_at`   DATETIME        NULL DEFAULT NULL,
+    `deactivated_at`      DATETIME        NULL DEFAULT NULL COMMENT 'self-service closure time; erased after retention (report 12 §P1)',
     `last_login_at`       DATETIME        NULL DEFAULT NULL,
     `login_fail_count`    TINYINT         NOT NULL DEFAULT 0,
     `locked_until`        DATETIME        NULL DEFAULT NULL,
@@ -56,6 +57,20 @@ CREATE TABLE IF NOT EXISTS `password_reset_tokens` (
     UNIQUE KEY `uk_prt_token` (`token_hash`),
     INDEX `idx_prt_user` (`user_id`),
     CONSTRAINT `fk_prt_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 1c. email_verification_tokens (report 12 §P1 — hard-gate email verification)
+CREATE TABLE IF NOT EXISTS `email_verification_tokens` (
+    `id`         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `user_id`    BIGINT          NOT NULL,
+    `token_hash` CHAR(64)        NOT NULL COMMENT 'sha256 hex of the emailed token',
+    `expires_at` DATETIME        NOT NULL,
+    `used_at`    DATETIME        NULL DEFAULT NULL,
+    `created_at` DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_evt_token` (`token_hash`),
+    INDEX `idx_evt_user` (`user_id`),
+    CONSTRAINT `fk_evt_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ─────────────────────────────────────────────────────────────────────────────
@@ -334,7 +349,7 @@ CREATE TABLE IF NOT EXISTS `content_versions` (
     `change_note`     VARCHAR(256)    NULL DEFAULT NULL,
     `created_at`      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
-    INDEX `idx_content_versions_content` (`content_id`, `version`),
+    UNIQUE KEY `uk_content_versions_content_version` (`content_id`, `version`),
     CONSTRAINT `fk_content_versions_content` FOREIGN KEY (`content_id`) REFERENCES `contents` (`id`) ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT `fk_content_versions_editor` FOREIGN KEY (`editor_id`) REFERENCES `users` (`id`) ON DELETE SET NULL ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -876,6 +891,7 @@ CREATE TABLE IF NOT EXISTS `creator_plan_subscriptions` (
     `updated_at`    TIMESTAMP       DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     INDEX `idx_cps_tenant` (`tenant_id`),
     INDEX `idx_cps_plan` (`plan_id`),
+    UNIQUE KEY `uk_cps_order` (`order_id`),
     CONSTRAINT `fk_cps_tenant` FOREIGN KEY (`tenant_id`) REFERENCES `tenants` (`id`),
     CONSTRAINT `fk_cps_plan`   FOREIGN KEY (`plan_id`)   REFERENCES `creator_plans` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -924,6 +940,7 @@ CREATE TABLE IF NOT EXISTS `visitor_subscriptions` (
     `updated_at`    TIMESTAMP       DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     INDEX `idx_vs_user_tenant` (`user_id`, `tenant_id`),
     INDEX `idx_vs_tenant_plan` (`tenant_id`, `plan_id`),
+    UNIQUE KEY `uk_vs_order` (`order_id`),
     CONSTRAINT `fk_vs_tenant` FOREIGN KEY (`tenant_id`) REFERENCES `tenants` (`id`),
     CONSTRAINT `fk_vs_user`   FOREIGN KEY (`user_id`)   REFERENCES `users` (`id`),
     CONSTRAINT `fk_vs_plan`   FOREIGN KEY (`plan_id`)   REFERENCES `visitor_plans` (`id`)

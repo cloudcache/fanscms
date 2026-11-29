@@ -23,9 +23,10 @@ type testTenant struct {
 	CreatorID uint64  `gorm:"index"`
 	Slug      string  `gorm:"type:varchar(64)"`
 	Name      string  `gorm:"type:varchar(255)"`
-	Plan      string  `gorm:"type:varchar(20)"`
-	PlanID    *uint   `gorm:"column:plan_id"`
-	Status    string  `gorm:"type:varchar(20)"`
+	Plan          string     `gorm:"type:varchar(20)"`
+	PlanID        *uint      `gorm:"column:plan_id"`
+	PlanExpiresAt *time.Time `gorm:"column:plan_expires_at"`
+	Status        string     `gorm:"type:varchar(20)"`
 	Language  string  `gorm:"type:varchar(10)"`
 	Timezone  string  `gorm:"type:varchar(64)"`
 	Locale    string  `gorm:"type:varchar(10)"`

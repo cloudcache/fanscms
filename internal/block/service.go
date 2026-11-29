@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -19,6 +20,10 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
+
+// ErrVersionConflict is returned when the content was modified concurrently and
+// the caller's version is stale (optimistic concurrency control).
+var ErrVersionConflict = errors.New("content was modified by another session")
 
 // allowedImageMIME is the whitelist of MIME types accepted for image upload.
 var allowedImageMIME = map[string]bool{
@@ -38,6 +43,7 @@ type Content struct {
 	Slug          string `gorm:"type:varchar(512)"`
 	BlockFilePath string `gorm:"type:varchar(512)"`
 	ContentHash   string `gorm:"type:varchar(64)"`
+	Version       uint   `gorm:"default:1"`
 }
 
 func (Content) TableName() string { return "contents" }
@@ -104,27 +110,25 @@ func (s *MarkdownService) GetParsedMarkdown(ctx context.Context, contentID uint6
 }
 
 // SaveMarkdown validates, persists, and checksums markdown data for a content item.
-// When autoSave is false a new content_version row is created.
+// The version is allocated from the authoritative contents.version counter. When
+// autoSave is false, the counter is bumped atomically (guarded by the version the
+// caller loaded) and a content_version row is inserted; autosave only updates the
+// pending file pointer.
 func (s *MarkdownService) SaveMarkdown(ctx context.Context, contentID, editorID uint64, markdown string, autoSave bool) error {
 	markdown = utils.NormalizeWrappedTableLines(markdown)
 
 	var content Content
-	if err := s.db.WithContext(ctx).Select("id", "uuid", "title").First(&content, contentID).Error; err != nil {
+	if err := s.db.WithContext(ctx).Select("id", "uuid", "title", "version").First(&content, contentID).Error; err != nil {
 		if err == gorm.ErrRecordNotFound {
 			return fmt.Errorf("content not found")
 		}
 		return fmt.Errorf("query content: %w", err)
 	}
 
-	// Determine next version number.
-	var maxVersion uint
-	s.db.WithContext(ctx).
-		Model(&ContentVersion{}).
-		Where("content_id = ?", contentID).
-		Select("COALESCE(MAX(version), 0)").
-		Scan(&maxVersion)
-	nextVersion := maxVersion + 1
-
+	// Next version is always contents.version+1. For autosave the pending file is
+	// rewritten in place at that slot; for an explicit save the counter is bumped
+	// below so the slot becomes a committed history entry.
+	nextVersion := content.Version + 1
 	filePath := GenerateMarkdownFilePath(content.UUID, nextVersion)
 
 	// Compute SHA256 hash of the markdown content.
@@ -138,26 +142,39 @@ func (s *MarkdownService) SaveMarkdown(ctx context.Context, contentID, editorID 
 
 	// Update content record and optionally create a version inside a transaction.
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&Content{}).Where("id = ?", contentID).Updates(map[string]interface{}{
-			"block_file_path": filePath,
-			"content_hash":    contentHash,
-		}).Error; err != nil {
-			return fmt.Errorf("update content: %w", err)
+		if autoSave {
+			return tx.Model(&Content{}).Where("id = ?", contentID).Updates(map[string]interface{}{
+				"block_file_path": filePath,
+				"content_hash":    contentHash,
+			}).Error
 		}
 
-		if !autoSave {
-			cv := ContentVersion{
-				ContentID:     contentID,
-				EditorID:      editorID,
-				Version:       nextVersion,
-				Title:         content.Title,
-				BlockFilePath: filePath,
-				ContentHash:   contentHash,
-				CreatedAt:     time.Now(),
-			}
-			if err := tx.Create(&cv).Error; err != nil {
-				return fmt.Errorf("create content version: %w", err)
-			}
+		// Explicit save: bump the counter only if nobody else moved it since load.
+		res := tx.Model(&Content{}).
+			Where("id = ? AND version = ?", contentID, content.Version).
+			Updates(map[string]interface{}{
+				"version":         nextVersion,
+				"block_file_path": filePath,
+				"content_hash":    contentHash,
+			})
+		if res.Error != nil {
+			return fmt.Errorf("update content: %w", res.Error)
+		}
+		if res.RowsAffected == 0 {
+			return ErrVersionConflict
+		}
+
+		cv := ContentVersion{
+			ContentID:     contentID,
+			EditorID:      editorID,
+			Version:       nextVersion,
+			Title:         content.Title,
+			BlockFilePath: filePath,
+			ContentHash:   contentHash,
+			CreatedAt:     time.Now(),
+		}
+		if err := tx.Create(&cv).Error; err != nil {
+			return fmt.Errorf("create content version: %w", err)
 		}
 		return nil
 	})

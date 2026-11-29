@@ -2,6 +2,7 @@ package block
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -115,6 +116,10 @@ func (h *MarkdownHandler) SaveMarkdown(c *gin.Context) {
 			response.NotFound(c, "content not found")
 			return
 		}
+		if errors.Is(err, ErrVersionConflict) {
+			response.Conflict(c, "内容已在其他会话被修改，请刷新后重试")
+			return
+		}
 		response.InternalError(c, "failed to save markdown")
 		return
 	}
@@ -198,9 +203,17 @@ func (h *MarkdownHandler) GetPublicMarkdown(c *gin.Context) {
 		return
 	}
 
-	// Look up content by slug.
+	// Only published content is publicly readable. Scope to the active tenant when
+	// one is resolved (slug is unique per tenant, not globally); on the platform
+	// domain fall back to any published tenant, mirroring PublicGetContent.
+	q := h.svc.db.Where("slug = ? AND status = ? AND deleted_at IS NULL", slug, "published")
+	if v, ok := c.Get("tenant_id"); ok {
+		if tid, _ := v.(uint64); tid > 0 {
+			q = q.Where("tenant_id = ?", tid)
+		}
+	}
 	var content Content
-	if err := h.svc.db.Where("slug = ?", slug).Select("id").First(&content).Error; err != nil {
+	if err := q.Select("id").First(&content).Error; err != nil {
 		response.NotFound(c, "content not found")
 		return
 	}

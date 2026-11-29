@@ -6,7 +6,10 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
+	"time"
 
 	"cms/internal/admin"
 	"cms/internal/audit"
@@ -23,12 +26,14 @@ import (
 	"cms/internal/importer"
 	"cms/internal/install"
 	"cms/internal/media"
+	"cms/internal/migrate"
 	"cms/internal/moderation"
 	"cms/internal/payment"
 	"cms/internal/plangate"
 	"cms/internal/purchase"
 	"cms/internal/reaction"
 	"cms/internal/render"
+	"cms/internal/scheduler"
 	"cms/internal/siteconfig"
 	"cms/internal/subscription"
 	"cms/internal/taxonomy"
@@ -38,6 +43,7 @@ import (
 	"cms/internal/user"
 	"cms/internal/wallet"
 	"cms/internal/workspace"
+	"cms/pkg/mailer"
 	"cms/pkg/middleware"
 	"cms/pkg/mq"
 	"cms/pkg/storage"
@@ -237,6 +243,17 @@ func main() {
 		log.Fatalf("failed to register tenant isolation plugin: %v", err)
 	}
 
+	// Apply pending versioned migrations (report 12 §P0-6). Baselines an existing
+	// install on first run; applies new migrations in order thereafter. Fail-fast so
+	// the server never serves on a half-migrated schema.
+	migrationsDir := os.Getenv("CMS_MIGRATIONS_DIR")
+	if migrationsDir == "" {
+		migrationsDir = "migrations"
+	}
+	if err := migrate.Run(db, migrationsDir); err != nil {
+		log.Fatalf("migration failed: %v", err)
+	}
+
 	// Load admin-domain capability cache (finance/editor role gating — report 11 §A).
 	if err := middleware.InitAdminCapabilities(db); err != nil {
 		log.Printf("warning: failed to load admin capabilities (finance/editor gating may deny): %v", err)
@@ -261,6 +278,21 @@ func main() {
 	curationService := curation.NewService(curation.NewRepository(db))
 	commentService := comment.NewCommentService(commentRepo, &cfg.Comment)
 	reactionService := reaction.NewReactionService(reactionRepo, db)
+
+	// Transactional email (report 12 §P1). When SMTP is configured, wire the real
+	// mailer into auth (password reset) and collaborators; otherwise services keep
+	// their log-only fallback.
+	mailSender := mailer.NewSMTP(mailer.Config{
+		Host: cfg.Email.Host, Port: cfg.Email.Port,
+		Username: cfg.Email.Username, Password: cfg.Email.Password,
+		From: cfg.Email.From, FromName: cfg.Email.FromName, TLS: cfg.Email.TLS,
+	})
+	if mailSender.Enabled() {
+		authService.SetMailer(authMailer{m: mailSender})
+		log.Printf("[mail] SMTP mailer enabled (%s:%d)", cfg.Email.Host, cfg.Email.Port)
+	} else {
+		log.Printf("[mail] SMTP not configured — transactional email uses log fallback")
+	}
 	// Platform payment gateways are configured by admin via /admin/configs (stored in site_configs table).
 	// No gateway credentials should be placed in config.yaml.
 	// GetPlatformGateway() reads dynamically from DB on each call.
@@ -378,7 +410,7 @@ func main() {
 			}
 			return res.Allowed, nil
 		},
-		nil, // Mailer: nil → logging fallback (wire SMTP later)
+		collabMailerOrNil(mailSender), // real SMTP when configured, else log fallback
 		os.Getenv("FRONTEND_BASE_URL"),
 	)
 	collabHandler := collab.NewHandler(collabService, tenantService)
@@ -465,6 +497,21 @@ func main() {
 		gin.SetMode(gin.ReleaseMode)
 	}
 	r := gin.New()
+	// Only honor X-Forwarded-For from known proxies. Gin's default trusts every
+	// proxy, which lets any client spoof its source IP and bypass the IP rate
+	// limiter / poison audit logs. Override with TRUSTED_PROXIES (comma-separated
+	// IPs/CIDRs; "none" disables forwarding trust). Defaults to loopback + RFC1918.
+	trustedProxies := []string{"127.0.0.1", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"}
+	if v, ok := os.LookupEnv("TRUSTED_PROXIES"); ok {
+		if t := strings.TrimSpace(v); t == "" || strings.EqualFold(t, "none") {
+			trustedProxies = nil
+		} else {
+			trustedProxies = strings.Split(t, ",")
+		}
+	}
+	if err := r.SetTrustedProxies(trustedProxies); err != nil {
+		log.Fatalf("invalid TRUSTED_PROXIES: %v", err)
+	}
 
 	// Register custom validators
 	if v, ok := binding.Validator.Engine().(*validator.Validate); ok {
@@ -499,6 +546,8 @@ func main() {
 	// Admin group
 	adminGroup := v1.Group("/admin")
 	adminGroup.Use(middleware.Auth(cfg.JWT.Secret))
+	// Audit every admin mutation (report 12 §P0-4).
+	adminGroup.Use(auditService.Middleware())
 
 	// Creator group (creator, editor, admin, super_admin)
 	creatorGroup := v1.Group("/creator")
@@ -509,6 +558,9 @@ func main() {
 	// overrides the request role to the membership role. Replaces RequireCreator.
 	// See internal/collab/middleware.go and docs/reviews/11-...md §B.
 	creatorGroup.Use(collab.CreatorAccess(db))
+	// Hard-gate creator mutations behind email verification (report 12 §P1). Reads
+	// pass so the dashboard + verify prompt load; mutations require a verified email.
+	creatorGroup.Use(middleware.RequireVerifiedEmail(db))
 
 	// Register routes via each handler's RegisterRoutes
 	authHandler.RegisterRoutes(v1, cfg.JWT.Secret)
@@ -548,6 +600,10 @@ func main() {
 	// Internal routes (no auth, uses internal key)
 	internal := v1.Group("/internal")
 	{
+		// /build and /cache-purge already fail closed inside the handler via
+		// verifyInternalKey (empty or mismatched X-Internal-Key → 401); see
+		// render/builder.go. Report 12 §P0-5 flagged these as unguarded — verified
+		// they are guarded in-handler, so no middleware is needed here.
 		internal.POST("/build", renderHandler.TriggerBuild)
 		internal.POST("/cache-purge", renderHandler.CachePurge)
 		internal.GET("/caddy/on-demand-check", func(c *gin.Context) {
@@ -712,16 +768,46 @@ func main() {
 		})
 	}
 
+	// Background scheduler — periodic sweeps (plan expiry, etc.). report 12 §P0-1.
+	// Shares the signal context so a graceful shutdown also stops the sweeps.
+	signalCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stopSignals()
+
+	sched := scheduler.New(db)
+	sched.Register("downgrade_expired_plans", time.Hour, scheduler.DowngradeExpiredPlans(db))
+	sched.Register("expire_visitor_subscriptions", 15*time.Minute, scheduler.ExpireVisitorSubscriptions(db))
+	sched.Register("cleanup_abandoned_orders", time.Hour, scheduler.CleanupAbandonedOrders(db, 24*time.Hour))
+	sched.Register("erase_deactivated_accounts", 6*time.Hour, scheduler.EraseDeactivatedAccounts(db, 30*24*time.Hour))
+	sched.Start(signalCtx)
+
 	// Health check
 	r.GET("/health", func(c *gin.Context) {
 		c.JSON(200, gin.H{"status": "ok"})
 	})
 
 	addr := fmt.Sprintf(":%d", cfg.Server.Port)
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           r,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+
+	// Drain in-flight requests on SIGINT/SIGTERM instead of dropping connections.
+	go func() {
+		<-signalCtx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			log.Printf("[server] graceful shutdown failed: %v", err)
+		}
+	}()
+
 	log.Printf("CMS server starting on %s", addr)
-	if err := r.Run(addr); err != nil {
+	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("server failed: %v", err)
 	}
+	log.Printf("[server] stopped")
 }
 
 // rechargeWebhookAdapter bridges wallet.RechargeService → subscription.RechargeProcessor

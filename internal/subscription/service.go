@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Request and response types.
@@ -433,6 +434,22 @@ func (s *Service) processPayment(ctx context.Context, payload *PaymentWebhookPay
 
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		txRepo := &Repository{db: tx}
+
+		// Re-load the order under a row lock and re-check pending INSIDE the tx, so
+		// two concurrent deliveries of the same event serialize: the loser sees a
+		// non-pending status and returns without a second activation. (report 12 §P0-3)
+		q := tx
+		if tx.Dialector.Name() == "mysql" {
+			q = tx.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		var locked Order
+		if err := q.First(&locked, order.ID).Error; err != nil {
+			return err
+		}
+		if locked.Status != "pending" {
+			return nil // already processed by a concurrent delivery — idempotent success
+		}
+		order = &locked
 
 		// Update order status
 		order.Status = payload.Status

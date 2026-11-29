@@ -2,7 +2,9 @@ package auth
 
 import (
 	"net/http"
+	"os"
 	"regexp"
+	"strings"
 	"time"
 
 	"cms/pkg/middleware"
@@ -76,6 +78,8 @@ func (h *AuthHandler) RegisterRoutes(rg *gin.RouterGroup, jwtSecret string) {
 		// returns a generic response to avoid account enumeration.
 		auth.POST("/forgot-password", middleware.IPRateLimit(5, time.Minute), h.ForgotPasswordHandler)
 		auth.POST("/reset-password", middleware.IPRateLimit(5, time.Minute), h.ResetPasswordHandler)
+		auth.POST("/verify-email", middleware.IPRateLimit(10, time.Minute), h.VerifyEmailHandler)
+		auth.POST("/resend-verification", middleware.IPRateLimit(5, time.Minute), h.ResendVerificationHandler)
 	}
 }
 
@@ -93,15 +97,49 @@ func (h *AuthHandler) RegisterHandler(c *gin.Context) {
 		return
 	}
 
+	// Send the verification email (best-effort — a mail outage must not fail signup;
+	// the user can resend). Hard gate on mutations is enforced elsewhere. report 12 §P1.
+	_ = h.svc.SendVerificationEmail(c.Request.Context(), user.ID, user.Email, verifyBaseURL(c))
+
 	c.JSON(http.StatusCreated, response.Response{
 		Code:    0,
 		Message: "success",
 		Data: gin.H{
-			"user_id":  user.UUID,
-			"username": user.Username,
-			"email":    user.Email,
+			"user_id":        user.UUID,
+			"username":       user.Username,
+			"email":          user.Email,
+			"email_verified": false,
 		},
 	})
+}
+
+// VerifyEmailHandler handles POST /auth/verify-email.
+func (h *AuthHandler) VerifyEmailHandler(c *gin.Context) {
+	var req struct {
+		Token string `json:"token" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "参数校验失败: "+err.Error())
+		return
+	}
+	if err := h.svc.VerifyEmail(c.Request.Context(), req.Token); err != nil {
+		response.BadRequest(c, "验证链接无效或已过期")
+		return
+	}
+	response.Success(c, gin.H{"message": "邮箱已验证"})
+}
+
+// ResendVerificationHandler handles POST /auth/resend-verification. Always generic.
+func (h *AuthHandler) ResendVerificationHandler(c *gin.Context) {
+	var req struct {
+		Email string `json:"email" binding:"required,email"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "参数校验失败: "+err.Error())
+		return
+	}
+	_ = h.svc.ResendVerification(c.Request.Context(), req.Email, verifyBaseURL(c))
+	response.Success(c, gin.H{"message": "若该邮箱存在且未验证，验证邮件已发送"})
 }
 
 // LoginHandler handles POST /auth/login.
@@ -189,9 +227,23 @@ func (h *AuthHandler) ResetPasswordHandler(c *gin.Context) {
 	response.Success(c, gin.H{"message": "密码已重置，请使用新密码登录"})
 }
 
-// resetBaseURL builds the frontend reset-password page URL from the request, so the
-// emailed link points back at the same origin the user came from.
+// resetBaseURL builds the frontend reset-password page URL.
 func resetBaseURL(c *gin.Context) string {
+	return frontendBaseURL(c) + "/reset-password"
+}
+
+// verifyBaseURL builds the frontend email-verification page URL.
+func verifyBaseURL(c *gin.Context) string {
+	return frontendBaseURL(c) + "/verify-email"
+}
+
+// frontendBaseURL returns the canonical frontend origin. Prefer an explicitly
+// configured FRONTEND_BASE_URL so emailed links cannot be poisoned by a spoofed
+// Host/X-Forwarded-Host header; fall back to the request origin for dev/local.
+func frontendBaseURL(c *gin.Context) string {
+	if base := strings.TrimRight(strings.TrimSpace(os.Getenv("FRONTEND_BASE_URL")), "/"); base != "" {
+		return base
+	}
 	scheme := "https"
 	if p := c.GetHeader("X-Forwarded-Proto"); p != "" {
 		scheme = p
@@ -200,7 +252,7 @@ func resetBaseURL(c *gin.Context) string {
 	if host == "" {
 		host = c.Request.Host
 	}
-	return scheme + "://" + host + "/reset-password"
+	return scheme + "://" + host
 }
 
 // handleServiceError maps service-layer errors to HTTP responses.

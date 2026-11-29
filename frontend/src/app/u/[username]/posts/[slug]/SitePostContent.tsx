@@ -87,7 +87,7 @@ export default function SitePostContent() {
 
   return (
     <div className="min-h-screen bg-bg pt-14">
-      <article className="max-w-3xl mx-auto px-4 py-12">
+      <article className="max-w-4xl mx-auto px-4 py-12">
         {/* Back link */}
         <Link
           href={`/u/${username}`}

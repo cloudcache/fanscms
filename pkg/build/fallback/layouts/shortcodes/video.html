@@ -7,7 +7,7 @@
 {{- $type := or (.Get "type") "video/mp4" -}}
 {{- if $src -}}
 <div class="video-embed video-embed--native">
-  <video controls preload="metadata" title="{{ $title }}"{{ with $poster }} poster="{{ . | safeURL }}"{{ end }} style="display:block;width:100%;height:auto;">
+  <video controls preload="metadata" title="{{ $title }}"{{ with $poster }} poster="{{ . | safeURL }}"{{ end }}>
     <source src="{{ $src | safeURL }}" type="{{ $type }}">
   </video>
 </div>

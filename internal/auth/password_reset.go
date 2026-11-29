@@ -33,13 +33,19 @@ func (PasswordResetToken) TableName() string { return "password_reset_tokens" }
 // is used so the reset flow is usable in dev/test without an email provider.
 type Mailer interface {
 	SendPasswordReset(ctx context.Context, toEmail, resetURL string) error
+	SendEmailVerification(ctx context.Context, toEmail, verifyURL string) error
 }
 
-// logMailer is the no-SMTP fallback: it logs the reset link.
+// logMailer is the no-SMTP fallback: it logs the link.
 type logMailer struct{}
 
 func (logMailer) SendPasswordReset(_ context.Context, toEmail, resetURL string) error {
 	log.Printf("[mailer:log] password reset for %s → %s", toEmail, resetURL)
+	return nil
+}
+
+func (logMailer) SendEmailVerification(_ context.Context, toEmail, verifyURL string) error {
+	log.Printf("[mailer:log] email verification for %s → %s", toEmail, verifyURL)
 	return nil
 }
 

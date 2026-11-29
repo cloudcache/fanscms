@@ -8,6 +8,7 @@
 # Build output
 /content-files/
 /storage/
+/data/
 
 # IDE
 .idea/
@@ -28,6 +29,7 @@ vendor/
 frontend/node_modules/
 frontend/.next/
 frontend/out/
+frontend/tsconfig.tsbuildinfo
 
 # Config (may contain secrets) — keep only the *.example.yaml templates in VCS
 config/config.yaml

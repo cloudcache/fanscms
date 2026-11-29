@@ -247,25 +247,40 @@ func (h *Handler) AdminAssignPlan(c *gin.Context) {
 	}
 
 	now := time.Now()
+	var expiresAt *time.Time
+	if req.DurationDays != nil && *req.DurationDays > 0 {
+		e := now.AddDate(0, 0, *req.DurationDays)
+		expiresAt = &e
+	}
 
-	// Create subscription record
 	sub := plangate.CreatorPlanSubscription{
 		TenantID:  tenantID,
 		PlanID:    req.PlanID,
 		Status:    "active",
 		StartedAt: now,
+		ExpiresAt: expiresAt,
 	}
-	if err := h.db.Create(&sub).Error; err != nil {
-		response.InternalError(c, "创建订阅记录失败")
+	// One active subscription per tenant: cancel any existing active grant, create
+	// the new one, and sync the tenant plan + expiry — all atomically (report 12 §P1).
+	err = h.db.Transaction(func(tx *gorm.DB) error {
+		if e := tx.Model(&plangate.CreatorPlanSubscription{}).
+			Where("tenant_id = ? AND status IN ('active','trialing','grace_period','past_due')", tenantID).
+			Updates(map[string]interface{}{"status": "canceled", "canceled_at": now}).Error; e != nil {
+			return e
+		}
+		if e := tx.Create(&sub).Error; e != nil {
+			return e
+		}
+		return tx.Model(&Tenant{}).Where("id = ?", tenantID).Updates(map[string]interface{}{
+			"plan":            plan.Slug,
+			"plan_id":         req.PlanID,
+			"plan_expires_at": expiresAt, // nil → permanent grant
+		}).Error
+	})
+	if err != nil {
+		response.InternalError(c, "分配计划失败")
 		return
 	}
-
-	// Update tenant plan fields
-	planIDUint := req.PlanID
-	h.db.Model(&Tenant{}).Where("id = ?", tenantID).Updates(map[string]interface{}{
-		"plan":    plan.Slug,
-		"plan_id": planIDUint,
-	})
 
 	response.Success(c, gin.H{
 		"subscription": sub,

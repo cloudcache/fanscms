@@ -1,6 +1,7 @@
 package creator
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -409,6 +410,10 @@ func (h *CreatorHandler) ComposeContent(c *gin.Context) {
 		return
 	}
 	if err := h.mdSvc.SaveMarkdown(c.Request.Context(), ct.ID, userID, markdown, false); err != nil {
+		if errors.Is(err, block.ErrVersionConflict) {
+			response.Conflict(c, "内容已在其他会话被修改，请刷新后重试")
+			return
+		}
 		response.InternalError(c, "保存内容失败: "+err.Error())
 		return
 	}
@@ -661,6 +666,10 @@ func (h *CreatorHandler) UpdateMyContentStatus(c *gin.Context) {
 			})
 			return
 		}
+		if errors.Is(err, content.ErrVersionConflict) {
+			response.Conflict(c, "内容已被其他会话修改，请刷新后重试")
+			return
+		}
 		response.UnprocessableEntity(c, 42201, err.Error())
 		return
 	}
@@ -693,7 +702,9 @@ func (h *CreatorHandler) UpdateMyContentStatus(c *gin.Context) {
 		}
 	}
 
-	response.Success(c, ct)
+	// Tell the client whether the rebuild actually enqueued, so a failed enqueue is
+	// not reported as a successful publish (report 12 §P1).
+	response.Success(c, gin.H{"content": ct, "build_queued": buildQueued(c)})
 }
 
 // DeleteMyContent handles DELETE /creator/contents/:id.
@@ -817,6 +828,10 @@ func (h *CreatorHandler) RollbackMyContent(c *gin.Context) {
 	}
 
 	if err := h.csvc(c).RollbackVersion(ct, req.Version, userID); err != nil {
+		if errors.Is(err, content.ErrVersionConflict) {
+			response.Conflict(c, "内容已被其他会话修改，请刷新后重试")
+			return
+		}
 		response.UnprocessableEntity(c, 42202, err.Error())
 		return
 	}
@@ -973,6 +988,10 @@ func (h *CreatorHandler) SaveMyMarkdown(c *gin.Context) {
 	}
 
 	if err := h.mdSvc.SaveMarkdown(c.Request.Context(), contentID, userID, req.Content, req.AutoSave); err != nil {
+		if errors.Is(err, block.ErrVersionConflict) {
+			response.Conflict(c, "内容已在其他会话被修改，请刷新后重试")
+			return
+		}
 		response.InternalError(c, "保存Markdown失败")
 		return
 	}
@@ -1090,6 +1109,10 @@ func (h *CreatorHandler) updateMyVisualEditorMarkdownComponent(c *gin.Context, c
 		markdown = nextMarkdown
 	}
 	if err := h.mdSvc.SaveMarkdown(c.Request.Context(), ct.ID, userID, markdown, patch.AutoSave); err != nil {
+		if errors.Is(err, block.ErrVersionConflict) {
+			response.Conflict(c, "内容已在其他会话被修改，请刷新后重试")
+			return
+		}
 		response.InternalError(c, "保存组件失败")
 		return
 	}
@@ -1142,9 +1165,20 @@ func (h *CreatorHandler) publishWorkspaceBuild(c *gin.Context, tenantID uint64, 
 		)
 	}
 	if _, err := h.buildPublisher.PublishBuild(c.Request.Context(), tenantID, reason, opts...); err != nil {
-		// A failed enqueue means the live site silently stays stale — surface it.
+		// A failed enqueue means the live site silently stays stale. Log it AND flag
+		// the request so the handler can tell the client the build was not queued
+		// (report 12 §P1), instead of reporting a false "published".
 		log.Printf("[creator] build enqueue failed: tenant=%d reason=%s err=%v", tenantID, reason, err)
+		c.Set("build_enqueue_failed", true)
 	}
+}
+
+// buildQueued reports whether the build for this request enqueued successfully.
+// Handlers include it in their response so a stale-site divergence is never silent.
+func buildQueued(c *gin.Context) bool {
+	failed, _ := c.Get("build_enqueue_failed")
+	b, _ := failed.(bool)
+	return !b
 }
 
 func (h *CreatorHandler) ensureWorkspaceEditable(c *gin.Context, tenantID uint64) bool {

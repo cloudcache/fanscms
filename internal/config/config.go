@@ -23,6 +23,7 @@ type Config struct {
 	RabbitMQ    RabbitMQConfig    `yaml:"rabbitmq"`
 	Git         GitConfig         `yaml:"git"`
 	Caddy       CaddyConfig       `yaml:"caddy"`
+	Email       EmailConfig       `yaml:"email"`
 	// Payment gateway configuration is managed by admin via /admin/configs (site_configs table).
 	// Do NOT configure payment credentials in config.yaml.
 }
@@ -54,6 +55,18 @@ type RabbitMQConfig struct {
 
 type GitConfig struct {
 	RepoBasePath string `yaml:"repo_base_path"`
+}
+
+// EmailConfig holds SMTP settings for transactional mail (password reset,
+// verification, notifications). Host empty ⇒ mailer disabled (log fallback).
+type EmailConfig struct {
+	Host     string `yaml:"host"`
+	Port     int    `yaml:"port"`
+	Username string `yaml:"username"`
+	Password string `yaml:"password"`
+	From     string `yaml:"from"`
+	FromName string `yaml:"from_name"`
+	TLS      string `yaml:"tls"` // starttls (default) | tls | none
 }
 
 type TemplateConfig struct {

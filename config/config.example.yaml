@@ -95,3 +95,13 @@ caddy:
 # 平台支付网关配置由管理员在后台 UI 设置（后台 > 支付设置），无需在此配置文件中填写。
 # 配置存储在数据库 site_configs 表中，运行 migration 018 后可从后台直接管理。
 # 创作者收取访客订阅费的支付网关由各创作者在创作者中心自行配置。
+
+# Transactional email (password reset, collaborator invites, verification).
+email:
+  host: "${SMTP_HOST}"
+  port: 587
+  username: "${SMTP_USERNAME}"
+  password: "${SMTP_PASSWORD}"
+  from: "${SMTP_FROM}"
+  from_name: "CMS"
+  tls: "starttls"

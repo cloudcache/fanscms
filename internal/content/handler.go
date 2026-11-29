@@ -3,6 +3,8 @@ package content
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"log"
 	"net/http"
 	"strconv"
 
@@ -318,6 +320,10 @@ func (h *ContentHandler) UpdateContent(c *gin.Context) {
 	}
 
 	if err := h.svc.Update(content, req, userID); err != nil {
+		if errors.Is(err, ErrVersionConflict) {
+			response.Conflict(c, "内容已被其他会话修改，请刷新后重试")
+			return
+		}
 		response.InternalError(c, "更新内容失败: "+err.Error())
 		return
 	}
@@ -373,6 +379,10 @@ func (h *ContentHandler) UpdateContentStatus(c *gin.Context) {
 	}
 
 	if err := h.svc.UpdateStatus(content, req, true); err != nil {
+		if errors.Is(err, ErrVersionConflict) {
+			response.Conflict(c, "内容已被其他会话修改，请刷新后重试")
+			return
+		}
 		response.UnprocessableEntity(c, 42201, err.Error())
 		return
 	}
@@ -704,6 +714,10 @@ func (h *ContentHandler) RollbackVersion(c *gin.Context) {
 
 	userID, _ := middleware.GetUserID(c)
 	if err := h.svc.RollbackVersion(content, req.Version, userID); err != nil {
+		if errors.Is(err, ErrVersionConflict) {
+			response.Conflict(c, "内容已被其他会话修改，请刷新后重试")
+			return
+		}
 		response.UnprocessableEntity(c, 42202, err.Error())
 		return
 	}
@@ -889,6 +903,10 @@ func (h *ContentHandler) updateVisualEditorMarkdownComponent(c *gin.Context, con
 		markdown = nextMarkdown
 	}
 	if err := h.mdSvc.SaveMarkdown(c.Request.Context(), content.ID, userID, markdown, patch.AutoSave); err != nil {
+		if errors.Is(err, block.ErrVersionConflict) {
+			response.Conflict(c, "内容已在其他会话被修改，请刷新后重试")
+			return
+		}
 		response.InternalError(c, "保存组件失败")
 		return
 	}
@@ -940,7 +958,11 @@ func (h *ContentHandler) publishWorkspaceBuild(c *gin.Context, tenantID uint64, 
 			build.WithFullRebuild(),
 		)
 	}
-	h.buildPublisher.PublishBuild(c.Request.Context(), tenantID, reason, opts...)
+	if _, err := h.buildPublisher.PublishBuild(c.Request.Context(), tenantID, reason, opts...); err != nil {
+		// Don't let a failed enqueue read as a successful publish (report 12 §P1).
+		log.Printf("[content] build enqueue failed: tenant=%d reason=%s err=%v", tenantID, reason, err)
+		c.Set("build_enqueue_failed", true)
+	}
 }
 
 func (h *ContentHandler) ensureWorkspaceEditable(c *gin.Context, tenantID uint64) bool {

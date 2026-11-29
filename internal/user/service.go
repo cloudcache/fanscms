@@ -144,6 +144,19 @@ func (s *UserService) UpdateStatusByID(_ context.Context, id uint64, status stri
 	return s.db.Model(&auth.User{}).Where("id = ?", id).Update("status", status).Error
 }
 
+// CloseAccount performs self-service account closure (report 12 §P1): the account
+// is deactivated (login already rejects non-active) and all sessions are revoked
+// (token_version bump). It is reversible by an admin within the retention window;
+// the scheduler erases PII after the window.
+func (s *UserService) CloseAccount(_ context.Context, id uint64) error {
+	return s.db.Model(&auth.User{}).Where("id = ? AND status = 'active'", id).
+		Updates(map[string]interface{}{
+			"status":         "deactivated",
+			"deactivated_at": time.Now(),
+			"token_version":  gorm.Expr("token_version + 1"),
+		}).Error
+}
+
 // UpdateRoles replaces all roles for a user identified by UUID.
 func (s *UserService) UpdateRoles(_ context.Context, uuid string, roleIDs []uint) error {
 	user, err := s.repo.FindByUUID(uuid)

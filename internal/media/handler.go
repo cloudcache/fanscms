@@ -40,6 +40,21 @@ func (h *MediaHandler) RegisterRoutes(authGroup *gin.RouterGroup, publicGroup *g
 	publicGroup.GET("/media/:id/file", h.ServeMediaFile)
 }
 
+// hardUploadLimitBytes is an absolute server-side cap applied before multipart
+// parsing. The per-plan limit is still enforced after parsing (see MediaService.
+// Upload); this only prevents an unbounded body from filling memory/disk before
+// we ever get to that check. Override with CMS_MAX_UPLOAD_BYTES.
+const defaultHardUploadLimitBytes int64 = 1 << 30 // 1 GiB
+
+func hardUploadLimitBytes() int64 {
+	if v := strings.TrimSpace(os.Getenv("CMS_MAX_UPLOAD_BYTES")); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
+			return n
+		}
+	}
+	return defaultHardUploadLimitBytes
+}
+
 // UploadMedia handles POST /media.
 // Accepts multipart/form-data with fields: file, alt_text, access_level.
 func (h *MediaHandler) UploadMedia(c *gin.Context) {
@@ -54,8 +69,15 @@ func (h *MediaHandler) UploadMedia(c *gin.Context) {
 		return
 	}
 
+	// Cap the raw body before parsing so a huge upload is rejected without being
+	// spooled to memory/temp disk in full.
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, hardUploadLimitBytes())
 	file, header, err := c.Request.FormFile("file")
 	if err != nil {
+		if strings.Contains(err.Error(), "request body too large") {
+			response.Error(c, http.StatusRequestEntityTooLarge, 41301, "文件过大，超过服务器上传限制")
+			return
+		}
 		response.BadRequest(c, "file is required")
 		return
 	}
@@ -196,6 +218,13 @@ func (h *MediaHandler) ServeMediaFile(c *gin.Context) {
 	}
 
 	c.Header("Content-Type", mimeType)
+	// Uploaded SVGs are user content. Served inline on the API origin they can carry
+	// script; neutralize that with a no-script CSP and disable MIME sniffing. All
+	// downloads also get nosniff so a mislabelled file cannot be reinterpreted.
+	c.Header("X-Content-Type-Options", "nosniff")
+	if mimeType == "image/svg+xml" {
+		c.Header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:")
+	}
 	http.ServeContent(c.Writer, c.Request, filepath.Base(storagePath), info.ModTime(), file)
 }
 

@@ -481,12 +481,11 @@ func (s *ContentService) Update(content *Content, req UpdateContentRequest, edit
 		content.PricingRule = &raw
 	}
 
-	// Bump version.
-	content.Version++
-
-	if err := s.repo.Update(content); err != nil {
-		return fmt.Errorf("failed to update content: %w", err)
-	}
+	// Bump version and persist content + history atomically, guarded by the version
+	// the caller loaded (optimistic concurrency). A concurrent edit yields
+	// ErrVersionConflict instead of silently overwriting it.
+	expected := content.Version
+	content.Version = expected + 1
 
 	// Record version history.
 	ver := &ContentVersion{
@@ -500,8 +499,12 @@ func (s *ContentService) Update(content *Content, req UpdateContentRequest, edit
 	if req.ChangeNote != nil {
 		ver.ChangeNote = req.ChangeNote
 	}
-	if err := s.repo.CreateVersion(ver); err != nil {
-		return fmt.Errorf("failed to create version: %w", err)
+	applied, err := s.repo.UpdateAndCreateVersion(content, expected, ver)
+	if err != nil {
+		return fmt.Errorf("failed to update content: %w", err)
+	}
+	if !applied {
+		return ErrVersionConflict
 	}
 
 	// Update relations if provided.
@@ -770,8 +773,12 @@ func (s *ContentService) UpdateStatus(content *Content, req UpdateStatusRequest,
 		content.ExpiredAt = &t
 	}
 
-	if err := s.repo.Update(content); err != nil {
+	applied, err := s.repo.UpdateWithVersion(content, content.Version)
+	if err != nil {
 		return err
+	}
+	if !applied {
+		return ErrVersionConflict
 	}
 
 	// Signal the caller that the status was redirected to review
@@ -804,11 +811,8 @@ func (s *ContentService) RollbackVersion(content *Content, targetVersion uint, e
 	content.Title = ver.Title
 	content.BlockFilePath = ver.BlockFilePath
 	content.ContentHash = ver.ContentHash
-	content.Version++
-
-	if err := s.repo.Update(content); err != nil {
-		return fmt.Errorf("failed to rollback content: %w", err)
-	}
+	expected := content.Version
+	content.Version = expected + 1
 
 	note := fmt.Sprintf("rollback to version %d", targetVersion)
 	rv := &ContentVersion{
@@ -820,7 +824,14 @@ func (s *ContentService) RollbackVersion(content *Content, targetVersion uint, e
 		EditorID:      editorID,
 		ChangeNote:    &note,
 	}
-	return s.repo.CreateVersion(rv)
+	applied, err := s.repo.UpdateAndCreateVersion(content, expected, rv)
+	if err != nil {
+		return fmt.Errorf("failed to rollback content: %w", err)
+	}
+	if !applied {
+		return ErrVersionConflict
+	}
+	return nil
 }
 
 // ListPublished returns published contents for public access.

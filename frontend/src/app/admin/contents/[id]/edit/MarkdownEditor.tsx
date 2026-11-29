@@ -32,6 +32,18 @@ import { api } from '@/lib/api';
 import { filesFromClipboard, filesFromDrop, isImageFile, isVideoFile } from '@/lib/media-input';
 import type { Media, VisitorPlan } from '@/types';
 
+// describeUploadError turns a thrown upload error into a user-friendly message.
+// The most common opaque failure is an HTTP 413 from a reverse proxy / WAF body
+// limit in front of the API, so surface that explicitly instead of the raw HTML.
+function describeUploadError(err: unknown): string {
+  const code = (err as { code?: number } | null)?.code;
+  if (code === 413) return '文件过大，超过服务器上传限制';
+  if (err && typeof err === 'object' && 'message' in err) {
+    return String((err as { message: unknown }).message) || '上传失败';
+  }
+  return '上传失败';
+}
+
 interface MarkdownEditorProps {
   value: string;
   onChange: (value: string) => void;
@@ -263,6 +275,7 @@ export default function MarkdownEditor({
   const videoInputRef = useRef<HTMLInputElement>(null);
   const dragOverRef = useRef(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const [toolbarMenu, setToolbarMenu] = useState<ToolbarMenuKey | null>(null);
   const toolbarMenuRef = useRef<HTMLDivElement>(null);
   const [toolbarTableSize, setToolbarTableSize] = useState<{ rows: number; cols: number } | null>(null);
@@ -643,12 +656,14 @@ export default function MarkdownEditor({
     async (file: File) => {
       if (!uploadMedia) return;
       setUploading(true);
+      setUploadError(null);
       try {
         const media = await uploadMedia(file);
         const src = media.public_url || `/api/v1/media/${media.id}/file`;
         const title = file.name.replace(/"/g, '\\"');
         insertAtCursor(`\n{{< video src="${src}" title="${title}" >}}\n`);
       } catch (err) {
+        setUploadError(describeUploadError(err));
         console.error('视频上传失败', err);
       } finally {
         setUploading(false);
@@ -663,6 +678,7 @@ export default function MarkdownEditor({
       const mediaFiles = files.filter((file) => isImageFile(file) || isVideoFile(file));
       if (mediaFiles.length === 0) return;
       setUploading(true);
+      setUploadError(null);
       try {
         const snippets: string[] = [];
         for (const originalFile of mediaFiles) {
@@ -687,6 +703,7 @@ export default function MarkdownEditor({
           insertAtCursor(`\n${snippets.join('\n\n')}\n`);
         }
       } catch (err) {
+        setUploadError(describeUploadError(err));
         console.error('媒体上传失败', err);
       } finally {
         setUploading(false);
@@ -1191,7 +1208,9 @@ export default function MarkdownEditor({
             </>
           )}
           {uploading ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} />}
-          {uploading ? '上传中...' : uploadMedia ? '拖放/粘贴图片，或拖放视频上传' : '拖放或粘贴图片上传'}
+          {uploading ? '上传中...' : uploadError ? (
+            <span className="max-w-[260px] truncate text-red-500" title={uploadError}>上传失败：{uploadError}</span>
+          ) : uploadMedia ? '拖放/粘贴图片，或拖放视频上传' : '拖放或粘贴图片上传'}
         </div>
       </div>
 

@@ -82,6 +82,14 @@ func (s *MediaService) Upload(ctx context.Context, tenantID uint64, uploaderID u
 		return nil, fmt.Errorf("file exceeds the %d MB upload limit for your plan. Please upgrade or contact the administrator", maxMB)
 	}
 
+	// Enforce the plan's total storage quota (report 12 §P1). Blocks further uploads
+	// once the tenant is at/over its storage_mb limit, preventing unbounded growth.
+	if tenantID > 0 {
+		if res, qerr := plangate.NewGate(s.db).CheckQuota(ctx, tenantID, "storage_mb"); qerr == nil && res != nil && !res.Allowed {
+			return nil, fmt.Errorf("storage quota exceeded for your plan. Please free up space or upgrade")
+		}
+	}
+
 	// Seek back to the beginning to read the full file.
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return nil, fmt.Errorf("seek file: %w", err)
@@ -97,12 +105,10 @@ func (s *MediaService) Upload(ctx context.Context, tenantID uint64, uploaderID u
 	fileUUID := uuid.New().String()
 	storagePath := fmt.Sprintf("tenant_%d/%s/%s/%s%s", tenantID, now.Format("2006"), now.Format("01"), fileUUID, ext)
 
-	data, err := io.ReadAll(file)
-	if err != nil {
-		return nil, fmt.Errorf("read file: %w", err)
-	}
-
-	if err := s.storage.Save(storagePath, data); err != nil {
+	// Stream the file to storage instead of buffering it all in memory.
+	// `file` was already seeked back to the start above; SaveReader copies it
+	// incrementally so large video uploads do not blow up server memory.
+	if err := s.storage.SaveReader(storagePath, file); err != nil {
 		return nil, fmt.Errorf("save file: %w", err)
 	}
 

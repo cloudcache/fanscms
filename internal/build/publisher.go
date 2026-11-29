@@ -410,10 +410,11 @@ func (p *BuildPublisher) PublishBuild(ctx context.Context, tenantID uint64, reas
 	}
 
 	// Dedup: merge with an existing queued job only when it targets the same
-	// effective workspace/build-input lane. Preview / overlay builds must not
-	// silently merge into the tenant's live publish job.
+	// effective workspace/build-input lane AND the same reason. Preview and live
+	// publish share a draft revision/overlay lane, so omitting reason would let a
+	// preview job absorb (and then drop) the live publish.
 	var existing BuildJob
-	query := p.db.Where("tenant_id = ? AND status = ?", tenantID, StatusQueued)
+	query := p.db.Where("tenant_id = ? AND status = ? AND reason = ?", tenantID, StatusQueued, reason)
 	if workspaceRevisionID != nil {
 		query = query.Where("workspace_revision_id = ?", *workspaceRevisionID)
 	} else {
@@ -453,14 +454,20 @@ func (p *BuildPublisher) PublishBuild(ctx context.Context, tenantID uint64, reas
 	}
 
 	// Pre-fetch all site data so the worker does not need DB access for content.
+	// Fail closed: the Hugo lane cannot fall back to the DB, so a nil payload would
+	// export an empty site and swap it live. Refuse to enqueue instead.
 	var payload *mq.BuildPayload
 	if tenantID > 0 {
-		if p, prefetchErr := prefetchBuildPayload(p.db, tenantID, workspaceRevisionID, buildInputMode); prefetchErr != nil {
-			log.Printf("[build] WARNING: payload prefetch for tenant %d failed (worker will fall back to DB): %v",
-				tenantID, prefetchErr)
-		} else {
-			payload = p
+		prefetched, prefetchErr := prefetchBuildPayload(p.db, tenantID, workspaceRevisionID, buildInputMode)
+		if prefetchErr != nil {
+			errMsg := fmt.Sprintf("prefetch build payload failed: %v", prefetchErr)
+			p.db.Model(job).Updates(map[string]interface{}{
+				"status":    StatusFailed,
+				"error_log": errMsg,
+			})
+			return job.ID, fmt.Errorf("%s", errMsg)
 		}
+		payload = prefetched
 	}
 
 	// Publish to MQ
