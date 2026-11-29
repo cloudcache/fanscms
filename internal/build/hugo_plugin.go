@@ -315,6 +315,24 @@ func (h *HugoPlugin) Build(ctx PluginBuildContext) (*PluginBuildResult, error) {
 		}
 	}
 
+	// 3b. Content fault isolation. A single malformed content file (bad shortcode,
+	// broken front matter) makes Hugo exit non-zero and would block the whole site.
+	// Remove the offending content from the ephemeral build tree and retry, so the
+	// rest of the site still publishes. Bounded to avoid looping on theme errors.
+	quarantined := make([]string, 0, 1)
+	const maxQuarantineAttempts = 5
+	for attempt := 0; runErr != nil && attempt < maxQuarantineAttempts; attempt++ {
+		removed := quarantineFailedContent(ctx.ContentDir, output)
+		if removed == "" {
+			break
+		}
+		quarantined = append(quarantined, removed)
+		if ctx.Log != nil {
+			ctx.Log(fmt.Sprintf("[quarantine] removed failing content file %q; retrying build without it", removed))
+		}
+		output, runErr = runHugo(fmt.Sprintf("content-quarantine-%d", attempt+1))
+	}
+
 	if runErr != nil {
 		// Embed Hugo output so ParseBuildError can extract file/line info.
 		const maxSnippet = 8 * 1024
@@ -327,12 +345,86 @@ func (h *HugoPlugin) Build(ctx PluginBuildContext) (*PluginBuildResult, error) {
 	// 5. Parse output for page count, warnings, and template metrics.
 	pagesBuilt, warnings, templateMetrics := h.parseOutput(output)
 
+	if len(quarantined) > 0 {
+		warnings = append(warnings, fmt.Sprintf("已跳过 %d 个导致构建失败的内容文件: %s",
+			len(quarantined), strings.Join(quarantined, ", ")))
+	}
+
 	return &PluginBuildResult{
 		PagesBuilt:      pagesBuilt,
 		Warnings:        warnings,
 		TemplateMetrics: templateMetrics,
 		Duration:        time.Since(start),
 	}, nil
+}
+
+// quarantineFailedContent finds the first existing content file referenced by a
+// Hugo error and removes it from the build tree. Only files under <contentDir>/content
+// are eligible (never themes/layouts). Returns the removed path relative to the
+// content root, or "" when nothing was found.
+func quarantineFailedContent(contentDir, output string) string {
+	contentRoot, err := filepath.Abs(filepath.Join(contentDir, "content"))
+	if err != nil {
+		return ""
+	}
+	candidate := firstContentCandidate(output, contentDir, contentRoot, true)
+	if candidate == "" {
+		candidate = firstContentCandidate(output, contentDir, contentRoot, false)
+	}
+	if candidate == "" {
+		return ""
+	}
+	if err := os.Remove(candidate); err != nil {
+		return ""
+	}
+	if rel, err := filepath.Rel(contentRoot, candidate); err == nil {
+		return filepath.ToSlash(rel)
+	}
+	return filepath.Base(candidate)
+}
+
+var (
+	quarantinePathRe  = regexp.MustCompile(`(?i)[^\s"':]+?\.(?:md|markdown)`)
+	quarantineErrorRe = regexp.MustCompile(`(?i)(error|failed|panic|unable to|cannot|execute of template)`)
+)
+
+// firstContentCandidate scans Hugo output for a .md/.markdown path that resolves
+// inside contentRoot. When errorLinesOnly is true, only lines that look like an
+// error are considered (reduces collateral removal from WARN lines).
+func firstContentCandidate(output, contentDir, contentRoot string, errorLinesOnly bool) string {
+	for _, line := range strings.Split(output, "\n") {
+		if errorLinesOnly && !quarantineErrorRe.MatchString(line) {
+			continue
+		}
+		for _, raw := range quarantinePathRe.FindAllString(line, -1) {
+			p := strings.Trim(raw, `.,;:()[]{}<>"'`)
+			if p == "" {
+				continue
+			}
+			if !filepath.IsAbs(p) {
+				p = filepath.Join(contentDir, p)
+			}
+			abs, err := filepath.Abs(p)
+			if err != nil {
+				continue
+			}
+			rel, err := filepath.Rel(contentRoot, abs)
+			if err != nil {
+				continue
+			}
+			rel = filepath.ToSlash(rel)
+			if rel == ".." || strings.HasPrefix(rel, "../") || filepath.IsAbs(rel) {
+				continue
+			}
+			if strings.HasPrefix(rel, "themes/") || strings.HasPrefix(rel, "layouts/") {
+				continue
+			}
+			if info, statErr := os.Stat(abs); statErr == nil && !info.IsDir() {
+				return abs
+			}
+		}
+	}
+	return ""
 }
 
 func normalizeHugoPluginBuildContextPaths(ctx PluginBuildContext) (PluginBuildContext, error) {
