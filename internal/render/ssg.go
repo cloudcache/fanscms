@@ -591,6 +591,18 @@ func (b *SSGBuilder) Build(req BuildRequest) (*BuildResult, error) {
 	// This must happen after content is loaded and before any page rendering
 	// so that single pages can reference their section context.
 	b.sectionTree = b.buildSectionTree(allContents)
+	// Seed sections from known categories so a temporarily-empty category still
+	// gets a list page (/category/) instead of a 404. A single excluded article
+	// must not remove an entire section from the site.
+	for _, cat := range site.Categories {
+		slug := strings.ToLower(strings.TrimSpace(cat.Slug))
+		if slug == "" {
+			continue
+		}
+		if _, ok := b.sectionTree[slug]; !ok {
+			b.sectionTree[slug] = &sectionNode{Slug: slug, Title: cat.Name}
+		}
+	}
 
 	// 4c. Build page index for GetPage / ref / relref from ALL content.
 	// The index is keyed on normalised slug; it must be built before any page
@@ -625,20 +637,22 @@ func (b *SSGBuilder) Build(req BuildRequest) (*BuildResult, error) {
 
 	// List, section, taxonomy pages always use allContents so they reflect the
 	// complete site even on incremental builds.
+	// Structural pages (home/list/section/taxonomy) are all-or-nothing: if one
+	// fails, do not swap a site with missing lists (404s) live. Single-page
+	// failures remain isolated above.
 	if err := b.buildListPages(site, allContents); err != nil {
-		result.Errors = append(result.Errors, "list pages: "+err.Error())
-	} else {
-		totalPages := int(math.Ceil(float64(len(allContents)) / float64(b.perPage)))
-		if totalPages == 0 {
-			totalPages = 1
-		}
-		pagesBuilt += totalPages
+		return result, fmt.Errorf("list pages: %w", err)
 	}
+	totalPages := int(math.Ceil(float64(len(allContents)) / float64(b.perPage)))
+	if totalPages == 0 {
+		totalPages = 1
+	}
+	pagesBuilt += totalPages
 
 	// Generate per-section list pages for every non-root section.
 	// e.g. /blog/, /blog/page/2/, /tutorials/, etc.
 	if n, err := b.buildSectionListPages(site); err != nil {
-		result.Errors = append(result.Errors, "section list pages: "+err.Error())
+		return result, fmt.Errorf("section list pages: %w", err)
 	} else {
 		pagesBuilt += n
 	}
@@ -646,15 +660,15 @@ func (b *SSGBuilder) Build(req BuildRequest) (*BuildResult, error) {
 	// If tenant content defines explicit home pages (home / home-zh / home-en),
 	// make root "/" deterministic by writing a language-aware index redirect.
 	if err := b.writeHomeEntryRedirect(site, allContents); err != nil {
-		result.Errors = append(result.Errors, "home entry redirect: "+err.Error())
+		return result, fmt.Errorf("home entry redirect: %w", err)
 	}
 
 	if err := b.buildTaxonomyPages(site, allContents); err != nil {
-		result.Errors = append(result.Errors, "taxonomy pages: "+err.Error())
+		return result, fmt.Errorf("taxonomy pages: %w", err)
 	}
 
 	if err := b.buildCustomTaxonomyPages(site, allContents); err != nil {
-		result.Errors = append(result.Errors, "custom taxonomy pages: "+err.Error())
+		return result, fmt.Errorf("custom taxonomy pages: %w", err)
 	}
 
 	// Emit data/curations.json + .Site.Data.curations (featured/recommended/pinned).
@@ -2333,9 +2347,8 @@ func (b *SSGBuilder) buildSectionListPages(site *template.SiteContext) (int, err
 		// Collect all pages that belong to this section or any of its
 		// descendants so the section list is comprehensive.
 		allPages := b.collectSectionPages(node)
-		if len(allPages) == 0 {
-			continue // empty section — skip (avoids orphan directory)
-		}
+		// Render even when empty: a section that temporarily has no in-scope
+		// content should still answer 200 (with an empty list), not 404.
 
 		// Sort pages by published_at desc.
 		sort.Slice(allPages, func(i, j int) bool {

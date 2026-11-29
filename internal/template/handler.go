@@ -471,11 +471,27 @@ func extractThemeZip(zipPath, dirName, themesDir string) error {
 		}
 	}
 
-	// Atomically replace the old theme directory with the newly extracted one.
-	os.RemoveAll(dst)
+	// Replace the old theme directory without a window where it is absent: move the
+	// old one aside first, then rename the new one in, then delete the backup. A
+	// concurrent build resolving the theme dir therefore never sees a missing theme.
+	backup := fmt.Sprintf("%s.old-%d", dst, time.Now().UnixNano())
+	hadOld := false
+	if _, statErr := os.Stat(dst); statErr == nil {
+		if err := os.Rename(dst, backup); err != nil {
+			os.RemoveAll(tmpDst)
+			return fmt.Errorf("无法备份旧主题目录: %w", err)
+		}
+		hadOld = true
+	}
 	if err := os.Rename(tmpDst, dst); err != nil {
 		os.RemoveAll(tmpDst)
+		if hadOld {
+			_ = os.Rename(backup, dst)
+		}
 		return fmt.Errorf("无法替换主题目录: %w", err)
+	}
+	if hadOld {
+		_ = os.RemoveAll(backup)
 	}
 	return nil
 }

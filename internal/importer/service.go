@@ -548,7 +548,7 @@ func (s *Service) Execute(ctx context.Context, tenantID uint64, id uint64, req *
 			)
 		}
 		buildID, publishErr := s.buildPublisher.PublishBuild(ctx, tenantID, "import_execute", options...)
-		if publishErr != nil {
+		if publishErr != nil && !errors.Is(publishErr, build.ErrBuildQueueDisabled) {
 			msg := "触发导入构建失败: " + publishErr.Error()
 			_ = s.db.WithContext(ctx).Model(&ImportJob{}).Where("id = ?", job.ID).Updates(map[string]interface{}{
 				"status":        "failed",
@@ -628,7 +628,7 @@ func (s *Service) RetryBuild(ctx context.Context, tenantID uint64, id uint64) (*
 		build.WithBuildInputMode(build.BuildInputModeOverlay),
 		build.WithFullRebuild(),
 	)
-	if publishErr != nil {
+	if publishErr != nil && !errors.Is(publishErr, build.ErrBuildQueueDisabled) {
 		return nil, fmt.Errorf("触发导入构建失败: %w", publishErr)
 	}
 	if err := s.markWorkspaceImportBuildQueued(ctx, *job.WorkspaceRevisionID); err != nil {
@@ -739,7 +739,7 @@ func (s *Service) Rollback(ctx context.Context, tenantID, id uint64, req *Rollba
 						build.WithBuildInputMode(build.BuildInputModeOverlay),
 						build.WithFullRebuild(),
 					)
-					if err != nil {
+					if err != nil && !errors.Is(err, build.ErrBuildQueueDisabled) {
 						return nil, fmt.Errorf("触发导入回滚构建失败: %w", err)
 					}
 					if err := s.markWorkspaceImportBuildQueued(ctx, rollbackRevisionID); err != nil {

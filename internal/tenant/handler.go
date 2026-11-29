@@ -476,6 +476,27 @@ func (h *Handler) UpdateDesign(c *gin.Context) {
 		return
 	}
 
+	// Validate a theme switch made through the generic design endpoint, and detect
+	// the engine so theme_engine never drifts from the actual theme (which would
+	// route a Hugo theme through the Go engine or vice versa).
+	if req.ThemeName != nil && *req.ThemeName != "" {
+		mode := ""
+		if req.ThemeMode != nil {
+			mode = *req.ThemeMode
+		}
+		if mode == "" || mode == "platform" || mode == "custom" {
+			themeDir := filepath.Join(h.themesDir, *req.ThemeName)
+			if h.themesDir == "" || !tmpl.IsThemeDirectory(themeDir) {
+				response.BadRequest(c, "主题不存在或路径无效: "+*req.ThemeName)
+				return
+			}
+			if req.ThemeEngine == nil {
+				eng := tmpl.DetectThemeEngine(themeDir)
+				req.ThemeEngine = &eng
+			}
+		}
+	}
+
 	// Plan gate: check custom_branding when custom_css is provided
 	if req.CustomCSS != nil && *req.CustomCSS != "" {
 		if result, err := h.gate.CanUseFeature(c.Request.Context(), tenant.ID, "custom_branding"); err == nil && !result.Allowed {
@@ -976,15 +997,9 @@ func (h *Handler) ActivateTheme(c *gin.Context) {
 		}
 	}
 
-	updated, err := h.service.ActivateTheme(c.Request.Context(), tenant.ID, req.ThemeMode, req.ThemeName, req.ThemeID, detectedEngine)
-	if err != nil {
-		response.InternalError(c, "切换主题失败")
-		return
-	}
-
-	// Copy theme files into the tenant's isolated directory so the builder
-	// finds them at data/tenants/{slug}/themes/{name}/.
-	// Source resolution: marketplace PackagePath > platform themes dir.
+	// Copy theme files into the tenant's isolated directory BEFORE committing the DB
+	// selection, so a copy failure cannot leave the tenant pointing at a theme whose
+	// files are missing. Source: marketplace PackagePath > platform themes dir.
 	if h.tenantFS != nil && req.ThemeName != "" {
 		srcDir := h.tenantFS.PlatformThemeDir(req.ThemeName)
 		if req.ThemeMode == "marketplace" && req.ThemeID != nil {
@@ -998,8 +1013,15 @@ func (h *Handler) ActivateTheme(c *gin.Context) {
 			}
 		}
 		if fsErr := h.tenantFS.InstallTheme(tenant.Slug, req.ThemeName, srcDir, false); fsErr != nil {
-			log.Printf("[theme] WARNING: copy theme %q to tenant %s failed: %v", req.ThemeName, tenant.Slug, fsErr)
+			response.InternalError(c, "安装主题文件失败: "+fsErr.Error())
+			return
 		}
+	}
+
+	updated, err := h.service.ActivateTheme(c.Request.Context(), tenant.ID, req.ThemeMode, req.ThemeName, req.ThemeID, detectedEngine)
+	if err != nil {
+		response.InternalError(c, "切换主题失败")
+		return
 	}
 
 	rev, err := h.bindSiteWorkspaceRevision(c, tenant.ID)

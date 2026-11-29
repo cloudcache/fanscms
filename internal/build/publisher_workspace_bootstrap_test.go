@@ -2,6 +2,7 @@ package build
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -149,7 +150,7 @@ func TestPublishBuildEnsuresBootstrapWorkspaceRevisionWhenMissing(t *testing.T) 
 	publisher.SetWorkspaceService(wsSvc)
 
 	buildID, err := publisher.PublishBuild(context.Background(), 2, "manual_publish", WithFullRebuild())
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrBuildQueueDisabled) {
 		t.Fatalf("PublishBuild: %v", err)
 	}
 	if buildID == 0 {
@@ -229,7 +230,7 @@ func TestPublishBuildWithoutWorkspaceTablesKeepsLegacyMode(t *testing.T) {
 
 	publisher := NewBuildPublisher(db, nil)
 	buildID, err := publisher.PublishBuild(context.Background(), 9, "manual_publish", WithFullRebuild())
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrBuildQueueDisabled) {
 		t.Fatalf("PublishBuild legacy: %v", err)
 	}
 
@@ -248,8 +249,8 @@ func TestPublishBuildWithoutWorkspaceTablesKeepsLegacyMode(t *testing.T) {
 	if row.BuildInputMode != BuildInputModeLegacy {
 		t.Fatalf("build input mode = %q, want %q", row.BuildInputMode, BuildInputModeLegacy)
 	}
-	if row.Status != StatusQueued {
-		t.Fatalf("status = %q, want %q", row.Status, StatusQueued)
+	if row.Status != StatusMQFailed {
+		t.Fatalf("status = %q, want %q (MQ disabled)", row.Status, StatusMQFailed)
 	}
 }
 
@@ -335,7 +336,7 @@ func TestPublishBuildFullRebuildAllowsExplicitWorkspaceRevision(t *testing.T) {
 		WithBuildInputMode(BuildInputModeOverlay),
 		WithFullRebuild(),
 	)
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrBuildQueueDisabled) {
 		t.Fatalf("PublishBuild explicit revision: %v", err)
 	}
 	var row struct {
@@ -384,7 +385,7 @@ func TestPublishBuildFullRebuildAllowsOlderRevisionContent(t *testing.T) {
 	}
 
 	publisher := NewBuildPublisher(db, nil)
-	if _, err := publisher.PublishBuild(context.Background(), 1, "full_rebuild", WithFullRebuild()); err != nil {
+	if _, err := publisher.PublishBuild(context.Background(), 1, "full_rebuild", WithFullRebuild()); err != nil && !errors.Is(err, ErrBuildQueueDisabled) {
 		t.Fatalf("PublishBuild should allow older revision content: %v", err)
 	}
 }

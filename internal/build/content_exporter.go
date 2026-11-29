@@ -226,14 +226,53 @@ func ExportToHugo(opts ExportOptions) error {
 	}
 
 	// 6. content/<slug>/index.md — one leaf bundle per content record.
+	//    Fault isolation: a single bad record (reserved/unsafe path, duplicate
+	//    target) must be skipped, not fail the whole site or shadow list pages.
+	// Root aliases (/<slug>/) must not collide with a section or taxonomy URL;
+	// otherwise Hugo rejects the duplicate target and fails the whole build.
+	aliasBlock := map[string]bool{"categories": true, "tags": true}
+	for _, c := range opts.Contents {
+		if sec := strings.ToLower(strings.Trim(strings.TrimSpace(resolveContentSection(c)), "/")); sec != "" {
+			aliasBlock[sec] = true
+		}
+	}
+	for _, cat := range opts.Categories {
+		if slug := strings.ToLower(strings.TrimSpace(cat.Slug)); slug != "" {
+			aliasBlock[slug] = true
+		}
+	}
+
+	writtenURLs := make(map[string]bool)
 	for _, c := range opts.Contents {
 		if shouldSkipOverlayExport(opts, c) {
 			continue
 		}
-		if err := exportContent(wd, opts.ContentBase, c); err != nil {
-			// Non-fatal: log and continue.
-			fmt.Printf("[exporter] warn: skip %q: %v\n", c.Slug, err)
+		slug := strings.Trim(c.Slug, "/")
+		if slug == "" || slug == "_index" || slug == "index" {
+			continue
 		}
+		target, terr := contentExportTarget(wd, c, slug)
+		if terr != nil {
+			fmt.Printf("[exporter] skip content_id=%d slug=%q: %v\n", c.ID, c.Slug, terr)
+			continue
+		}
+		rel, relErr := contentPathRelativeToRoot(wd, target)
+		if relErr != nil {
+			fmt.Printf("[exporter] skip content_id=%d slug=%q: %v\n", c.ID, c.Slug, relErr)
+			continue
+		}
+		// Dedupe by URL, not file path: posts/foo.md and posts/foo/index.md map to
+		// the same /posts/foo/ URL and make Hugo fail the entire build.
+		urlKey := contentURLKey(rel)
+		if writtenURLs[urlKey] {
+			fmt.Printf("[exporter] skip duplicate content_id=%d slug=%q url=%s\n", c.ID, c.Slug, urlKey)
+			continue
+		}
+		if err := exportContentBlock(wd, opts.ContentBase, c, aliasBlock); err != nil {
+			fmt.Printf("[exporter] warn: skip %q: %v\n", c.Slug, err)
+			continue
+		}
+		writtenURLs[urlKey] = true
 	}
 
 	// 7. Auto-generated section / taxonomy term _index.md files.
@@ -757,17 +796,23 @@ func writeConfigDefaults(wd string, cfg *synthesizedHugoConfig) error {
 // ---------------------------------------------------------------------------
 
 func exportContent(wd string, contentBase string, c render.ContentRecord) error {
+	return exportContentBlock(wd, contentBase, c, nil)
+}
+
+// exportContentBlock exports one record, filtering legacy root aliases against
+// URLs already occupied by sections/taxonomies (aliasBlock).
+func exportContentBlock(wd string, contentBase string, c render.ContentRecord, aliasBlock map[string]bool) error {
 	body := resolveBlockContent(c, contentBase)
-	return exportContentWithBody(wd, c, body)
+	return exportContentWithBody(wd, c, body, aliasBlock)
 }
 
 // ExportSingleContentWithBody writes one content record into a Hugo-compatible
 // content tree rooted at workDir using the provided markdown body.
 func ExportSingleContentWithBody(workDir string, c render.ContentRecord, markdown string) error {
-	return exportContentWithBody(workDir, c, markdown)
+	return exportContentWithBody(workDir, c, markdown, nil)
 }
 
-func exportContentWithBody(wd string, c render.ContentRecord, body string) error {
+func exportContentWithBody(wd string, c render.ContentRecord, body string, aliasBlock map[string]bool) error {
 	// Sanitize slug: strip leading/trailing slashes, use as directory path.
 	slug := strings.Trim(c.Slug, "/")
 	if slug == "" || slug == "_index" || slug == "index" {
@@ -775,6 +820,14 @@ func exportContentWithBody(wd string, c render.ContentRecord, body string) error
 	}
 
 	targetPath, frontMatterSlug := resolveContentExportPath(wd, c, slug)
+	// Refuse to write structural/unsafe paths: escaping content/, the home page,
+	// a section root leaf bundle, or taxonomy roots. One article must never be able
+	// to replace a list page or break the whole build.
+	if rel, relErr := contentPathRelativeToRoot(wd, targetPath); relErr != nil {
+		return relErr
+	} else if isReservedContentPath(rel, c) {
+		return fmt.Errorf("reserved content path %q", rel)
+	}
 	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
 		return fmt.Errorf("mkdir: %w", err)
 	}
@@ -789,7 +842,7 @@ func exportContentWithBody(wd string, c render.ContentRecord, body string) error
 	if normalizedContentRelativePath(c) == "" && strings.TrimSpace(frontMatterSlug) != "" {
 		fm["slug"] = frontMatterSlug
 	}
-	if aliases := legacyRootAliases(c, slug); len(aliases) > 0 {
+	if aliases := filterBlockedAliases(legacyRootAliases(c, slug), aliasBlock); len(aliases) > 0 {
 		fm["aliases"] = aliases
 	}
 	if c.Language != "" {
@@ -913,6 +966,91 @@ func normalizeExportContentKind(kind string) string {
 	}
 }
 
+// contentURLKey normalizes a content file path to the URL it will occupy, so
+// posts/foo.md and posts/foo/index.md collide as the same /posts/foo/ page.
+func contentURLKey(rel string) string {
+	rel = filepath.ToSlash(strings.TrimPrefix(rel, "/"))
+	for _, suffix := range []string{"/index.md", "/index.markdown"} {
+		if strings.HasSuffix(rel, suffix) {
+			rel = strings.TrimSuffix(rel, suffix)
+			break
+		}
+	}
+	rel = strings.TrimSuffix(rel, ".md")
+	rel = strings.TrimSuffix(rel, ".markdown")
+	return "/" + strings.Trim(rel, "/") + "/"
+}
+
+// contentExportTarget resolves and validates the on-disk target for a content
+// record, returning an error when the path is unsafe or structural.
+func contentExportTarget(wd string, c render.ContentRecord, fallbackSlug string) (string, error) {
+	target, _ := resolveContentExportPath(wd, c, fallbackSlug)
+	rel, err := contentPathRelativeToRoot(wd, target)
+	if err != nil {
+		return "", err
+	}
+	if isReservedContentPath(rel, c) {
+		return "", fmt.Errorf("reserved content path %q", rel)
+	}
+	return target, nil
+}
+
+// contentPathRelativeToRoot returns target relative to <wd>/content and rejects
+// any path that escapes that root (defends against "posts/../../index.md" style
+// logical paths sourced from imports).
+func contentPathRelativeToRoot(wd, target string) (string, error) {
+	root, err := filepath.Abs(filepath.Join(wd, "content"))
+	if err != nil {
+		return "", err
+	}
+	abs, err := filepath.Abs(target)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(root, abs)
+	if err != nil {
+		return "", fmt.Errorf("resolve content path: %w", err)
+	}
+	rel = filepath.ToSlash(rel)
+	if rel == ".." || strings.HasPrefix(rel, "../") || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("content path escapes content root: %s", target)
+	}
+	return strings.TrimPrefix(rel, "./"), nil
+}
+
+// isReservedContentPath reports whether a content record would overwrite a
+// structural page:
+//   - the home page (index.md / _index.md) unless it is a genuine branch bundle
+//   - a section root as a leaf bundle (e.g. posts/index.md turns /posts/ into a page)
+//   - taxonomy roots (categories/, tags/), which are generated from taxonomy data
+func isReservedContentPath(rel string, c render.ContentRecord) bool {
+	rel = strings.TrimPrefix(filepath.ToSlash(rel), "/")
+	if rel == "" {
+		return true
+	}
+	isBranch := strings.EqualFold(strings.TrimSpace(c.BundleKind), "branch")
+	// Taxonomy roots are generated from taxonomy data; content must never write there.
+	if strings.HasPrefix(rel, "categories/") || strings.HasPrefix(rel, "tags/") {
+		return true
+	}
+	base := rel
+	if i := strings.LastIndex(rel, "/"); i >= 0 {
+		base = rel[i+1:]
+	}
+	lowerBase := strings.ToLower(base)
+	if lowerBase == "index.md" || lowerBase == "index.markdown" {
+		// Root index.md is the home page; <top-level>/index.md turns that section
+		// into a leaf page and shadows its list. Deeper leaf bundles are normal
+		// article pages (e.g. posts/my-article/index.md) and are allowed.
+		return strings.Count(rel, "/") <= 1
+	}
+	if lowerBase == "_index.md" || lowerBase == "_index.markdown" {
+		// Branch bundle: only a genuine branch record may define a section home.
+		return !isBranch
+	}
+	return false
+}
+
 func resolveContentExportPath(wd string, c render.ContentRecord, fallbackSlug string) (string, string) {
 	logical := normalizedContentRelativePath(c)
 	if logical != "" {
@@ -927,6 +1065,23 @@ func resolveContentExportPath(wd string, c render.ContentRecord, fallbackSlug st
 		contentDir = filepath.Join(wd, "content", filepath.FromSlash(fallbackSlug))
 	}
 	return filepath.Join(contentDir, "index.md"), fallbackSlug
+}
+
+// filterBlockedAliases drops aliases whose path collides with a section/taxonomy
+// URL (e.g. an article slug "tech" whose alias /tech/ equals the tech section).
+func filterBlockedAliases(aliases []string, block map[string]bool) []string {
+	if len(aliases) == 0 || len(block) == 0 {
+		return aliases
+	}
+	out := make([]string, 0, len(aliases))
+	for _, a := range aliases {
+		key := strings.ToLower(strings.Trim(strings.TrimSpace(a), "/"))
+		if key == "" || block[key] {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
 }
 
 func legacyRootAliases(c render.ContentRecord, fallbackSlug string) []string {

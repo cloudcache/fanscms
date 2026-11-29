@@ -427,3 +427,61 @@ func mustLifecycleExec(t *testing.T, db *gorm.DB, sql string) {
 func ptrUint64(v uint64) *uint64 {
 	return &v
 }
+
+// A stale build that finishes after a newer revision is already active must not
+// move the active pointer backwards or archive the newer revision.
+func TestPublishRevisionIgnoresOlderRevision(t *testing.T) {
+	t.Parallel()
+
+	db := openLifecycleTestDB(t)
+	svc := NewService(db, nil)
+
+	mustLifecycleExec(t, db, `INSERT INTO tenant_site_workspaces (id, tenant_id, active_revision_id, mode, source_type, workspace_status) VALUES (1, 1, 11, 'managed_theme', 'platform_theme', 'active')`)
+	mustLifecycleExec(t, db, `INSERT INTO tenant_workspace_revisions (id, workspace_id, tenant_id, revision_no, source, storage_path, status) VALUES (10, 1, 1, 1, 'editor', '/tmp/rev10', 'built')`)
+	mustLifecycleExec(t, db, `INSERT INTO tenant_workspace_revisions (id, workspace_id, tenant_id, revision_no, source, storage_path, status) VALUES (11, 1, 1, 2, 'editor', '/tmp/rev11', 'published')`)
+
+	if err := svc.PublishRevision(context.Background(), ptrUint64(10), nil); err != nil {
+		t.Fatalf("PublishRevision: %v", err)
+	}
+
+	var ws SiteWorkspace
+	db.First(&ws, 1)
+	if ws.ActiveRevisionID == nil || *ws.ActiveRevisionID != 11 {
+		t.Fatalf("active revision = %v, want 11 (newer must win)", ws.ActiveRevisionID)
+	}
+	var oldRev, newRev WorkspaceRevision
+	db.First(&oldRev, 10)
+	db.First(&newRev, 11)
+	if oldRev.Status == RevisionStatusPublished {
+		t.Fatal("older revision must not be published")
+	}
+	if newRev.Status != RevisionStatusPublished {
+		t.Fatalf("newer revision status = %q, want published", newRev.Status)
+	}
+}
+
+// A stale preview/failed/building transition must not downgrade an already
+// published revision (e.g. preview build finishes after a publish).
+func TestRevisionStatusDoesNotDowngradePublished(t *testing.T) {
+	t.Parallel()
+
+	db := openLifecycleTestDB(t)
+	svc := NewService(db, nil)
+	mustLifecycleExec(t, db, `INSERT INTO tenant_site_workspaces (id, tenant_id, active_revision_id, mode, source_type, workspace_status) VALUES (1, 1, 10, 'managed_theme', 'platform_theme', 'active')`)
+	mustLifecycleExec(t, db, `INSERT INTO tenant_workspace_revisions (id, workspace_id, tenant_id, revision_no, source, storage_path, status) VALUES (10, 1, 1, 1, 'editor', '/tmp/rev10', 'published')`)
+
+	for _, fn := range []func(context.Context, *uint64) error{
+		svc.MarkRevisionBuilding,
+		svc.MarkRevisionPreviewed,
+		svc.MarkRevisionFailed,
+	} {
+		if err := fn(context.Background(), ptrUint64(10)); err != nil {
+			t.Fatalf("status transition: %v", err)
+		}
+		var rev WorkspaceRevision
+		db.First(&rev, 10)
+		if rev.Status != RevisionStatusPublished {
+			t.Fatalf("status = %q, want published", rev.Status)
+		}
+	}
+}

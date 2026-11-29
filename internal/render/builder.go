@@ -275,11 +275,17 @@ func (h *RenderHandler) CachePurge(c *gin.Context) {
 					continue
 				}
 				name := entry.Name()
-				if strings.HasSuffix(name, ".staging") || strings.HasSuffix(name, ".old") {
-					if err := os.RemoveAll(filepath.Join(base, name)); err != nil {
-						response.InternalError(c, "清理构建暂存目录失败: "+err.Error())
-						return
-					}
+				if !strings.HasSuffix(name, ".staging") && !strings.HasSuffix(name, ".old") {
+					continue
+				}
+				// Skip directories that may be part of an in-flight swap; only reclaim
+				// ones idle for over an hour.
+				if info, statErr := entry.Info(); statErr == nil && time.Since(info.ModTime()) < time.Hour {
+					continue
+				}
+				if err := os.RemoveAll(filepath.Join(base, name)); err != nil {
+					response.InternalError(c, "清理构建暂存目录失败: "+err.Error())
+					return
 				}
 			}
 		}

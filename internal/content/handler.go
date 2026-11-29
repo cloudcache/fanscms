@@ -910,23 +910,25 @@ func (h *ContentHandler) updateVisualEditorMarkdownComponent(c *gin.Context, con
 		response.InternalError(c, "保存组件失败")
 		return
 	}
-	rev, err := h.bindContentWorkspaceRevision(c, content, userID)
-	if err != nil {
-		response.InternalError(c, "关联 workspace revision 失败: "+err.Error())
-		return
-	}
-	if rev != nil && h.workspaceSvc != nil {
-		if syncErr := h.workspaceSvc.SyncOverlayContent(c.Request.Context(), rev.ID, content.ID, markdown); syncErr != nil {
-			response.InternalError(c, "回写 workspace overlay 失败: "+syncErr.Error())
+	if !patch.AutoSave {
+		rev, err := h.bindContentWorkspaceRevision(c, content, userID)
+		if err != nil {
+			response.InternalError(c, "关联 workspace revision 失败: "+err.Error())
 			return
 		}
-	}
-	if !patch.AutoSave && content.Status == "published" {
-		var revisionID *uint64
-		if rev != nil {
-			revisionID = &rev.ID
+		if rev != nil && h.workspaceSvc != nil {
+			if syncErr := h.workspaceSvc.SyncOverlayContent(c.Request.Context(), rev.ID, content.ID, markdown); syncErr != nil {
+				response.InternalError(c, "回写 workspace overlay 失败: "+syncErr.Error())
+				return
+			}
 		}
-		h.publishWorkspaceBuild(c, content.TenantID, "visual_editor_markdown_save", revisionID, build.WithFullRebuild())
+		if content.Status == "published" {
+			var revisionID *uint64
+			if rev != nil {
+				revisionID = &rev.ID
+			}
+			h.publishWorkspaceBuild(c, content.TenantID, "visual_editor_markdown_save", revisionID, build.WithFullRebuild())
+		}
 	}
 	h.respondVisualEditorProfile(c, content)
 }

@@ -148,6 +148,18 @@ func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 		addLog("build context hydrate failed: %v", err)
 		return e.fail(msg, start, fmt.Errorf("加载构建上下文失败: %w", err), buildLogs)
 	}
+	// Serialize builds that share the same revision directory. Without this,
+	// concurrent builds of one revision delete/recreate materialized/ and overlay
+	// dirs under each other. Different revisions still run in parallel.
+	buildLockKey := fmt.Sprintf("tenant-%d", msg.TenantID)
+	if msg.WorkspaceRevisionID != nil && *msg.WorkspaceRevisionID > 0 {
+		buildLockKey = fmt.Sprintf("revision-%d", *msg.WorkspaceRevisionID)
+	}
+	unlockBuild, lockErr := e.lockBuild(buildLockKey)
+	if lockErr != nil {
+		return e.fail(msg, start, fmt.Errorf("获取构建锁失败: %w", lockErr), buildLogs)
+	}
+	defer unlockBuild()
 	if err := e.updateWorkspaceRevisionStatus(ctx, msg.WorkspaceRevisionID, workspace.RevisionStatusBuilding); err != nil {
 		addLog("workspace revision status update failed: %v", err)
 	}
@@ -226,11 +238,25 @@ func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 	if artifactsErr != nil {
 		addLog("build artifacts read failed: %v", artifactsErr)
 	}
+	// Safety valve: never deploy a site whose content set collapsed to zero while
+	// the tenant still has published articles. A revision/scope bug must not be
+	// able to replace a working site with an empty one (which turns every list
+	// page into a 404).
+	if !previewBuild && msg.TenantID > 0 && msg.Payload != nil && len(msg.Payload.Contents) == 0 && e.tenantHasPublishedContent(ctx, msg.TenantID) {
+		return e.fail(msg, start, fmt.Errorf("拒绝部署空站点：构建内容数为 0，但该站点仍有已发布文章（可能是 revision 作用域异常）"), buildLogs)
+	}
+
+	// If a newer revision already went live while this build was running, do not
+	// overwrite it with older output (concurrent builds finish out of order).
+	superseded := !previewBuild && e.revisionSuperseded(ctx, msg.TenantID, msg.WorkspaceRevisionID)
 	if !previewBuild {
-		if err := e.atomicSwap(tenantCfg.Slug, buildOutputRoot); err != nil {
+		if superseded {
+			addLog("build superseded: a newer revision is already active; skipping output swap and publish")
+		} else if err := e.atomicSwap(tenantCfg.Slug, buildOutputRoot); err != nil {
 			return e.fail(msg, start, fmt.Errorf("输出目录替换失败: %w", err), buildLogs)
+		} else {
+			addLog("output swap completed")
 		}
-		addLog("output swap completed")
 	} else {
 		if err := e.persistPreviewOutput(tenantCfg.Slug, buildOutputRoot, msg.WorkspaceRevisionID); err != nil {
 			addLog("preview output persist failed: %v", err)
@@ -275,12 +301,17 @@ func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 	if err := e.updateWorkspaceRevisionArtifacts(ctx, msg.WorkspaceRevisionID, buildArtifacts); err != nil {
 		addLog("workspace revision artifact update failed: %v", err)
 	}
-	finalRevisionStatus := workspace.RevisionStatusPublished
-	if previewBuild {
-		finalRevisionStatus = workspace.RevisionStatusPreviewed
-	}
-	if err := e.updateWorkspaceRevisionStatus(ctx, msg.WorkspaceRevisionID, finalRevisionStatus); err != nil {
-		addLog("workspace revision final status update failed (%s): %v", finalRevisionStatus, err)
+	if !superseded {
+		finalRevisionStatus := workspace.RevisionStatusPublished
+		if previewBuild {
+			finalRevisionStatus = workspace.RevisionStatusPreviewed
+		}
+		if err := e.updateWorkspaceRevisionStatus(ctx, msg.WorkspaceRevisionID, finalRevisionStatus); err != nil {
+			addLog("workspace revision final status update failed (%s): %v", finalRevisionStatus, err)
+		}
+	} else if err := e.updateWorkspaceRevisionStatus(ctx, msg.WorkspaceRevisionID, workspace.RevisionStatusBuilt); err != nil {
+		// Leave the superseded revision in a terminal built state, not "building".
+		addLog("workspace revision superseded status update failed: %v", err)
 	}
 	if err := e.syncImportExecutionSuccess(ctx, msg, buildArtifacts); err != nil {
 		addLog("import execution success sync failed: %v", err)
@@ -642,6 +673,59 @@ func ensurePublicVariantRootCompat(root string) error {
 	return nil
 }
 
+// lockBuild serializes builds for the same tenant/revision across worker processes.
+// The lock file lives under the shared output base (same filesystem as the build
+// dirs it protects) and is released by closing the fd.
+func (e *Executor) lockBuild(key string) (func(), error) {
+	if e.outputBase == "" {
+		return func() {}, nil
+	}
+	if err := os.MkdirAll(e.outputBase, 0o755); err != nil {
+		return nil, fmt.Errorf("mkdir output base: %w", err)
+	}
+	lockPath := filepath.Join(e.outputBase, ".build-"+key+".lock")
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, fmt.Errorf("open build lock: %w", err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("lock build: %w", err)
+	}
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+	}, nil
+}
+
+// revisionSuperseded reports whether the workspace's active revision is newer than
+// the revision being built, so output from this (older) build must not go live.
+func (e *Executor) revisionSuperseded(ctx context.Context, tenantID uint64, revisionID *uint64) bool {
+	if e.db == nil || tenantID == 0 || revisionID == nil || *revisionID == 0 {
+		return false
+	}
+	var ws struct {
+		ActiveRevisionID *uint64 `gorm:"column:active_revision_id"`
+	}
+	if err := e.db.WithContext(ctx).Table("tenant_site_workspaces").
+		Select("active_revision_id").Where("tenant_id = ?", tenantID).Take(&ws).Error; err != nil {
+		return false
+	}
+	if ws.ActiveRevisionID == nil || *ws.ActiveRevisionID == 0 || *ws.ActiveRevisionID == *revisionID {
+		return false
+	}
+	var activeNo, revNo int
+	if err := e.db.WithContext(ctx).Table("tenant_workspace_revisions").
+		Where("id = ?", *ws.ActiveRevisionID).Pluck("revision_no", &activeNo).Error; err != nil {
+		return false
+	}
+	if err := e.db.WithContext(ctx).Table("tenant_workspace_revisions").
+		Where("id = ?", *revisionID).Pluck("revision_no", &revNo).Error; err != nil {
+		return false
+	}
+	return activeNo > revNo
+}
+
 func (e *Executor) lockOutputSwap(slug string) (func(), error) {
 	lockPath := filepath.Join(e.outputBase, ".@"+slug+".publish.lock")
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o644)
@@ -753,11 +837,63 @@ func (e *Executor) fail(msg mq.BuildMessage, start time.Time, buildErr error, lo
 
 	e.db.Model(&BuildJob{}).Where("id = ?", msg.BuildJobID).Updates(updates)
 	_ = e.updateWorkspaceRevisionStatus(context.Background(), msg.WorkspaceRevisionID, workspace.RevisionStatusFailed)
+	// A failed publish build must not leave published articles pinned to the failed
+	// draft revision: the next full rebuild of the active revision would then either
+	// drop them or fail the freshness check.
+	e.releaseContentFromFailedRevision(context.Background(), msg.WorkspaceRevisionID)
 	_ = e.syncImportExecutionFailure(context.Background(), msg, buildErr)
 	e.notifier.NotifyFailure(msg.TenantID, msg.BuildJobID, buildErr)
 
 	log.Printf("[build] job %d tenant %d failed: %s", msg.BuildJobID, msg.TenantID, errLog)
 	return buildErr
+}
+
+// releaseContentFromFailedRevision moves published content pinned to a failed
+// revision back to that revision's parent (the previously active revision), so the
+// site remains buildable and the articles stay in the active chain. No-op when the
+// failed revision is itself active or has no parent.
+// tenantHasPublishedContent reports whether the tenant still has published
+// articles; used to refuse deploying an accidentally-empty build.
+func (e *Executor) tenantHasPublishedContent(ctx context.Context, tenantID uint64) bool {
+	if e.db == nil || tenantID == 0 {
+		return false
+	}
+	var n int64
+	if err := e.db.WithContext(ctx).Table("contents").
+		Where("tenant_id = ? AND status = 'published' AND deleted_at IS NULL", tenantID).
+		Count(&n).Error; err != nil {
+		return false
+	}
+	return n > 0
+}
+
+func (e *Executor) releaseContentFromFailedRevision(ctx context.Context, revisionID *uint64) {
+	if e.db == nil || revisionID == nil || *revisionID == 0 {
+		return
+	}
+	var rev struct {
+		TenantID         uint64
+		ParentRevisionID *uint64
+	}
+	if err := e.db.WithContext(ctx).Table("tenant_workspace_revisions").
+		Select("tenant_id, parent_revision_id").Where("id = ?", *revisionID).Take(&rev).Error; err != nil {
+		return
+	}
+	if rev.TenantID == 0 || rev.ParentRevisionID == nil || *rev.ParentRevisionID == 0 {
+		return
+	}
+	var active *uint64
+	if err := e.db.WithContext(ctx).Table("tenant_site_workspaces").
+		Select("active_revision_id").Where("tenant_id = ?", rev.TenantID).Scan(&active).Error; err != nil {
+		return
+	}
+	if active != nil && *active == *revisionID {
+		return
+	}
+	e.db.WithContext(ctx).Table("contents").
+		Where("tenant_id = ? AND workspace_revision_id = ? AND status = 'published' AND deleted_at IS NULL",
+			rev.TenantID, *revisionID).
+		Update("workspace_revision_id", *rev.ParentRevisionID)
 }
 
 func (e *Executor) updateWorkspaceRevisionStatus(ctx context.Context, revisionID *uint64, status string) error {

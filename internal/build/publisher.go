@@ -1,18 +1,25 @@
 package build
 
 import (
-	"cms/pkg/mq"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sort"
 	"strings"
 	"time"
 
+	"cms/pkg/mq"
+
 	"cms/internal/workspace"
 
 	"gorm.io/gorm"
 )
+
+// ErrBuildQueueDisabled is returned when a build cannot be enqueued because the MQ
+// publisher is not configured. Reporting this as success would falsely claim the
+// site was rebuilt (report: no-MQ fake success).
+var ErrBuildQueueDisabled = errors.New("build queue disabled: message queue not configured")
 
 type workspaceContentScope struct {
 	RevisionIDs      []uint64
@@ -449,8 +456,14 @@ func (p *BuildPublisher) PublishBuild(ctx context.Context, tenantID uint64, reas
 	}
 
 	if !p.enabled {
-		log.Printf("[build] MQ disabled, build job %d created but not published", job.ID)
-		return job.ID, nil
+		// Do not report a queued build that will never run. Mark the job failed and
+		// surface a concrete error so handlers/clients know the site was not rebuilt.
+		p.db.Model(job).Updates(map[string]interface{}{
+			"status":    StatusMQFailed,
+			"error_log": ErrBuildQueueDisabled.Error(),
+		})
+		log.Printf("[build] MQ disabled, build job %d not enqueued", job.ID)
+		return job.ID, ErrBuildQueueDisabled
 	}
 
 	// Pre-fetch all site data so the worker does not need DB access for content.

@@ -20,6 +20,7 @@ type accessRulesCache struct {
 type accessRulesCacheEntry struct {
 	rules     map[string]routeAccessRule
 	expiresAt time.Time
+	modTime   time.Time
 }
 
 type accessRulesDocument struct {
@@ -49,12 +50,14 @@ func newAccessRulesCache(publicRoot string, ttl time.Duration) *accessRulesCache
 func (c *accessRulesCache) getRule(slug, routePath string) *routeAccessRule {
 	c.mu.RLock()
 	e, ok := c.entries[slug]
-	if ok && time.Now().Before(e.expiresAt) {
-		c.mu.RUnlock()
-		return lookupRouteRule(e.rules, routePath)
-	}
 	c.mu.RUnlock()
-
+	if ok && time.Now().Before(e.expiresAt) {
+		// Revalidate on file mtime so a new build's access rules take effect
+		// immediately instead of after the TTL.
+		if info, err := os.Stat(filepath.Join(c.publicRoot, "@"+slug, "access-rules.json")); err != nil || !info.ModTime().After(e.modTime) {
+			return lookupRouteRule(e.rules, routePath)
+		}
+	}
 	rules := c.reload(slug)
 	return lookupRouteRule(rules, routePath)
 }
@@ -92,10 +95,16 @@ func (c *accessRulesCache) reload(slug string) map[string]routeAccessRule {
 		}
 	}
 
+	mt, _ := os.Stat(path)
+	var modTime time.Time
+	if mt != nil {
+		modTime = mt.ModTime()
+	}
 	c.mu.Lock()
 	c.entries[slug] = &accessRulesCacheEntry{
 		rules:     rules,
 		expiresAt: time.Now().Add(c.ttl),
+		modTime:   modTime,
 	}
 	c.mu.Unlock()
 	return rules

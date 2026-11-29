@@ -487,10 +487,16 @@ func (h *Handler) purgeStagingOutputDirs() error {
 			continue
 		}
 		name := entry.Name()
-		if strings.HasSuffix(name, ".staging") || strings.HasSuffix(name, ".old") {
-			if err := os.RemoveAll(filepath.Join(base, name)); err != nil {
-				return err
-			}
+		if !strings.HasSuffix(name, ".staging") && !strings.HasSuffix(name, ".old") {
+			continue
+		}
+		// Never delete an in-flight swap directory: atomicSwap uses these names and
+		// does not take the purge lock. Only reclaim dirs idle for over an hour.
+		if info, statErr := entry.Info(); statErr == nil && time.Since(info.ModTime()) < time.Hour {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(base, name)); err != nil {
+			return err
 		}
 	}
 

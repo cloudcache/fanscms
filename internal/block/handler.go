@@ -123,30 +123,35 @@ func (h *MarkdownHandler) SaveMarkdown(c *gin.Context) {
 		response.InternalError(c, "failed to save markdown")
 		return
 	}
-	rev, err := h.bindContentWorkspaceRevision(c, contentID, editorID)
-	if err != nil {
-		response.InternalError(c, "failed to bind workspace revision")
-		return
-	}
-	if rev != nil && h.workspaceSvc != nil {
-		if syncErr := h.workspaceSvc.SyncOverlayContent(c.Request.Context(), rev.ID, contentID, req.Content); syncErr != nil {
-			response.InternalError(c, "failed to sync workspace overlay")
+	// Autosave must NOT create/move a workspace revision: moving a published
+	// article onto a pending draft revision detaches it from the active revision
+	// and makes later full rebuilds fail or drop the article. Only an explicit
+	// save binds a revision and publishes.
+	if !req.AutoSave {
+		rev, err := h.bindContentWorkspaceRevision(c, contentID, editorID)
+		if err != nil {
+			response.InternalError(c, "failed to bind workspace revision")
 			return
 		}
-	}
-
-	if !req.AutoSave && h.publishBuild != nil {
-		var row struct {
-			TenantID uint64 `gorm:"column:tenant_id"`
-			Status   string `gorm:"column:status"`
+		if rev != nil && h.workspaceSvc != nil {
+			if syncErr := h.workspaceSvc.SyncOverlayContent(c.Request.Context(), rev.ID, contentID, req.Content); syncErr != nil {
+				response.InternalError(c, "failed to sync workspace overlay")
+				return
+			}
 		}
-		if err := h.svc.db.Table("contents").Select("tenant_id, status").Where("id = ?", contentID).Scan(&row).Error; err == nil {
-			if row.TenantID > 0 && row.Status == "published" {
-				var revisionID *uint64
-				if rev != nil {
-					revisionID = &rev.ID
+		if h.publishBuild != nil {
+			var row struct {
+				TenantID uint64 `gorm:"column:tenant_id"`
+				Status   string `gorm:"column:status"`
+			}
+			if qerr := h.svc.db.Table("contents").Select("tenant_id, status").Where("id = ?", contentID).Scan(&row).Error; qerr == nil {
+				if row.TenantID > 0 && row.Status == "published" {
+					var revisionID *uint64
+					if rev != nil {
+						revisionID = &rev.ID
+					}
+					h.publishBuild(c.Request.Context(), row.TenantID, "markdown_save", nil, revisionID)
 				}
-				h.publishBuild(c.Request.Context(), row.TenantID, "markdown_save", nil, revisionID)
 			}
 		}
 	}

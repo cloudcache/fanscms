@@ -45,6 +45,22 @@ func (s *Service) PublishRevision(ctx context.Context, revisionID *uint64, artif
 			return err
 		}
 
+		// Monotonic publish guard: never move the active pointer backwards to an
+		// older revision because a stale build finished later. An explicit rollback
+		// sets active_revision_id to the target BEFORE building, so here rev is the
+		// active one and the guard does not interfere.
+		var ws SiteWorkspace
+		if err := tx.First(&ws, rev.WorkspaceID).Error; err != nil {
+			return err
+		}
+		if ws.ActiveRevisionID != nil && *ws.ActiveRevisionID != rev.ID {
+			var active WorkspaceRevision
+			if err := tx.First(&active, *ws.ActiveRevisionID).Error; err == nil && active.RevisionNo > rev.RevisionNo {
+				// A newer revision is already live; ignore this stale publish.
+				return nil
+			}
+		}
+
 		updates := map[string]interface{}{
 			"status": RevisionStatusPublished,
 		}
@@ -139,7 +155,16 @@ func (s *Service) updateRevisionStatus(ctx context.Context, revisionID *uint64, 
 	if s.db == nil || revisionID == nil || *revisionID == 0 || strings.TrimSpace(status) == "" {
 		return nil
 	}
-	err := s.db.WithContext(ctx).Model(&WorkspaceRevision{}).Where("id = ?", *revisionID).Update("status", status).Error
+	q := s.db.WithContext(ctx).Model(&WorkspaceRevision{}).Where("id = ?", *revisionID)
+	// Never downgrade a live/archived revision through an intermediate or failure
+	// transition. A stale preview/failed build for the same revision must not
+	// rewrite a status that PublishRevision already advanced.
+	switch status {
+	case RevisionStatusBuilding, RevisionStatusMaterialized, RevisionStatusBuilt,
+		RevisionStatusVerified, RevisionStatusPreviewed, RevisionStatusFailed:
+		q = q.Where("status NOT IN ?", []string{RevisionStatusPublished, RevisionStatusArchived})
+	}
+	err := q.Update("status", status).Error
 	if isMissingWorkspaceTableErr(err) {
 		return nil
 	}
