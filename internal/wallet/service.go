@@ -22,7 +22,16 @@ var (
 // Service owns all wallet + earnings mutations. All write paths use a DB
 // transaction and SELECT ... FOR UPDATE to avoid races under concurrent load.
 type Service struct {
-	db *gorm.DB
+	db              *gorm.DB
+	renewalNotifier VisitorRenewalNotifier
+}
+
+// VisitorRenewalNotifier sends renewal/activation/failure emails. Implemented by
+// internal/notify.Notifier (wired in main).
+type VisitorRenewalNotifier interface {
+	SubscriptionActivated(ctx context.Context, userID, tenantID uint64, planName string, expiresAt *time.Time)
+	PaymentFailed(ctx context.Context, userID uint64, orderNo string)
+	RenewalReminder(ctx context.Context, userID, tenantID uint64, planName string, expiresAt time.Time)
 }
 
 // NewService creates a new wallet Service bound to the given DB.
@@ -33,6 +42,9 @@ func NewService(db *gorm.DB) *Service {
 // DB exposes the underlying *gorm.DB for callers that need to piggyback on the
 // same connection (e.g. webhook handlers that want a single outer transaction).
 func (s *Service) DB() *gorm.DB { return s.db }
+
+// SetVisitorRenewalNotifier installs the member renewal email sender.
+func (s *Service) SetVisitorRenewalNotifier(n VisitorRenewalNotifier) { s.renewalNotifier = n }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Wallet read helpers

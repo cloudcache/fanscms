@@ -119,6 +119,14 @@ func (n *Notifier) SubscriptionResumed(ctx context.Context, userID, tenantID uin
 		html.EscapeString(site), html.EscapeString(planName), fmtTime(expiresAt), accountLink(n.baseURL)))
 }
 
+// RenewalReminder reminds a member that their subscription is about to expire.
+func (n *Notifier) RenewalReminder(ctx context.Context, userID, tenantID uint64, planName string, expiresAt time.Time) {
+	site := n.tenantName(tenantID)
+	n.send(ctx, userID, "订阅即将到期", fmt.Sprintf(
+		`<h2 style="margin:0 0 10px;font-size:18px">订阅即将到期</h2><p>你在 <strong>%s</strong> 的套餐 <strong>%s</strong> 将于 %s 到期。</p><p>如需继续访问，请前往站点续订。</p>%s`,
+		html.EscapeString(site), html.EscapeString(planName), expiresAt.Format("2006-01-02 15:04"), accountLink(n.baseURL)))
+}
+
 // PaymentFailed notifies a member that an order payment failed.
 func (n *Notifier) PaymentFailed(ctx context.Context, userID uint64, orderNo string) {
 	n.send(ctx, userID, "支付失败", fmt.Sprintf(

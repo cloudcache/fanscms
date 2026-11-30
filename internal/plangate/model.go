@@ -39,12 +39,14 @@ type CreatorPlanSubscription struct {
 	PlanID   uint    `json:"plan_id"`
 	OrderID  *uint64 `json:"order_id,omitempty"`
 
-	Status            string     `gorm:"type:varchar(20);default:active" json:"status"`
-	StartedAt         time.Time  `json:"started_at"`
-	ExpiresAt         *time.Time `json:"expires_at,omitempty"`
-	CanceledAt        *time.Time `json:"canceled_at,omitempty"`
-	TrialEndsAt       *time.Time `json:"trial_ends_at,omitempty"`
-	CancelAtPeriodEnd bool       `gorm:"column:cancel_at_period_end;default:false" json:"cancel_at_period_end"`
+	Status                string     `gorm:"type:varchar(20);default:active" json:"status"`
+	StartedAt             time.Time  `json:"started_at"`
+	ExpiresAt             *time.Time `json:"expires_at,omitempty"`
+	CanceledAt            *time.Time `json:"canceled_at,omitempty"`
+	TrialEndsAt           *time.Time `json:"trial_ends_at,omitempty"`
+	CancelAtPeriodEnd     bool       `gorm:"column:cancel_at_period_end;default:false" json:"cancel_at_period_end"`
+	AutoRenew             bool       `gorm:"column:auto_renew;default:false" json:"auto_renew"`
+	RenewalReminderSentAt *time.Time `gorm:"column:renewal_reminder_sent_at" json:"renewal_reminder_sent_at,omitempty"`
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -95,12 +97,14 @@ type VisitorSubscription struct {
 	PlanID   uint    `json:"plan_id"`
 	OrderID  *uint64 `json:"order_id,omitempty"`
 
-	Status            string     `gorm:"type:varchar(20);default:active" json:"status"`
-	StartedAt         time.Time  `json:"started_at"`
-	ExpiresAt         *time.Time `json:"expires_at,omitempty"`
-	CanceledAt        *time.Time `json:"canceled_at,omitempty"`
-	TrialEndsAt       *time.Time `json:"trial_ends_at,omitempty"`
-	CancelAtPeriodEnd bool       `gorm:"column:cancel_at_period_end;default:false" json:"cancel_at_period_end"`
+	Status                string     `gorm:"type:varchar(20);default:active" json:"status"`
+	StartedAt             time.Time  `json:"started_at"`
+	ExpiresAt             *time.Time `json:"expires_at,omitempty"`
+	CanceledAt            *time.Time `json:"canceled_at,omitempty"`
+	TrialEndsAt           *time.Time `json:"trial_ends_at,omitempty"`
+	CancelAtPeriodEnd     bool       `gorm:"column:cancel_at_period_end;default:false" json:"cancel_at_period_end"`
+	AutoRenew             bool       `gorm:"column:auto_renew;default:false" json:"auto_renew"`
+	RenewalReminderSentAt *time.Time `gorm:"column:renewal_reminder_sent_at" json:"renewal_reminder_sent_at,omitempty"`
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`

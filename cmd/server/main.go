@@ -504,6 +504,7 @@ func main() {
 	memberNotifier := notify.New(db, mailSender, os.Getenv("FRONTEND_BASE_URL"))
 	subscriptionService.SetMemberNotifier(memberNotifier)
 	tenantHandler.SetMemberNotifier(memberNotifier)
+	walletService.SetVisitorRenewalNotifier(memberNotifier)
 	tenantHandler.SetWalletService(walletService)
 	tenantHandler.SetPaymentRegistry(paymentRegistry)
 
@@ -811,6 +812,12 @@ func main() {
 		return err
 	}
 	sched.Register("publish_scheduled_content", time.Minute, scheduler.PublishScheduledContents(db, enqueueBuild))
+	sched.Register("renew_visitor_subscriptions", time.Hour, func(ctx context.Context) (int, error) {
+		return walletService.RenewDueVisitorSubscriptions(ctx)
+	})
+	sched.Register("visitor_renewal_reminders", 6*time.Hour, func(ctx context.Context) (int, error) {
+		return walletService.SendVisitorRenewalReminders(ctx)
+	})
 	sched.Register("expire_published_content", 10*time.Minute, scheduler.ExpirePublishedContents(db, enqueueExpire))
 	sched.Start(signalCtx)
 

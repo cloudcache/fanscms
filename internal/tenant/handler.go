@@ -119,6 +119,7 @@ func (h *Handler) RegisterRoutes(
 		ag.GET("/my-subscriptions", h.VisitorMySubscriptions)
 		ag.POST("/my-subscriptions/:id/cancel", h.VisitorCancelSubscription)
 		ag.POST("/my-subscriptions/:id/resume", h.VisitorResumeSubscription)
+		ag.POST("/my-subscriptions/:id/auto-renew", h.VisitorSetAutoRenew)
 		ag.POST("/site/:slug/billing-portal", h.VisitorBillingPortal)
 	}
 

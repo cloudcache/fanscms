@@ -38,6 +38,8 @@ const (
 	// orders.id as ref_id, which is globally unique, so it never collides with the Ling
 	// path's per-purchase/subscription ref_ids.
 	RefTypeFiatOrder = "fiat_order"
+	// RefTypeVisitorRenewal marks an automatic Ling renewal charge.
+	RefTypeVisitorRenewal = "visitor_renewal"
 )
 
 // Transaction is an immutable ledger entry for wallet balance changes.

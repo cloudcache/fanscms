@@ -1217,6 +1217,53 @@ func (h *Handler) VisitorResumeSubscription(c *gin.Context) {
 	response.Success(c, gin.H{"message": "已恢复订阅自动续期（到期前有效）", "cancel_at_period_end": false})
 }
 
+// VisitorSetAutoRenew toggles opt-in automatic renewal (Ling) for a subscription.
+func (h *Handler) VisitorSetAutoRenew(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "请先登录")
+		return
+	}
+	subID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		response.BadRequest(c, "无效的订阅 ID")
+		return
+	}
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效")
+		return
+	}
+	var sub plangate.VisitorSubscription
+	if err := h.db.Where("id = ? AND user_id = ?", subID, userID).First(&sub).Error; err != nil {
+		response.NotFound(c, "订阅不存在")
+		return
+	}
+	if sub.Status != "active" && sub.Status != "trialing" && sub.Status != "grace_period" {
+		response.BadRequest(c, "当前订阅状态无法修改自动续费")
+		return
+	}
+	if req.Enabled {
+		cfg := wallet.LoadConfig(h.db)
+		if !cfg.VisitorPayWithLing || wallet.IsLingDisabledForTenant(h.db, sub.TenantID) {
+			response.BadRequest(c, "该站点未开通灵自动续费")
+			return
+		}
+	}
+	updates := map[string]interface{}{"auto_renew": req.Enabled}
+	// Enabling auto-renew cancels a pending period-end cancellation.
+	if req.Enabled {
+		updates["cancel_at_period_end"] = false
+	}
+	if err := h.db.Model(&sub).Updates(updates).Error; err != nil {
+		response.InternalError(c, "更新自动续费失败")
+		return
+	}
+	response.Success(c, gin.H{"auto_renew": req.Enabled})
+}
+
 // VisitorBillingPortal opens the gateway's hosted billing portal (invoices,
 // payment method update, cancellation) for a member who paid online.
 func (h *Handler) VisitorBillingPortal(c *gin.Context) {

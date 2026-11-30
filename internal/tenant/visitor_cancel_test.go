@@ -3,6 +3,7 @@ package tenant
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,5 +64,29 @@ func TestVisitorCancelAtPeriodEnd_AndResume(t *testing.T) {
 	db.First(&got, sub.ID)
 	if got.CancelAtPeriodEnd {
 		t.Fatal("resume should clear cancel_at_period_end")
+	}
+}
+
+func TestVisitorSetAutoRenew(t *testing.T) {
+	db, sub := setupVisitorSub(t)
+	h := &Handler{db: db}
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST("/my-subscriptions/:id/auto-renew", func(c *gin.Context) {
+		c.Set(middleware.CtxKeyUserID, uint64(9))
+		h.VisitorSetAutoRenew(c)
+	})
+	body := `{"enabled":true}`
+	req := httptest.NewRequest(http.MethodPost, "/my-subscriptions/1/auto-renew", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", w.Code, w.Body.String())
+	}
+	var got plangate.VisitorSubscription
+	db.First(&got, sub.ID)
+	if !got.AutoRenew {
+		t.Fatal("auto_renew should be enabled")
 	}
 }

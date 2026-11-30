@@ -903,6 +903,8 @@ CREATE TABLE IF NOT EXISTS `creator_plan_subscriptions` (
     `canceled_at`   TIMESTAMP       NULL,
     `trial_ends_at` TIMESTAMP       NULL,
     `cancel_at_period_end` BOOLEAN  NOT NULL DEFAULT FALSE,
+    `auto_renew`           BOOLEAN  NOT NULL DEFAULT FALSE,
+    `renewal_reminder_sent_at` DATETIME NULL,
     `created_at`    TIMESTAMP       DEFAULT CURRENT_TIMESTAMP,
     `updated_at`    TIMESTAMP       DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     INDEX `idx_cps_tenant` (`tenant_id`),

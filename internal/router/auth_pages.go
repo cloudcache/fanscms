@@ -995,7 +995,9 @@ function renderList(items){
     var plan=item.plan||{};
     var canCancel=item.status==="active"||item.status==="trialing"||item.status==="grace_period";
     var canResume=!!item.cancel_at_period_end && canCancel;
+    var canRenew=item.status==="active"||item.status==="trialing"||item.status==="grace_period";
     var statusText=statusLabel(item.status);
+    if(item.auto_renew && canRenew){statusText+=" · 自动续费";}
     if(item.cancel_at_period_end && (item.status==="active"||item.status==="trialing"||item.status==="grace_period")){statusText+="（到期取消）";}
     var order=item.order||{};
     var pendingLink=(item.status==="pending_payment"&&order.order_no)
@@ -1017,6 +1019,7 @@ function renderList(items){
         (item.status!=="pending_payment"?'<button class="secondary" data-portal-id="'+esc(item.id)+'">账单/发票</button>':'')+
         (canCancel?'<button class="secondary" data-cancel-id="'+esc(item.id)+'">取消订阅</button>':'')+
         (canResume?'<button class="secondary" data-resume-id="'+esc(item.id)+'">恢复订阅</button>':'')+
+        (canRenew?'<button class="secondary" data-autorenew-id="'+esc(item.id)+'" data-autorenew="'+(item.auto_renew?'0':'1')+'">'+(item.auto_renew?'关闭自动续费':'开启自动续费')+'</button>':'')+
       '</div>'+
     '</section>';
   }).join("");
@@ -1031,6 +1034,18 @@ function renderList(items){
         loadData();
       })
       .catch(function(err){btn.disabled=false;btn.textContent="取消订阅";alert(err.message||"取消失败");});
+    });
+  });
+  Array.prototype.forEach.call(document.querySelectorAll("[data-autorenew-id]"),function(btn){
+    btn.addEventListener("click",function(){
+      var id=btn.getAttribute("data-autorenew-id");
+      var next=btn.getAttribute("data-autorenew")==="1";
+      btn.disabled=true;
+      var headers=Object.assign({"Content-Type":"application/json"},authHeaders());
+      fetch("/api/v1/my-subscriptions/"+encodeURIComponent(id)+"/auto-renew",{method:"POST",headers:headers,body:JSON.stringify({enabled:next})})
+      .then(function(r){return r.json();})
+      .then(function(d){if(!d||d.code!==0){throw new Error((d&&d.message)||"操作失败");}loadData();})
+      .catch(function(err){btn.disabled=false;alert(err.message||"操作失败");});
     });
   });
   Array.prototype.forEach.call(document.querySelectorAll("[data-portal-id]"),function(btn){
