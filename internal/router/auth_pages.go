@@ -993,13 +993,16 @@ function renderList(items){
   }
   el.innerHTML=items.map(function(item){
     var plan=item.plan||{};
-    var canCancel=item.status==="active"||item.status==="trialing";
+    var canCancel=item.status==="active"||item.status==="trialing"||item.status==="grace_period";
+    var canResume=!!item.cancel_at_period_end && canCancel;
+    var statusText=statusLabel(item.status);
+    if(item.cancel_at_period_end && (item.status==="active"||item.status==="trialing"||item.status==="grace_period")){statusText+="（到期取消）";}
     var order=item.order||{};
     var pendingLink=(item.status==="pending_payment"&&order.order_no)
       ? '<a class="btn secondary" href="/_cms/subscribe?order_no='+esc(order.order_no)+'">查看状态</a>'
       : '';
     return '<section class="card">'+
-      '<div class="status">'+esc(statusLabel(item.status))+'</div>'+
+      '<div class="status">'+esc(statusText)+'</div>'+
       '<h2 style="margin:12px 0 0;font-size:22px">'+esc(plan.name||plan.slug||("计划 #"+item.plan_id))+'</h2>'+
       '<div class="meta">'+
         '<span>计费周期：'+esc(plan.billing_cycle||"—")+'</span>'+
@@ -1012,6 +1015,7 @@ function renderList(items){
         '<a class="btn secondary" href="/_cms/subscribe">查看更多套餐</a>'+
         pendingLink+
         (canCancel?'<button class="secondary" data-cancel-id="'+esc(item.id)+'">取消订阅</button>':'')+
+        (canResume?'<button class="secondary" data-resume-id="'+esc(item.id)+'">恢复订阅</button>':'')+
       '</div>'+
     '</section>';
   }).join("");
@@ -1026,6 +1030,19 @@ function renderList(items){
         loadData();
       })
       .catch(function(err){btn.disabled=false;btn.textContent="取消订阅";alert(err.message||"取消失败");});
+    });
+  });
+  Array.prototype.forEach.call(document.querySelectorAll("[data-resume-id]"),function(btn){
+    btn.addEventListener("click",function(){
+      var id=btn.getAttribute("data-resume-id");
+      btn.disabled=true;btn.textContent="处理中…";
+      fetch("/api/v1/my-subscriptions/"+encodeURIComponent(id)+"/resume",{method:"POST",headers:authHeaders()})
+      .then(function(r){return r.json();})
+      .then(function(d){
+        if(!d||d.code!==0){throw new Error((d&&d.message)||"恢复失败");}
+        loadData();
+      })
+      .catch(function(err){btn.disabled=false;btn.textContent="恢复订阅";alert(err.message||"恢复失败");});
     });
   });
 }

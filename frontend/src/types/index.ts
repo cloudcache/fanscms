@@ -921,6 +921,9 @@ export interface WithdrawalRequest {
   admin_note?: string;
   processed_by?: number;
   processed_at?: string;
+  payout_reference?: string;
+  payout_proof?: string;
+  paid_at?: string;
   created_at: string;
   updated_at: string;
   tenant_slug?: string;

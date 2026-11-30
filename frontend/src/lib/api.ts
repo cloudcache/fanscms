@@ -2005,6 +2005,13 @@ class ApiClient {
     return this.request<ApiResponse<WithdrawalRequest>>(`/admin/withdrawals/${id}/approve`, { method: 'PUT' });
   }
 
+  async adminMarkWithdrawalPaid(id: number, payoutReference: string, payoutProof?: string) {
+    return this.request<ApiResponse<WithdrawalRequest>>(`/admin/withdrawals/${id}/mark-paid`, {
+      method: 'PUT',
+      body: JSON.stringify({ payout_reference: payoutReference, payout_proof: payoutProof || '' }),
+    });
+  }
+
   async adminRejectWithdrawal(id: number, adminNote?: string) {
     return this.request<ApiResponse<WithdrawalRequest>>(`/admin/withdrawals/${id}/reject`, {
       method: 'PUT',
