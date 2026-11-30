@@ -363,6 +363,20 @@ class ApiClient {
     });
   }
 
+  async requestMagicLink(email: string) {
+    return this.request<ApiResponse<{ message: string }>>('/auth/magic-link', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+  }
+
+  async verifyMagicLink(token: string) {
+    return this.request<ApiResponse<{ access_token: string; refresh_token: string; expires_in: number }>>('/auth/magic-link/verify', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    });
+  }
+
   async login(email: string, password: string) {
     return this.request<ApiResponse<AuthTokens>>('/auth/login', {
       method: 'POST',

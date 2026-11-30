@@ -81,6 +81,10 @@ type PaymentWebhookPayload struct {
 	// before granting access (server-side amount verification). 0 = not reported → skip.
 	AmountMinor int64  `json:"amount_minor"`
 	Currency    string `json:"currency"`
+	// Provider/CustomerID identify the gateway and its customer so the member can
+	// later open the hosted billing portal.
+	Provider   string `json:"provider"`
+	CustomerID string `json:"customer_id"`
 }
 
 // Service error sentinels.
@@ -502,6 +506,9 @@ func (s *Service) processPayment(ctx context.Context, payload *PaymentWebhookPay
 					return err
 				}
 			}
+			if err := s.upsertBillingCustomer(tx, order, payload); err != nil {
+				return err
+			}
 		} else if source == "content_purchase" {
 			if err := s.updateContentPurchaseStatus(tx, order, payload.Status); err != nil {
 				return err
@@ -510,6 +517,44 @@ func (s *Service) processPayment(ctx context.Context, payload *PaymentWebhookPay
 
 		return nil
 	})
+}
+
+// orderTenantID returns the tenant recorded on the order's extra, falling back to
+// the order's tenant column.
+func orderTenantID(order *Order) uint64 {
+	if order == nil {
+		return 0
+	}
+	if order.Extra != nil && *order.Extra != "" {
+		var extra struct {
+			TenantID uint64 `json:"tenant_id"`
+		}
+		if err := json.Unmarshal([]byte(*order.Extra), &extra); err == nil && extra.TenantID > 0 {
+			return extra.TenantID
+		}
+	}
+	if order.TenantID != nil {
+		return *order.TenantID
+	}
+	return 0
+}
+
+// upsertBillingCustomer records the provider customer id for the paying member so
+// they can open the billing portal later (invoices / card update).
+func (s *Service) upsertBillingCustomer(tx *gorm.DB, order *Order, payload *PaymentWebhookPayload) error {
+	if payload.CustomerID == "" || payload.Provider == "" || order == nil {
+		return nil
+	}
+	tenantID := orderTenantID(order)
+	if tenantID == 0 {
+		return nil
+	}
+	return tx.Exec(
+		`INSERT INTO member_billing_customers (tenant_id, user_id, provider, customer_id, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, NOW(), NOW())
+		 ON DUPLICATE KEY UPDATE customer_id = VALUES(customer_id), updated_at = NOW()`,
+		tenantID, order.UserID, payload.Provider, payload.CustomerID,
+	).Error
 }
 
 // activateSubscription creates a subscription record for a paid order.

@@ -29,6 +29,10 @@ func (a authMailer) SendEmailVerification(ctx context.Context, toEmail, verifyUR
 	return a.m.Send(ctx, toEmail, "验证您的邮箱", emailVerificationHTML(verifyURL))
 }
 
+func (a authMailer) SendMagicLink(ctx context.Context, toEmail, loginURL string) error {
+	return a.m.Send(ctx, toEmail, "登录您的账号", magicLinkHTML(loginURL))
+}
+
 // collabMailer adapts the SMTP mailer to collab.Mailer (collaborator invites).
 type collabMailer struct{ m *mailer.SMTPMailer }
 
@@ -59,6 +63,12 @@ func passwordResetHTML(resetURL string) string {
 	return emailShell(`<h2 style="margin:0 0 12px;font-size:18px">重置密码</h2>` +
 		`<p style="line-height:1.6;color:#4a5568">我们收到了重置你账号密码的请求。点击下面的按钮设置新密码，链接有效期 1 小时。</p>` +
 		button(resetURL, "重置密码"))
+}
+
+func magicLinkHTML(loginURL string) string {
+	return emailShell(`<h2 style="margin:0 0 12px;font-size:18px">免密登录</h2>` +
+		`<p style="line-height:1.6;color:#4a5568">点击下面的按钮登录你的账号，链接 15 分钟内有效且只能使用一次。</p>` +
+		button(loginURL, "登录"))
 }
 
 func collabInviteHTML(siteName, acceptURL string) string {

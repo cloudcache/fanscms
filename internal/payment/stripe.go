@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	stripe "github.com/stripe/stripe-go/v82"
+	portalsession "github.com/stripe/stripe-go/v82/billingportal/session"
 	"github.com/stripe/stripe-go/v82/charge"
 	"github.com/stripe/stripe-go/v82/checkout/session"
 	"github.com/stripe/stripe-go/v82/refund"
@@ -86,6 +87,26 @@ func (g *StripeGateway) CreateCheckoutSession(params *CheckoutParams) (*Checkout
 	}, nil
 }
 
+// CreateBillingPortalSession opens Stripe's hosted billing portal for a customer.
+func (g *StripeGateway) CreateBillingPortalSession(customerID, returnURL string) (string, error) {
+	if g.SecretKey == "" {
+		return "", fmt.Errorf("stripe: secret key not configured")
+	}
+	if strings.TrimSpace(customerID) == "" {
+		return "", fmt.Errorf("stripe: missing customer id")
+	}
+	params := &stripe.BillingPortalSessionParams{Customer: stripe.String(customerID)}
+	if returnURL != "" {
+		params.ReturnURL = stripe.String(returnURL)
+	}
+	client := portalsession.Client{B: stripe.GetBackend(stripe.APIBackend), Key: g.SecretKey}
+	sess, err := client.New(params)
+	if err != nil {
+		return "", fmt.Errorf("stripe: create billing portal: %w", err)
+	}
+	return sess.URL, nil
+}
+
 // Refund refunds a Checkout Session/PaymentIntent. orderRef may be either a
 // Checkout Session id or a PaymentIntent id (newer orders store the latter).
 func (g *StripeGateway) Refund(orderRef string, amount int64, currency string) error {
@@ -149,6 +170,9 @@ func (g *StripeGateway) VerifyWebhook(payload []byte, signature string) (*Webhoo
 			// AmountTotal is already in the smallest currency unit (cents).
 			result.AmountMinor = sess.AmountTotal
 			result.Currency = string(sess.Currency)
+			if sess.Customer != nil {
+				result.CustomerID = sess.Customer.ID
+			}
 			if sess.PaymentStatus == stripe.CheckoutSessionPaymentStatusPaid {
 				result.Status = "paid"
 			} else {

@@ -80,6 +80,9 @@ func (h *AuthHandler) RegisterRoutes(rg *gin.RouterGroup, jwtSecret string) {
 		auth.POST("/reset-password", middleware.IPRateLimit(5, time.Minute), h.ResetPasswordHandler)
 		auth.POST("/verify-email", middleware.IPRateLimit(10, time.Minute), h.VerifyEmailHandler)
 		auth.POST("/resend-verification", middleware.IPRateLimit(5, time.Minute), h.ResendVerificationHandler)
+		// Passwordless (magic link) login.
+		auth.POST("/magic-link", middleware.IPRateLimit(5, time.Minute), h.RequestMagicLinkHandler)
+		auth.POST("/magic-link/verify", middleware.IPRateLimit(10, time.Minute), h.VerifyMagicLinkHandler)
 	}
 }
 
@@ -140,6 +143,36 @@ func (h *AuthHandler) ResendVerificationHandler(c *gin.Context) {
 	}
 	_ = h.svc.ResendVerification(c.Request.Context(), req.Email, verifyBaseURL(c))
 	response.Success(c, gin.H{"message": "若该邮箱存在且未验证，验证邮件已发送"})
+}
+
+// RequestMagicLinkHandler handles POST /auth/magic-link. Always generic.
+func (h *AuthHandler) RequestMagicLinkHandler(c *gin.Context) {
+	var req struct {
+		Email string `json:"email" binding:"required,email"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请输入有效的邮箱地址")
+		return
+	}
+	_ = h.svc.RequestMagicLink(c.Request.Context(), req.Email, frontendBaseURL(c)+"/auth/magic")
+	response.Success(c, gin.H{"message": "如果该邮箱已注册，我们已发送登录链接"})
+}
+
+// VerifyMagicLinkHandler handles POST /auth/magic-link/verify.
+func (h *AuthHandler) VerifyMagicLinkHandler(c *gin.Context) {
+	var req struct {
+		Token string `json:"token" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "参数校验失败")
+		return
+	}
+	tokenResp, err := h.svc.VerifyMagicLink(c.Request.Context(), req.Token)
+	if err != nil {
+		handleServiceError(c, err)
+		return
+	}
+	response.Success(c, tokenResp)
 }
 
 // LoginHandler handles POST /auth/login.

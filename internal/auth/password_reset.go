@@ -34,6 +34,7 @@ func (PasswordResetToken) TableName() string { return "password_reset_tokens" }
 type Mailer interface {
 	SendPasswordReset(ctx context.Context, toEmail, resetURL string) error
 	SendEmailVerification(ctx context.Context, toEmail, verifyURL string) error
+	SendMagicLink(ctx context.Context, toEmail, loginURL string) error
 }
 
 // logMailer is the no-SMTP fallback: it logs the link.
@@ -46,6 +47,11 @@ func (logMailer) SendPasswordReset(_ context.Context, toEmail, resetURL string) 
 
 func (logMailer) SendEmailVerification(_ context.Context, toEmail, verifyURL string) error {
 	log.Printf("[mailer:log] email verification for %s → %s", toEmail, verifyURL)
+	return nil
+}
+
+func (logMailer) SendMagicLink(_ context.Context, toEmail, loginURL string) error {
+	log.Printf("[mailer:log] magic link for %s → %s", toEmail, loginURL)
 	return nil
 }
 

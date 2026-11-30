@@ -1014,6 +1014,7 @@ function renderList(items){
       '<div class="actions">'+
         '<a class="btn secondary" href="/_cms/subscribe">查看更多套餐</a>'+
         pendingLink+
+        (item.status!=="pending_payment"?'<button class="secondary" data-portal-id="'+esc(item.id)+'">账单/发票</button>':'')+
         (canCancel?'<button class="secondary" data-cancel-id="'+esc(item.id)+'">取消订阅</button>':'')+
         (canResume?'<button class="secondary" data-resume-id="'+esc(item.id)+'">恢复订阅</button>':'')+
       '</div>'+
@@ -1030,6 +1031,18 @@ function renderList(items){
         loadData();
       })
       .catch(function(err){btn.disabled=false;btn.textContent="取消订阅";alert(err.message||"取消失败");});
+    });
+  });
+  Array.prototype.forEach.call(document.querySelectorAll("[data-portal-id]"),function(btn){
+    btn.addEventListener("click",function(){
+      btn.disabled=true;btn.textContent="打开中…";
+      fetch("/api/v1/site/"+encodeURIComponent(SITE_SLUG)+"/billing-portal",{method:"POST",headers:authHeaders()})
+      .then(function(r){return r.json();})
+      .then(function(d){
+        if(!d||d.code!==0||!d.data||!d.data.url){throw new Error((d&&d.message)||"打开账单门户失败");}
+        window.location.href=d.data.url;
+      })
+      .catch(function(err){btn.disabled=false;btn.textContent="账单/发票";alert(err.message||"打开账单门户失败");});
     });
   });
   Array.prototype.forEach.call(document.querySelectorAll("[data-resume-id]"),function(btn){

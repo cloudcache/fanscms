@@ -1190,6 +1190,74 @@ func (h *Handler) VisitorResumeSubscription(c *gin.Context) {
 	response.Success(c, gin.H{"message": "已恢复订阅自动续期（到期前有效）", "cancel_at_period_end": false})
 }
 
+// VisitorBillingPortal opens the gateway's hosted billing portal (invoices,
+// payment method update, cancellation) for a member who paid online.
+func (h *Handler) VisitorBillingPortal(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "请先登录")
+		return
+	}
+	slug := c.Param("slug")
+	var t Tenant
+	if err := h.db.Where("slug = ? AND deleted_at IS NULL", slug).First(&t).Error; err != nil {
+		response.NotFound(c, "站点不存在")
+		return
+	}
+	if t.Status == "suspended" || t.Status == "closed" {
+		response.BadRequest(c, "该站点已暂停服务")
+		return
+	}
+	if h.paymentReg == nil {
+		response.BadRequest(c, "支付网关未配置")
+		return
+	}
+	allowCustom := false
+	if h.gate != nil {
+		if res, err := h.gate.CanUseFeature(c.Request.Context(), t.ID, "custom_payment"); err == nil && res != nil && res.Allowed {
+			allowCustom = true
+		}
+	}
+	channel, gw, _, gwErr := h.paymentReg.ResolveSalesGateway(t.ID, allowCustom)
+	if gwErr != nil || gw == nil {
+		response.BadRequest(c, "支付网关未配置")
+		return
+	}
+	portal, ok := gw.(payment.BillingPortalProvider)
+	if !ok {
+		response.BadRequest(c, "该支付渠道不支持账单门户")
+		return
+	}
+	var customerID string
+	h.db.Raw(
+		`SELECT customer_id FROM member_billing_customers WHERE tenant_id = ? AND user_id = ? AND provider = ?`,
+		t.ID, userID, channel,
+	).Scan(&customerID)
+	if strings.TrimSpace(customerID) == "" {
+		response.BadRequest(c, "没有可管理的在线账单（例如使用灵支付的订阅没有发票）")
+		return
+	}
+
+	scheme := "https"
+	if p := c.GetHeader("X-Forwarded-Proto"); p != "" {
+		scheme = p
+	} else if c.Request.TLS == nil {
+		scheme = "http"
+	}
+	host := c.GetHeader("X-Forwarded-Host")
+	if host == "" {
+		host = c.Request.Host
+	}
+	returnURL := scheme + "://" + host + "/_cms/account/subscriptions"
+
+	url, err := portal.CreateBillingPortalSession(customerID, returnURL)
+	if err != nil {
+		response.InternalError(c, "打开账单门户失败: "+err.Error())
+		return
+	}
+	response.Success(c, gin.H{"url": url})
+}
+
 // ═══════════════════════════ Creator: Payment Settings ═══════════════════════════
 
 // PaymentGatewayConfig represents the payment gateway settings stored in tenant settings JSON.

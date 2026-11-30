@@ -16,6 +16,12 @@ type Gateway interface {
 	Refund(orderRef string, amount int64, currency string) error
 }
 
+// BillingPortalProvider is implemented by gateways that can open a hosted billing
+// portal (invoices, payment method update, cancellation).
+type BillingPortalProvider interface {
+	CreateBillingPortalSession(customerID, returnURL string) (string, error)
+}
+
 // CheckoutParams holds the parameters for creating a checkout session.
 type CheckoutParams struct {
 	OrderNo       string
@@ -47,6 +53,9 @@ type WebhookEvent struct {
 	AmountMinor int64
 	// Currency is the provider-reported ISO currency code (may be empty).
 	Currency string
-	PaidAt   *time.Time
-	RawData  map[string]interface{}
+	// CustomerID is the provider customer id (Stripe Customer) when reported; used
+	// to open the billing portal for invoices/card updates.
+	CustomerID string
+	PaidAt     *time.Time
+	RawData    map[string]interface{}
 }

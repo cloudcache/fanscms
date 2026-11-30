@@ -73,6 +73,20 @@ CREATE TABLE IF NOT EXISTS `email_verification_tokens` (
     CONSTRAINT `fk_evt_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- 1d. magic_link_tokens (passwordless login)
+CREATE TABLE IF NOT EXISTS `magic_link_tokens` (
+    `id`         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `user_id`    BIGINT          NOT NULL,
+    `token_hash` CHAR(64)        NOT NULL COMMENT 'sha256 hex of the emailed token',
+    `expires_at` DATETIME        NOT NULL,
+    `used_at`    DATETIME        NULL DEFAULT NULL,
+    `created_at` DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_mlt_token` (`token_hash`),
+    INDEX `idx_mlt_user` (`user_id`),
+    CONSTRAINT `fk_mlt_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- ─────────────────────────────────────────────────────────────────────────────
 -- 2. roles
 -- ─────────────────────────────────────────────────────────────────────────────
@@ -965,6 +979,22 @@ CREATE TABLE IF NOT EXISTS `content_purchases` (
     UNIQUE KEY `uk_content_user` (`tenant_id`, `content_id`, `user_id`),
     INDEX `idx_cp_user` (`user_id`, `tenant_id`),
     CONSTRAINT `fk_cp_tenant` FOREIGN KEY (`tenant_id`) REFERENCES `tenants` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 35b. member_billing_customers (hosted billing portal mapping)
+CREATE TABLE IF NOT EXISTS `member_billing_customers` (
+    `id`          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `tenant_id`   BIGINT UNSIGNED NOT NULL,
+    `user_id`     BIGINT          NOT NULL,
+    `provider`    VARCHAR(32)     NOT NULL,
+    `customer_id` VARCHAR(128)    NOT NULL,
+    `created_at`  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `updated_at`  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_mbc` (`tenant_id`, `user_id`, `provider`),
+    INDEX `idx_mbc_customer` (`provider`, `customer_id`),
+    CONSTRAINT `fk_mbc_tenant` FOREIGN KEY (`tenant_id`) REFERENCES `tenants` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `fk_mbc_user`   FOREIGN KEY (`user_id`)   REFERENCES `users` (`id`)   ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ─────────────────────────────────────────────────────────────────────────────

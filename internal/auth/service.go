@@ -186,26 +186,20 @@ func (s *AuthService) Login(ctx context.Context, req *LoginRequest) (*TokenRespo
 		return nil, newServiceError(ErrCodeInternal, "初始化创作者身份失败")
 	}
 
-	// Get user's highest priority role
-	role := s.getUserRole(ctx, user.ID)
+	return s.issueTokens(ctx, &user)
+}
 
-	// Generate tokens
-	accessToken, err := utils.GenerateAccessToken(
-		s.cfg.JWT.Secret,
-		user.ID,
-		role,
-		s.cfg.JWT.AccessTokenTTL,
-	)
+// issueTokens generates an access+refresh pair for an authenticated user.
+func (s *AuthService) issueTokens(ctx context.Context, user *User) (*TokenResponse, error) {
+	role := s.getUserRole(ctx, user.ID)
+	accessToken, err := utils.GenerateAccessToken(s.cfg.JWT.Secret, user.ID, role, s.cfg.JWT.AccessTokenTTL)
 	if err != nil {
 		return nil, newServiceError(ErrCodeInternal, "生成访问令牌失败")
 	}
-
 	refreshToken, err := utils.GenerateRefreshToken()
 	if err != nil {
 		return nil, newServiceError(ErrCodeInternal, "生成刷新令牌失败")
 	}
-
-	// Store refresh token
 	if err := s.store.SaveRefresh(ctx, refreshToken, RefreshTokenData{
 		UserID:       user.ID,
 		Role:         role,
@@ -214,7 +208,6 @@ func (s *AuthService) Login(ctx context.Context, req *LoginRequest) (*TokenRespo
 	}, s.cfg.JWT.RefreshTokenTTL); err != nil {
 		return nil, newServiceError(ErrCodeInternal, "存储刷新令牌失败")
 	}
-
 	return &TokenResponse{
 		AccessToken:  accessToken,
 		RefreshToken: refreshToken,

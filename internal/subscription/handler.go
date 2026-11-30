@@ -460,6 +460,8 @@ func (h *Handler) processGatewayWebhook(c *gin.Context, gw payment.Gateway, prov
 		Status:      event.Status,
 		AmountMinor: event.AmountMinor,
 		Currency:    event.Currency,
+		Provider:    provider,
+		CustomerID:  event.CustomerID,
 	}
 	if event.PaidAt != nil {
 		payload.PaidAt = event.PaidAt.Format(time.RFC3339)
