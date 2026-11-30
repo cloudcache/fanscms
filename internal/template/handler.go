@@ -82,7 +82,7 @@ func (h *ThemeHandler) RegisterRoutes(admin *gin.RouterGroup) {
 
 	g.GET("/themes", h.ListThemes)
 	g.PUT("/themes/active", h.SetActiveTheme)
-	g.POST("/themes/upload", h.UploadTheme)
+	g.POST("/themes/upload", middleware.LimitUploadBody(), h.UploadTheme)
 	g.DELETE("/themes/:dir_name", h.DeleteTheme)
 	g.GET("/template-context", h.AdminTemplateContext)
 	g.GET("/templates/*path", h.ReadTemplate)
@@ -430,10 +430,30 @@ func extractThemeZip(zipPath, dirName, themesDir string) error {
 		return err
 	}
 
+	const (
+		maxThemeEntries           = 5000
+		maxThemeFileUncompressed  = 20 << 20  // 20 MiB per file
+		maxThemeTotalUncompressed = 150 << 20 // 150 MiB total
+	)
+	if len(r.File) > maxThemeEntries {
+		return fmt.Errorf("主题包文件数量过多（%d）", len(r.File))
+	}
+	var totalUncompressed uint64
 	for _, f := range r.File {
 		rel := strings.TrimPrefix(filepath.ToSlash(f.Name), prefix)
 		if rel == "" || strings.Contains(rel, "..") {
 			continue
+		}
+		// Reject symlink entries and oversized/zip-bomb payloads.
+		if f.FileInfo().Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		if f.UncompressedSize64 > maxThemeFileUncompressed {
+			return fmt.Errorf("主题包内文件过大: %s", f.Name)
+		}
+		totalUncompressed += f.UncompressedSize64
+		if totalUncompressed > maxThemeTotalUncompressed {
+			return fmt.Errorf("主题包解压后总体积过大（疑似压缩炸弹）")
 		}
 
 		target := filepath.Join(tmpDst, filepath.FromSlash(rel))

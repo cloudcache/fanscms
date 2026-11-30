@@ -58,7 +58,7 @@ func (h *MarkdownHandler) RegisterRoutes(admin *gin.RouterGroup, pub *gin.Router
 	g.Use(middleware.RequireRole("author"))
 	g.GET("/contents/:id/markdown", h.GetMarkdown)
 	g.PUT("/contents/:id/markdown", h.SaveMarkdown)
-	g.POST("/contents/:id/markdown/upload-image", h.UploadImage)
+	g.POST("/contents/:id/markdown/upload-image", middleware.LimitUploadBody(), h.UploadImage)
 
 	if pub != nil {
 		pub.GET("/contents/:slug/markdown", h.GetPublicMarkdown)

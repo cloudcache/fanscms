@@ -85,7 +85,7 @@ func (h *CreatorHandler) RegisterRoutes(
 	creatorGroup.GET("/contents/:id/preview", h.PreviewMyContent)
 	creatorGroup.GET("/contents/:id/markdown", h.GetMyMarkdown)
 	creatorGroup.PUT("/contents/:id/markdown", h.SaveMyMarkdown)
-	creatorGroup.POST("/contents/:id/markdown/upload-image", h.UploadImage)
+	creatorGroup.POST("/contents/:id/markdown/upload-image", middleware.LimitUploadBody(), h.UploadImage)
 	// Instant goldmark preview of the live editor buffer (same engine as the Go SSG).
 	creatorGroup.POST("/preview-markdown", h.PreviewMarkdown)
 	creatorGroup.PUT("/contents/batch/status", h.BatchUpdateMyContentStatus)

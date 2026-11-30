@@ -164,9 +164,24 @@ func parseHugoArchive(storagePath string) (*parsedImportData, error) {
 
 	out.ThemeParams = map[string]any{}
 	out.Menus = MenuConfigJSON{}
+	const (
+		maxArchiveEntries      = 20000
+		maxArchiveUncompressed = int64(1 << 30) // 1 GiB declared uncompressed total
+	)
+	if len(zr.File) > maxArchiveEntries {
+		return nil, fmt.Errorf("导入包文件数量过多（%d）", len(zr.File))
+	}
+	var totalUncompressed int64
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() {
 			continue
+		}
+		if f.FileInfo().Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		totalUncompressed += int64(f.UncompressedSize64)
+		if totalUncompressed > maxArchiveUncompressed {
+			return nil, fmt.Errorf("导入包解压后总体积过大（疑似压缩炸弹）")
 		}
 		name := filepath.ToSlash(strings.TrimSpace(f.Name))
 		if isUnsafeArchivePath(name) {

@@ -275,13 +275,24 @@ func (s *MarkdownService) UploadImage(ctx context.Context, contentID uint64, fil
 		ext,
 	)
 
-	data, err := io.ReadAll(file)
-	if err != nil {
-		return "", fmt.Errorf("read file: %w", err)
-	}
-
-	if err := s.mediaStorage.Save(storagePath, data); err != nil {
-		return "", fmt.Errorf("save image: %w", err)
+	fileSize := header.Size
+	// Stream to storage when supported, so a large image is not fully buffered in
+	// memory (the body itself is already capped by middleware.MaxBodyBytes).
+	if sr, ok := s.mediaStorage.(interface {
+		SaveReader(string, io.Reader) error
+	}); ok {
+		if err := sr.SaveReader(storagePath, file); err != nil {
+			return "", fmt.Errorf("save image: %w", err)
+		}
+	} else {
+		data, err := io.ReadAll(file)
+		if err != nil {
+			return "", fmt.Errorf("read file: %w", err)
+		}
+		if err := s.mediaStorage.Save(storagePath, data); err != nil {
+			return "", fmt.Errorf("save image: %w", err)
+		}
+		fileSize = int64(len(data))
 	}
 
 	// Build the public URL based on the UUID (not the storage path).
@@ -296,7 +307,7 @@ func (s *MarkdownService) UploadImage(ctx context.Context, contentID uint64, fil
 		StoragePath: storagePath,
 		PublicURL:   &publicURL,
 		MimeType:    mimeType,
-		FileSize:    int64(len(data)),
+		FileSize:    fileSize,
 		AccessLevel: "public",
 		CreatedAt:   now,
 	}

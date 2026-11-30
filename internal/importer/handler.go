@@ -23,7 +23,7 @@ func NewHandler(svc *Service) *Handler {
 
 func (h *Handler) RegisterRoutes(creator *gin.RouterGroup, requireCapability func(string) gin.HandlerFunc) {
 	if requireCapability == nil {
-		creator.POST("/imports/upload", h.Upload)
+		creator.POST("/imports/upload", middleware.LimitUploadBody(), h.Upload)
 		creator.POST("/imports", h.CreateJob)
 		creator.GET("/imports", h.ListJobs)
 		creator.GET("/imports/:id", h.GetJob)
@@ -36,7 +36,7 @@ func (h *Handler) RegisterRoutes(creator *gin.RouterGroup, requireCapability fun
 		return
 	}
 
-	creator.POST("/imports/upload", requireCapability("action.import.create"), h.Upload)
+	creator.POST("/imports/upload", middleware.LimitUploadBody(), requireCapability("action.import.create"), h.Upload)
 	creator.POST("/imports", requireCapability("action.import.create"), h.CreateJob)
 	creator.GET("/imports", requireCapability("data.import.read.tenant"), h.ListJobs)
 	creator.GET("/imports/:id", requireCapability("data.import.read.tenant"), h.GetJob)
