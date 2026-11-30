@@ -26,6 +26,7 @@ import (
 	"cms/internal/importer"
 	"cms/internal/install"
 	"cms/internal/media"
+	"cms/internal/memberhook"
 	"cms/internal/migrate"
 	"cms/internal/moderation"
 	"cms/internal/newsletter"
@@ -307,6 +308,9 @@ func main() {
 	}
 	newsletterService := newsletter.NewService(db, mailSender, cfg.JWT.Secret, os.Getenv("FRONTEND_BASE_URL"))
 	newsletterHandler := newsletter.NewHandler(newsletterService, db)
+	memberhookService := memberhook.NewService(db)
+	memberhookHandler := memberhook.NewHandler(memberhookService, db)
+	newsletterService.SetEventEmitter(memberhookService)
 
 	// Platform payment gateways are configured by admin via /admin/configs (stored in site_configs table).
 	// No gateway credentials should be placed in config.yaml.
@@ -508,6 +512,8 @@ func main() {
 	memberNotifier := notify.New(db, mailSender, os.Getenv("FRONTEND_BASE_URL"))
 	subscriptionService.SetMemberNotifier(memberNotifier)
 	tenantHandler.SetMemberNotifier(memberNotifier)
+	tenantHandler.SetMemberEventEmitter(memberhookService)
+	subscriptionService.SetMemberEventEmitter(memberhookService)
 	walletService.SetVisitorRenewalNotifier(memberNotifier)
 	tenantHandler.SetWalletService(walletService)
 	tenantHandler.SetPaymentRegistry(paymentRegistry)
@@ -612,6 +618,7 @@ func main() {
 	webhookHandler.RegisterRoutes(publicGroup)
 	tenantHandler.RegisterRoutes(creatorGroup, publicGroup, adminGroup, authedGroup)
 	newsletterHandler.RegisterRoutes(creatorGroup, publicGroup)
+	memberhookHandler.RegisterRoutes(creatorGroup)
 	purchaseHandler.RegisterRoutes(creatorGroup, authedGroup, publicGroup)
 	walletHandler.RegisterRoutes(authedGroup, creatorGroup, adminGroup)
 	walletHandler.RegisterWithdrawalRoutes(creatorGroup, adminGroup)

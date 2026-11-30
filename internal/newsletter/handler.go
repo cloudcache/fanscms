@@ -28,6 +28,8 @@ func (h *Handler) RegisterRoutes(creator, public *gin.RouterGroup) {
 	creator.DELETE("/member-labels/:id", h.DeleteLabel)
 
 	creator.GET("/member-directory", h.ListMembers)
+	creator.GET("/member-directory/export", h.ExportMembers)
+	creator.POST("/member-directory/import", middleware.LimitUploadBody(), h.ImportMembers)
 	creator.PUT("/member-directory/:user_id/labels", h.SetMemberLabels)
 
 	creator.GET("/newsletters", h.ListCampaigns)
@@ -127,6 +129,40 @@ func (h *Handler) ListMembers(c *gin.Context) {
 		rows = []MemberRow{}
 	}
 	response.Success(c, gin.H{"items": rows, "total": total, "page": page, "per_page": perPage})
+}
+
+func (h *Handler) ExportMembers(c *gin.Context) {
+	tid := h.tenantID(c)
+	if tid == 0 {
+		response.Forbidden(c, "请先开通站点")
+		return
+	}
+	c.Header("Content-Type", "text/csv; charset=utf-8")
+	c.Header("Content-Disposition", `attachment; filename="members.csv"`)
+	if err := h.svc.ExportMembersCSV(tid, c.Writer); err != nil {
+		response.InternalError(c, "导出失败: "+err.Error())
+		return
+	}
+}
+
+func (h *Handler) ImportMembers(c *gin.Context) {
+	tid := h.tenantID(c)
+	if tid == 0 {
+		response.Forbidden(c, "请先开通站点")
+		return
+	}
+	file, _, err := c.Request.FormFile("file")
+	if err != nil {
+		response.BadRequest(c, "请选择 CSV 文件")
+		return
+	}
+	defer file.Close()
+	summary, err := h.svc.ImportMembersCSV(tid, file)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.Success(c, summary)
 }
 
 func (h *Handler) SetMemberLabels(c *gin.Context) {

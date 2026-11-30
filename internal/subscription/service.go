@@ -139,6 +139,12 @@ type Service struct {
 	earningsCreditor  EarningsCreditor
 	earningsReverser  EarningsReverser
 	memberNotifier    MemberNotifier
+	eventEmitter      MemberEventEmitter
+}
+
+// MemberEventEmitter delivers member lifecycle webhooks (memberhook.Service).
+type MemberEventEmitter interface {
+	Emit(tenantID uint64, event string, data map[string]interface{})
 }
 
 // NewService creates a new subscription Service.
@@ -169,6 +175,11 @@ func (s *Service) SetEarningsReverser(r EarningsReverser) {
 // SetMemberNotifier installs the member lifecycle email sender.
 func (s *Service) SetMemberNotifier(n MemberNotifier) {
 	s.memberNotifier = n
+}
+
+// SetMemberEventEmitter installs the member webhook emitter.
+func (s *Service) SetMemberEventEmitter(e MemberEventEmitter) {
+	s.eventEmitter = e
 }
 
 // ---- Product operations ----
@@ -540,6 +551,11 @@ func (s *Service) processPayment(ctx context.Context, payload *PaymentWebhookPay
 	})
 	if err != nil {
 		return err
+	}
+	if s.eventEmitter != nil && notifyUserID > 0 && payload.Status == "paid" && notifySource == "visitor_plan" {
+		s.eventEmitter.Emit(notifyTenantID, "member.subscribed", map[string]interface{}{
+			"user_id": notifyUserID, "order_no": notifyOrderNo,
+		})
 	}
 	if s.memberNotifier != nil && notifyUserID > 0 {
 		switch {
@@ -1152,6 +1168,11 @@ func (s *Service) applyRefund(ctx context.Context, order *Order) error {
 	}
 	if s.memberNotifier != nil && order != nil {
 		s.memberNotifier.Refunded(ctx, order.UserID, order.OrderNo, order.Amount, order.Currency)
+	}
+	if s.eventEmitter != nil && order != nil {
+		s.eventEmitter.Emit(orderTenantID(order), "member.refunded", map[string]interface{}{
+			"user_id": order.UserID, "order_no": order.OrderNo,
+		})
 	}
 	return nil
 }

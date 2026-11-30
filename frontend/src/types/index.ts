@@ -963,3 +963,20 @@ export interface NewsletterCampaign {
   created_at: string;
   sent_at?: string;
 }
+
+export interface MemberImportSummary {
+  created: number;
+  updated: number;
+  subscribed: number;
+  labels_assigned: number;
+  skipped: number;
+  errors: string[];
+}
+
+export interface MemberWebhook {
+  id: number;
+  url: string;
+  events: string[];
+  active: boolean;
+  created_at: string;
+}

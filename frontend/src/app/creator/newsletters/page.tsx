@@ -2,14 +2,25 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '@/lib/api';
-import type { ApiResponse, MemberLabel, MemberRow, NewsletterCampaign } from '@/types';
-import { Mail, Plus, Send, Tags, Trash2, Users } from 'lucide-react';
+import type { ApiResponse, MemberLabel, MemberRow, NewsletterCampaign, MemberWebhook } from '@/types';
+import { Download, Mail, Plus, Play, Send, Tags, Trash2, Upload, Users, Webhook } from 'lucide-react';
 
 const AUDIENCES = [
   { value: 'all', label: '全部会员' },
   { value: 'paid', label: '付费会员' },
   { value: 'free', label: '免费会员' },
   { value: 'label', label: '按标签' },
+];
+
+const EVENT_OPTIONS = [
+  'member.subscribed',
+  'member.trial_started',
+  'member.canceled',
+  'member.resumed',
+  'member.label_changed',
+  'member.newsletter_opted_out',
+  'member.refunded',
+  'member.imported',
 ];
 
 const STATUS_LABEL: Record<string, string> = {
@@ -21,7 +32,7 @@ const STATUS_LABEL: Record<string, string> = {
 };
 
 export default function CreatorNewslettersPage() {
-  const [tab, setTab] = useState<'members' | 'newsletters'>('members');
+  const [tab, setTab] = useState<'members' | 'newsletters' | 'webhooks'>('members');
   const [labels, setLabels] = useState<MemberLabel[]>([]);
   const [members, setMembers] = useState<MemberRow[]>([]);
   const [total, setTotal] = useState(0);
@@ -38,6 +49,12 @@ export default function CreatorNewslettersPage() {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [importBusy, setImportBusy] = useState(false);
+  const [exportBusy, setExportBusy] = useState(false);
+  const [webhooks, setWebhooks] = useState<MemberWebhook[]>([]);
+  const [hookUrl, setHookUrl] = useState('');
+  const [hookSecret, setHookSecret] = useState('');
+  const [hookEvents, setHookEvents] = useState<string[]>(['member.subscribed']);
 
   const loadLabels = useCallback(async () => {
     const res = (await api.creatorListMemberLabels()) as ApiResponse<MemberLabel[]>;
@@ -54,16 +71,21 @@ export default function CreatorNewslettersPage() {
     setTotal(res.data?.total ?? 0);
   }, [search, filterLabel]);
 
+  const loadWebhooks = useCallback(async () => {
+    const res = (await api.creatorListMemberWebhooks()) as ApiResponse<MemberWebhook[]>;
+    setWebhooks(res.data ?? []);
+  }, []);
+
   const loadCampaigns = useCallback(async () => {
     const res = (await api.creatorListNewsletters()) as ApiResponse<NewsletterCampaign[]>;
     setCampaigns(res.data ?? []);
   }, []);
 
   useEffect(() => {
-    Promise.all([loadLabels(), loadMembers(), loadCampaigns()]).catch((e) =>
+    Promise.all([loadLabels(), loadMembers(), loadCampaigns(), loadWebhooks()]).catch((e) =>
       setError(e instanceof Error ? e.message : '加载失败'),
     );
-  }, [loadLabels, loadMembers, loadCampaigns]);
+  }, [loadLabels, loadMembers, loadCampaigns, loadWebhooks]);
 
   const createLabel = async () => {
     if (!newLabel.trim()) return;
@@ -100,6 +122,82 @@ export default function CreatorNewslettersPage() {
       await loadMembers();
     } catch (e) {
       setError(e instanceof Error ? e.message : '保存失败');
+    }
+  };
+
+  const importMembers = async (file: File) => {
+    setImportBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = (await api.creatorImportMembers(file)) as ApiResponse<{ created: number; updated: number; subscribed: number; labels_assigned: number; skipped: number }>;
+      const d = res.data;
+      setNotice(`导入完成：新增 ${d.created}，更新 ${d.updated}，订阅 ${d.subscribed}，标签 ${d.labels_assigned}，跳过 ${d.skipped}`);
+      await Promise.all([loadMembers(), loadLabels()]);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '导入失败');
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
+  const exportMembers = async () => {
+    setExportBusy(true);
+    try {
+      const blob = await api.creatorExportMembers();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'members.csv';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '导出失败');
+    } finally {
+      setExportBusy(false);
+    }
+  };
+
+  const createWebhook = async () => {
+    if (!hookUrl.trim() || !hookSecret.trim()) { setError('请填写 URL 和签名密钥'); return; }
+    try {
+      await api.creatorCreateMemberWebhook({ url: hookUrl.trim(), secret: hookSecret.trim(), events: hookEvents });
+      setHookUrl('');
+      setHookSecret('');
+      setHookEvents(['member.subscribed']);
+      await loadWebhooks();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '创建 webhook 失败');
+    }
+  };
+
+  const deleteWebhook = async (id: number) => {
+    if (!confirm('删除该 webhook？')) return;
+    try {
+      await api.creatorDeleteMemberWebhook(id);
+      await loadWebhooks();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '删除失败');
+    }
+  };
+
+  const testWebhook = async (id: number) => {
+    try {
+      await api.creatorTestMemberWebhook(id);
+      setNotice('已发送测试事件（ping）');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '测试失败');
+    }
+  };
+
+  const toggleWebhook = async (w: MemberWebhook) => {
+    try {
+      await api.creatorUpdateMemberWebhook(w.id, { active: !w.active });
+      await loadWebhooks();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '更新失败');
     }
   };
 
@@ -151,6 +249,9 @@ export default function CreatorNewslettersPage() {
         <button onClick={() => setTab('newsletters')} className={`px-4 py-2 rounded-lg text-sm ${tab === 'newsletters' ? 'bg-primary text-white' : 'border border-border'}`}>
           <Mail className="inline w-4 h-4 mr-1" /> 群发邮件 {queuedCount > 0 ? `(${queuedCount})` : ''}
         </button>
+        <button onClick={() => setTab('webhooks')} className={`px-4 py-2 rounded-lg text-sm ${tab === 'webhooks' ? 'bg-primary text-white' : 'border border-border'}`}>
+          <Webhook className="inline w-4 h-4 mr-1" /> Webhooks
+        </button>
       </div>
 
       {tab === 'members' ? (
@@ -181,6 +282,23 @@ export default function CreatorNewslettersPage() {
                 {labels.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
               </select>
               <button onClick={() => loadMembers()} className="px-3 py-2 border border-border rounded-lg text-sm">筛选</button>
+              <label className="px-3 py-2 border border-border rounded-lg text-sm cursor-pointer flex items-center gap-1">
+                <Upload className="w-4 h-4" /> {importBusy ? '导入中…' : '导入 CSV'}
+                <input
+                  type="file"
+                  accept=".csv,text/csv"
+                  className="hidden"
+                  disabled={importBusy}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) importMembers(f);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+              <button onClick={exportMembers} disabled={exportBusy} className="px-3 py-2 border border-border rounded-lg text-sm flex items-center gap-1">
+                <Download className="w-4 h-4" /> {exportBusy ? '导出中…' : '导出 CSV'}
+              </button>
             </div>
             <div className="divide-y divide-border">
               {members.map((m) => (
@@ -220,7 +338,7 @@ export default function CreatorNewslettersPage() {
             </div>
           </section>
         </div>
-      ) : (
+      ) : tab === 'newsletters' ? (
         <div className="space-y-6">
           <section className="border border-border rounded-xl p-4">
             <h2 className="font-semibold mb-3">新建群发</h2>
@@ -257,6 +375,49 @@ export default function CreatorNewslettersPage() {
                 </div>
               ))}
               {campaigns.length === 0 && <div className="py-6 text-center text-text-secondary">暂无群发记录</div>}
+            </div>
+          </section>
+        </div>
+      ) : (
+        <div className="space-y-6">
+          <section className="border border-border rounded-xl p-4">
+            <h2 className="font-semibold mb-3">新建 Webhook</h2>
+            <div className="space-y-3">
+              <input value={hookUrl} onChange={(e) => setHookUrl(e.target.value)} placeholder="https://example.com/hooks/members" className="w-full px-3 py-2 border border-border rounded-lg text-sm bg-bg" />
+              <input value={hookSecret} onChange={(e) => setHookSecret(e.target.value)} placeholder="签名密钥（用于 X-CMS-Signature）" className="w-full px-3 py-2 border border-border rounded-lg text-sm bg-bg" />
+              <div className="flex flex-wrap gap-3">
+                {EVENT_OPTIONS.map((ev) => (
+                  <label key={ev} className="flex items-center gap-1 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={hookEvents.includes(ev)}
+                      onChange={(e) => setHookEvents((prev) => e.target.checked ? [...prev, ev] : prev.filter((x) => x !== ev))}
+                    />
+                    {ev}
+                  </label>
+                ))}
+              </div>
+              <button onClick={createWebhook} className="px-4 py-2 bg-primary text-white rounded-lg text-sm flex items-center gap-1">
+                <Plus className="w-4 h-4" /> 添加 Webhook
+              </button>
+              <p className="text-xs text-text-secondary">不勾选任何事件表示接收全部事件。请求头包含 X-CMS-Event 与 HMAC-SHA256 签名 X-CMS-Signature。</p>
+            </div>
+          </section>
+
+          <section className="border border-border rounded-xl p-4">
+            <h2 className="font-semibold mb-3">已配置 Webhook</h2>
+            <div className="divide-y divide-border text-sm">
+              {webhooks.map((w) => (
+                <div key={w.id} className="py-3 flex flex-wrap items-center gap-2">
+                  <span className={`text-xs px-2 py-0.5 rounded-full ${w.active ? 'bg-green-50 text-green-700' : 'bg-bg-secondary text-text-secondary'}`}>{w.active ? '启用' : '停用'}</span>
+                  <span className="font-mono text-xs break-all">{w.url}</span>
+                  <span className="text-xs text-text-secondary">{w.events.length ? w.events.join(', ') : '全部事件'}</span>
+                  <button onClick={() => testWebhook(w.id)} className="ml-auto text-primary text-xs flex items-center gap-1"><Play className="w-3 h-3" /> 测试</button>
+                  <button onClick={() => toggleWebhook(w)} className="text-xs border border-border rounded px-2 py-0.5">{w.active ? '停用' : '启用'}</button>
+                  <button onClick={() => deleteWebhook(w.id)} className="text-red-500 text-xs">删除</button>
+                </div>
+              ))}
+              {webhooks.length === 0 && <div className="py-6 text-center text-text-secondary">还没有 webhook</div>}
             </div>
           </section>
         </div>

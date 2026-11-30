@@ -1,7 +1,10 @@
 package newsletter
 
 import (
+	"bytes"
 	"context"
+	"encoding/csv"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,9 +25,9 @@ func setupNewsletterDB(t *testing.T) *gorm.DB {
 	}
 	stmts := []string{
 		`CREATE TABLE tenants (id INTEGER PRIMARY KEY, name TEXT, deleted_at DATETIME)`,
-		`CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, email TEXT, display_name TEXT, deleted_at DATETIME)`,
-		`CREATE TABLE visitor_plans (id INTEGER PRIMARY KEY, name TEXT, price INTEGER, billing_cycle TEXT)`,
-		`CREATE TABLE visitor_subscriptions (id INTEGER PRIMARY KEY, tenant_id INTEGER, user_id INTEGER, plan_id INTEGER, status TEXT, expires_at DATETIME)`,
+		`CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, uuid TEXT, username TEXT, email TEXT, display_name TEXT, password TEXT, status TEXT DEFAULT 'active', is_creator INTEGER DEFAULT 0, token_version INTEGER DEFAULT 0, deleted_at DATETIME, created_at DATETIME, updated_at DATETIME)`,
+		`CREATE TABLE visitor_plans (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER, name TEXT, slug TEXT, price INTEGER, currency TEXT DEFAULT 'CNY', billing_cycle TEXT, tier_level INTEGER DEFAULT 0, status TEXT DEFAULT 'active', created_at DATETIME, updated_at DATETIME)`,
+		`CREATE TABLE visitor_subscriptions (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER, user_id INTEGER, plan_id INTEGER, status TEXT, started_at DATETIME, expires_at DATETIME, created_at DATETIME, updated_at DATETIME)`,
 		`INSERT INTO tenants (id,name) VALUES (1,'Site')`,
 		`INSERT INTO users (id,username,email,display_name) VALUES (1,'paid','paid@x.com','Paid'),(2,'free','free@x.com','Free'),(3,'out','out@x.com','Out'),(4,'none','none@x.com','None')`,
 		`INSERT INTO visitor_plans (id,name,price,billing_cycle) VALUES (1,'Paid',1000,'monthly'),(2,'Free',0,'free')`,
@@ -148,4 +151,60 @@ func TestListMembersIncludesLabels(t *testing.T) {
 		t.Fatalf("user 1 labels missing: %+v", rows)
 	}
 	_ = time.Now()
+}
+
+func TestImportExportMembers(t *testing.T) {
+	db := setupNewsletterDB(t)
+	svc := NewService(db, &fakeSender{}, "secret", "https://site.test")
+	csvBody := "email,username,display_name,labels,newsletter\n" +
+		"new@example.com,newbie,Newbie,VIP;Beta,true\n" +
+		"paid@x.com,paid,Paid Name,,false\n"
+	summary, err := svc.ImportMembersCSV(1, strings.NewReader(csvBody))
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	if summary.Created != 1 || summary.Updated != 1 {
+		t.Fatalf("summary = %+v", summary)
+	}
+	var newID uint64
+	db.Raw(`SELECT id FROM users WHERE email='new@example.com'`).Scan(&newID)
+	if newID == 0 {
+		t.Fatal("new user not created")
+	}
+	var subCount int64
+	db.Table("visitor_subscriptions").Where("tenant_id=1 AND user_id=?", newID).Count(&subCount)
+	if subCount == 0 {
+		t.Fatal("imported member should get a subscription")
+	}
+	var labelCount int64
+	db.Table("member_label_assignments").Where("tenant_id=1 AND user_id=?", newID).Count(&labelCount)
+	if labelCount != 2 {
+		t.Fatalf("labels assigned = %d, want 2", labelCount)
+	}
+	var optedOut bool
+	db.Raw(`SELECT opted_out FROM member_newsletter_prefs WHERE tenant_id=1 AND user_id=1`).Scan(&optedOut)
+	if !optedOut {
+		t.Fatal("paid@x.com should be opted out")
+	}
+
+	var buf bytes.Buffer
+	if err := svc.ExportMembersCSV(1, &buf); err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	records, err := csv.NewReader(bytes.NewReader(buf.Bytes())).ReadAll()
+	if err != nil {
+		t.Fatalf("parse export: %v", err)
+	}
+	found := false
+	for _, rec := range records {
+		if len(rec) > 0 && rec[0] == "new@example.com" {
+			found = true
+			if !strings.Contains(rec[6], "VIP") || !strings.Contains(rec[6], "Beta") {
+				t.Fatalf("export labels = %q", rec[6])
+			}
+		}
+	}
+	if !found {
+		t.Fatal("new member missing from export")
+	}
 }

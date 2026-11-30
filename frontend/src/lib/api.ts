@@ -26,6 +26,8 @@ import type {
   MemberLabel,
   MemberRow,
   NewsletterCampaign,
+  MemberImportSummary,
+  MemberWebhook,
   DashboardStats,
   BuildJob,
   MarkdownContent,
@@ -2106,6 +2108,51 @@ class ApiClient {
     return this.request<ApiResponse<NewsletterCampaign>>(`/creator/newsletters/${id}/send`, { method: 'POST' });
   }
 
+  async creatorExportMembers(): Promise<Blob> {
+    const headers: Record<string, string> = { ...this.getTenantForwardHeaders() };
+    const token = this.getToken();
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    if (typeof window !== 'undefined') {
+      const t = window.localStorage.getItem('active_tenant_id');
+      if (t) headers['X-Tenant-ID'] = t;
+    }
+    const res = await fetch(`${API_BASE}/creator/member-directory/export`, { headers });
+    if (!res.ok) throw new ApiError(res.status, '导出失败', []);
+    return res.blob();
+  }
+
+  async creatorImportMembers(file: File) {
+    const form = new FormData();
+    form.append('file', file);
+    return this.upload<ApiResponse<MemberImportSummary>>('/creator/member-directory/import', form);
+  }
+
+  async creatorListMemberWebhooks() {
+    return this.request<ApiResponse<MemberWebhook[]>>('/creator/member-webhooks');
+  }
+
+  async creatorCreateMemberWebhook(data: { url: string; secret: string; events: string[] }) {
+    return this.request<ApiResponse<MemberWebhook>>('/creator/member-webhooks', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async creatorUpdateMemberWebhook(id: number, data: { url?: string; secret?: string; events?: string[]; active?: boolean }) {
+    return this.request<ApiResponse<MemberWebhook>>(`/creator/member-webhooks/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async creatorDeleteMemberWebhook(id: number) {
+    return this.request<ApiResponse<null>>(`/creator/member-webhooks/${id}`, { method: 'DELETE' });
+  }
+
+  async creatorTestMemberWebhook(id: number) {
+    return this.request<ApiResponse<{ message: string }>>(`/creator/member-webhooks/${id}/test`, { method: 'POST' });
+  }
+
 }
 
 export class ApiError extends Error {
@@ -2117,6 +2164,8 @@ export class ApiError extends Error {
     this.code = code;
     this.errors = errors;
   }
+
+
 
 
 }

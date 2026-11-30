@@ -3,27 +3,42 @@ package newsletter
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/csv"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"time"
 
+	"cms/internal/plangate"
 	"cms/pkg/mailer"
 	"cms/pkg/utils"
 
+	"github.com/google/uuid"
+	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
 
 // Service implements member labels/segments and newsletters.
+// EventEmitter delivers member lifecycle webhooks (implemented by memberhook.Service).
+type EventEmitter interface {
+	Emit(tenantID uint64, event string, data map[string]interface{})
+}
+
 type Service struct {
 	db      *gorm.DB
 	sender  mailer.Sender
 	secret  string
 	baseURL string
+	emitter EventEmitter
 }
+
+// SetEventEmitter installs the member webhook emitter.
+func (s *Service) SetEventEmitter(e EventEmitter) { s.emitter = e }
 
 // NewService builds a newsletter service.
 func NewService(db *gorm.DB, sender mailer.Sender, secret, baseURL string) *Service {
@@ -396,5 +411,359 @@ func (s *Service) Unsubscribe(token string) error {
 	if err != nil {
 		return err
 	}
-	return s.db.Model(&pref).Update("opted_out", true).Error
+	err = s.db.Model(&pref).Update("opted_out", true).Error
+	if err == nil && s.emitter != nil {
+		s.emitter.Emit(tenantID, "member.newsletter_opted_out", map[string]interface{}{"user_id": userID})
+	}
+	return err
+}
+
+// ── Member import / export ──────────────────────────────────────────────────
+
+// ImportSummary reports a CSV import outcome.
+type ImportSummary struct {
+	Created        int      `json:"created"`
+	Updated        int      `json:"updated"`
+	Subscribed     int      `json:"subscribed"`
+	LabelsAssigned int      `json:"labels_assigned"`
+	Skipped        int      `json:"skipped"`
+	Errors         []string `json:"errors"`
+}
+
+// ImportMembersCSV imports members from CSV. Expected (case-insensitive) columns:
+// email (required), username, display_name, labels (;-separated),
+// newsletter (true/false or subscribed/unsubscribed).
+func (s *Service) ImportMembersCSV(tenantID uint64, r io.Reader) (*ImportSummary, error) {
+	reader := csv.NewReader(r)
+	reader.FieldsPerRecord = -1
+	header, err := reader.Read()
+	if err != nil {
+		return nil, fmt.Errorf("read csv header: %w", err)
+	}
+	col := map[string]int{}
+	for i, h := range header {
+		col[strings.ToLower(strings.TrimSpace(h))] = i
+	}
+	if _, ok := col["email"]; !ok {
+		return nil, errors.New("CSV 缺少 email 列")
+	}
+	freePlanID, err := s.ensureFreePlan(tenantID)
+	if err != nil {
+		return nil, err
+	}
+
+	summary := &ImportSummary{Errors: []string{}}
+	rows := 0
+	for {
+		rec, err := reader.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			summary.Skipped++
+			if len(summary.Errors) < 20 {
+				summary.Errors = append(summary.Errors, fmt.Sprintf("row %d: %v", rows+2, err))
+			}
+			continue
+		}
+		rows++
+		if rows > 10000 {
+			return nil, errors.New("单次最多导入 10000 行")
+		}
+		get := func(name string) string {
+			if i, ok := col[name]; ok && i < len(rec) {
+				return strings.TrimSpace(rec[i])
+			}
+			return ""
+		}
+		email := strings.ToLower(get("email"))
+		if email == "" || !strings.Contains(email, "@") {
+			summary.Skipped++
+			if len(summary.Errors) < 20 {
+				summary.Errors = append(summary.Errors, fmt.Sprintf("row %d: invalid email", rows+1))
+			}
+			continue
+		}
+		displayName := get("display_name")
+		if displayName == "" {
+			displayName = get("name")
+		}
+		userID, created, err := s.upsertMember(tenantID, email, get("username"), displayName)
+		if err != nil {
+			summary.Skipped++
+			if len(summary.Errors) < 20 {
+				summary.Errors = append(summary.Errors, fmt.Sprintf("%s: %v", email, err))
+			}
+			continue
+		}
+		if created {
+			summary.Created++
+		} else {
+			summary.Updated++
+		}
+		if err := s.ensureMemberSubscription(tenantID, userID, freePlanID); err != nil {
+			summary.Skipped++
+			continue
+		}
+		summary.Subscribed++
+
+		if raw := get("labels"); raw != "" {
+			for _, name := range splitLabelNames(raw) {
+				count, err := s.ensureLabelAssignment(tenantID, userID, name)
+				if err == nil {
+					summary.LabelsAssigned += count
+				}
+			}
+		}
+		if v, ok := firstNonEmptyValue(get("newsletter"), get("subscribed"), get("newsletter_subscribed")); ok {
+			optedOut := !truthy(v)
+			s.setOptOut(tenantID, userID, optedOut)
+		}
+	}
+	if s.emitter != nil {
+		s.emitter.Emit(tenantID, "member.imported", map[string]interface{}{
+			"created": summary.Created, "updated": summary.Updated, "subscribed": summary.Subscribed,
+		})
+	}
+	return summary, nil
+}
+
+func firstNonEmptyValue(values ...string) (string, bool) {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+func truthy(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "y", "subscribed", "on":
+		return true
+	}
+	return false
+}
+
+func splitLabelNames(raw string) []string {
+	parts := strings.FieldsFunc(raw, func(r rune) bool { return r == ';' || r == '|' })
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if v := strings.TrimSpace(p); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// ensureFreePlan returns a free visitor plan for the tenant, creating one if needed.
+func (s *Service) ensureFreePlan(tenantID uint64) (uint, error) {
+	var plan plangate.VisitorPlan
+	err := s.db.Where("tenant_id = ? AND status = 'active' AND (price = 0 OR billing_cycle = 'free')", tenantID).
+		Order("id ASC").First(&plan).Error
+	if err == nil {
+		return plan.ID, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0, err
+	}
+	slug := "free"
+	var n int64
+	s.db.Model(&plangate.VisitorPlan{}).Where("tenant_id = ? AND slug = ?", tenantID, slug).Count(&n)
+	if n > 0 {
+		slug = fmt.Sprintf("free-%d", time.Now().UnixNano())
+	}
+	now := time.Now()
+	if err := s.db.Exec(`INSERT INTO visitor_plans (tenant_id, name, slug, price, currency, billing_cycle, tier_level, status, created_at, updated_at)
+		VALUES (?, ?, ?, 0, 'CNY', 'free', 0, 'active', ?, ?)`, tenantID, "免费会员", slug, now, now).Error; err != nil {
+		return 0, err
+	}
+	var id uint
+	s.db.Raw(`SELECT id FROM visitor_plans WHERE tenant_id = ? AND slug = ? LIMIT 1`, tenantID, slug).Scan(&id)
+	return id, nil
+}
+
+func randomPasswordHash() (string, error) {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(hex.EncodeToString(buf)), bcrypt.DefaultCost)
+	if err != nil {
+		return "", err
+	}
+	return string(hash), nil
+}
+
+func (s *Service) upsertMember(tenantID uint64, email, username, displayName string) (uint64, bool, error) {
+	var existing struct {
+		ID       uint64 `gorm:"column:id"`
+		Username string `gorm:"column:username"`
+	}
+	if err := s.db.Raw(`SELECT id, username FROM users WHERE email = ? AND deleted_at IS NULL LIMIT 1`, email).Scan(&existing).Error; err != nil {
+		return 0, false, err
+	}
+	if existing.ID > 0 {
+		if displayName != "" {
+			s.db.Exec(`UPDATE users SET display_name = ?, updated_at = ? WHERE id = ?`, displayName, time.Now(), existing.ID)
+		}
+		return existing.ID, false, nil
+	}
+
+	uname := strings.TrimSpace(username)
+	if uname == "" {
+		uname = strings.Split(email, "@")[0]
+	}
+	uname = s.uniqueUsername(uname)
+	pw, err := randomPasswordHash()
+	if err != nil {
+		return 0, false, err
+	}
+	u := uuid.New().String()
+	now := time.Now()
+	if err := s.db.Exec(`INSERT INTO users (uuid, username, email, password, display_name, status, is_creator, token_version, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, 'active', FALSE, 0, ?, ?)`,
+		u, uname, email, pw, displayName, now, now).Error; err != nil {
+		return 0, false, err
+	}
+	var id uint64
+	s.db.Raw(`SELECT id FROM users WHERE uuid = ? LIMIT 1`, u).Scan(&id)
+	return id, true, nil
+}
+
+func (s *Service) uniqueUsername(base string) string {
+	base = strings.TrimSpace(strings.ToLower(base))
+	if base == "" {
+		base = "member"
+	}
+	candidate := base
+	for i := 2; i < 10000; i++ {
+		var n int64
+		s.db.Table("users").Where("username = ?", candidate).Count(&n)
+		if n == 0 {
+			return candidate
+		}
+		candidate = fmt.Sprintf("%s-%d", base, i)
+	}
+	return fmt.Sprintf("%s-%d", base, time.Now().UnixNano())
+}
+
+func (s *Service) ensureMemberSubscription(tenantID, userID uint64, planID uint) error {
+	var n int64
+	s.db.Table("visitor_subscriptions").
+		Where("tenant_id = ? AND user_id = ? AND status IN ('active','trialing','grace_period','past_due')", tenantID, userID).
+		Count(&n)
+	if n > 0 {
+		return nil
+	}
+	now := time.Now()
+	return s.db.Exec(`INSERT INTO visitor_subscriptions (tenant_id, user_id, plan_id, status, started_at, created_at, updated_at)
+		VALUES (?, ?, ?, 'active', ?, ?, ?)`, tenantID, userID, planID, now, now, now).Error
+}
+
+func (s *Service) ensureLabelAssignment(tenantID, userID uint64, name string) (int, error) {
+	var label MemberLabel
+	err := s.db.Where("tenant_id = ? AND name = ?", tenantID, name).First(&label).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		created, cErr := s.CreateLabel(tenantID, name, nil)
+		if cErr != nil {
+			return 0, cErr
+		}
+		label = *created
+	} else if err != nil {
+		return 0, err
+	}
+	var n int64
+	s.db.Model(&MemberLabelAssignment{}).
+		Where("tenant_id = ? AND user_id = ? AND label_id = ?", tenantID, userID, label.ID).Count(&n)
+	if n > 0 {
+		return 0, nil
+	}
+	if err := s.db.Create(&MemberLabelAssignment{TenantID: tenantID, UserID: userID, LabelID: label.ID}).Error; err != nil {
+		return 0, err
+	}
+	return 1, nil
+}
+
+func (s *Service) setOptOut(tenantID, userID uint64, optedOut bool) {
+	if optedOut {
+		var pref MemberNewsletterPref
+		if err := s.db.Where("tenant_id = ? AND user_id = ?", tenantID, userID).First(&pref).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+			s.db.Create(&MemberNewsletterPref{TenantID: tenantID, UserID: userID, OptedOut: true})
+		} else if err == nil {
+			s.db.Model(&pref).Update("opted_out", true)
+		}
+	} else {
+		s.db.Where("tenant_id = ? AND user_id = ?", tenantID, userID).Delete(&MemberNewsletterPref{})
+	}
+}
+
+// ExportMembersCSV writes the member directory as CSV.
+func (s *Service) ExportMembersCSV(tenantID uint64, w io.Writer) error {
+	type row struct {
+		UserID      uint64     `gorm:"column:user_id"`
+		Username    string     `gorm:"column:username"`
+		Email       string     `gorm:"column:email"`
+		DisplayName string     `gorm:"column:display_name"`
+		SubStatus   string     `gorm:"column:sub_status"`
+		PlanName    string     `gorm:"column:plan_name"`
+		ExpiresAt   *time.Time `gorm:"column:expires_at"`
+		OptedOut    bool       `gorm:"column:opted_out"`
+	}
+	var rows []row
+	err := s.db.Raw(`
+		SELECT u.id AS user_id, u.username, u.email, COALESCE(u.display_name,'') AS display_name,
+		       COALESCE(vs.status,'') AS sub_status, COALESCE(vp.name,'') AS plan_name, vs.expires_at,
+		       COALESCE(p.opted_out, FALSE) AS opted_out
+		  FROM users u
+		  LEFT JOIN visitor_subscriptions vs ON vs.id = (
+		      SELECT MAX(x.id) FROM visitor_subscriptions x WHERE x.tenant_id = ? AND x.user_id = u.id)
+		  LEFT JOIN visitor_plans vp ON vp.id = vs.plan_id
+		  LEFT JOIN member_newsletter_prefs p ON p.tenant_id = ? AND p.user_id = u.id
+		 WHERE u.deleted_at IS NULL
+		   AND EXISTS (SELECT 1 FROM visitor_subscriptions vs2 WHERE vs2.tenant_id = ? AND vs2.user_id = u.id)
+		 ORDER BY u.id ASC`, tenantID, tenantID, tenantID).Scan(&rows).Error
+	if err != nil {
+		return err
+	}
+	// Labels map.
+	ids := make([]uint64, 0, len(rows))
+	for _, r := range rows {
+		ids = append(ids, r.UserID)
+	}
+	type lr struct {
+		UserID uint64 `gorm:"column:user_id"`
+		Name   string `gorm:"column:name"`
+	}
+	var lrows []lr
+	if len(ids) > 0 {
+		s.db.Raw(`SELECT a.user_id, l.name FROM member_label_assignments a
+			JOIN member_labels l ON l.id = a.label_id
+			WHERE a.tenant_id = ? AND a.user_id IN ?`, tenantID, ids).Scan(&lrows)
+	}
+	labels := map[uint64][]string{}
+	for _, l := range lrows {
+		labels[l.UserID] = append(labels[l.UserID], l.Name)
+	}
+
+	cw := csv.NewWriter(w)
+	defer cw.Flush()
+	if err := cw.Write([]string{"email", "username", "display_name", "subscription_status", "plan_name", "expires_at", "labels", "newsletter_opted_out"}); err != nil {
+		return err
+	}
+	for _, r := range rows {
+		exp := ""
+		if r.ExpiresAt != nil {
+			exp = r.ExpiresAt.Format(time.RFC3339)
+		}
+		if err := cw.Write([]string{
+			r.Email, r.Username, r.DisplayName, r.SubStatus, r.PlanName, exp,
+			strings.Join(labels[r.UserID], ";"),
+			strconv.FormatBool(r.OptedOut),
+		}); err != nil {
+			return err
+		}
+	}
+	cw.Flush()
+	return cw.Error()
 }

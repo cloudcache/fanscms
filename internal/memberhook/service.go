@@ -1,0 +1,228 @@
+package memberhook
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+)
+
+// Service manages member webhooks and delivers events with HMAC signatures.
+type Service struct {
+	db     *gorm.DB
+	client *http.Client
+}
+
+func NewService(db *gorm.DB) *Service {
+	return &Service{db: db, client: &http.Client{Timeout: 5 * time.Second}}
+}
+
+var validEvents = map[string]bool{
+	"member.subscribed":           true,
+	"member.trial_started":        true,
+	"member.canceled":             true,
+	"member.resumed":              true,
+	"member.label_changed":        true,
+	"member.newsletter_opted_out": true,
+	"member.refunded":             true,
+	"member.imported":             true,
+}
+
+func splitEvents(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return []string{}
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if v := strings.TrimSpace(p); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func normalizeEvents(events []string) (string, error) {
+	if len(events) == 0 {
+		return "", nil
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(events))
+	for _, e := range events {
+		e = strings.TrimSpace(e)
+		if e == "" {
+			continue
+		}
+		if !validEvents[e] {
+			return "", fmt.Errorf("unknown event %q", e)
+		}
+		if !seen[e] {
+			seen[e] = true
+			out = append(out, e)
+		}
+	}
+	return strings.Join(out, ","), nil
+}
+
+func validateURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return errors.New("invalid webhook url")
+	}
+	return nil
+}
+
+func (s *Service) List(tenantID uint64) ([]MemberWebhookView, error) {
+	var rows []MemberWebhook
+	if err := s.db.Where("tenant_id = ?", tenantID).Order("id DESC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]MemberWebhookView, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, MemberWebhookView{ID: r.ID, URL: r.URL, Events: splitEvents(r.Events), Active: r.Active, CreatedAt: r.CreatedAt})
+	}
+	return out, nil
+}
+
+func (s *Service) Create(tenantID uint64, rawURL, secret string, events []string) (*MemberWebhookView, error) {
+	if err := validateURL(rawURL); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(secret) == "" {
+		return nil, errors.New("secret is required")
+	}
+	ev, err := normalizeEvents(events)
+	if err != nil {
+		return nil, err
+	}
+	w := &MemberWebhook{TenantID: tenantID, URL: strings.TrimSpace(rawURL), Secret: secret, Events: ev, Active: true}
+	if err := s.db.Create(w).Error; err != nil {
+		return nil, err
+	}
+	return &MemberWebhookView{ID: w.ID, URL: w.URL, Events: splitEvents(w.Events), Active: w.Active, CreatedAt: w.CreatedAt}, nil
+}
+
+func (s *Service) Update(tenantID, id uint64, rawURL, secret string, events []string, active *bool) (*MemberWebhookView, error) {
+	var w MemberWebhook
+	if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, id).First(&w).Error; err != nil {
+		return nil, err
+	}
+	updates := map[string]interface{}{}
+	if strings.TrimSpace(rawURL) != "" {
+		if err := validateURL(rawURL); err != nil {
+			return nil, err
+		}
+		updates["url"] = strings.TrimSpace(rawURL)
+	}
+	if strings.TrimSpace(secret) != "" {
+		updates["secret"] = secret
+	}
+	if events != nil {
+		ev, err := normalizeEvents(events)
+		if err != nil {
+			return nil, err
+		}
+		updates["events"] = ev
+	}
+	if active != nil {
+		updates["active"] = *active
+	}
+	if len(updates) > 0 {
+		if err := s.db.Model(&w).Updates(updates).Error; err != nil {
+			return nil, err
+		}
+	}
+	_ = s.db.First(&w, id)
+	return &MemberWebhookView{ID: w.ID, URL: w.URL, Events: splitEvents(w.Events), Active: w.Active, CreatedAt: w.CreatedAt}, nil
+}
+
+func (s *Service) Delete(tenantID, id uint64) error {
+	return s.db.Where("tenant_id = ? AND id = ?", tenantID, id).Delete(&MemberWebhook{}).Error
+}
+
+// Test sends a ping event to one webhook synchronously.
+func (s *Service) Test(ctx context.Context, tenantID, id uint64) error {
+	var w MemberWebhook
+	if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, id).First(&w).Error; err != nil {
+		return err
+	}
+	return s.send(ctx, &w, "ping", map[string]interface{}{"message": "member webhook test"})
+}
+
+// Emit delivers an event to all matching active webhooks (best-effort, async).
+func (s *Service) Emit(tenantID uint64, event string, data map[string]interface{}) {
+	if s == nil || s.db == nil || tenantID == 0 || event == "" {
+		return
+	}
+	var hooks []MemberWebhook
+	if err := s.db.Where("tenant_id = ? AND active = TRUE", tenantID).Find(&hooks).Error; err != nil {
+		return
+	}
+	if len(hooks) == 0 {
+		return
+	}
+	go func(hooks []MemberWebhook) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		for i := range hooks {
+			h := hooks[i]
+			evs := splitEvents(h.Events)
+			if len(evs) > 0 && !contains(evs, event) {
+				continue
+			}
+			if err := s.send(ctx, &h, event, data); err != nil {
+				log.Printf("[memberhook] deliver %s to tenant %d failed: %v", event, tenantID, err)
+			}
+		}
+	}(hooks)
+}
+
+func contains(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) send(ctx context.Context, h *MemberWebhook, event string, data map[string]interface{}) error {
+	body, err := json.Marshal(map[string]interface{}{
+		"event":     event,
+		"tenant_id": h.TenantID,
+		"data":      data,
+		"timestamp": time.Now().UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.URL, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	mac := hmac.New(sha256.New, []byte(h.Secret))
+	mac.Write(body)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-CMS-Event", event)
+	req.Header.Set("X-CMS-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("webhook returned HTTP %d", resp.StatusCode)
+	}
+	return nil
+}

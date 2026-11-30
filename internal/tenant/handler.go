@@ -44,6 +44,12 @@ type Handler struct {
 	paymentReg     *payment.Registry
 	workspaceSvc   *workspace.Service
 	memberNotifier MemberNotifier
+	memberEvents   MemberEventEmitter
+}
+
+// MemberEventEmitter delivers member lifecycle webhooks (memberhook.Service).
+type MemberEventEmitter interface {
+	Emit(tenantID uint64, event string, data map[string]interface{})
 }
 
 // MemberNotifier sends member lifecycle emails (best-effort). Implemented by
@@ -57,6 +63,9 @@ type MemberNotifier interface {
 
 // SetMemberNotifier installs the member lifecycle email sender.
 func (h *Handler) SetMemberNotifier(n MemberNotifier) { h.memberNotifier = n }
+
+// SetMemberEventEmitter installs the member webhook emitter.
+func (h *Handler) SetMemberEventEmitter(e MemberEventEmitter) { h.memberEvents = e }
 
 // NewHandler creates a new tenant handler.
 func NewHandler(service *Service, db *gorm.DB, themesDir, platformDomain string, markdownSvc *block.MarkdownService, buildPublisher *build.BuildPublisher, gate *plangate.Gate, caddyMgr *caddy.Manager, tfs *tenantfs.Manager, workspaceSvc *workspace.Service) *Handler {
