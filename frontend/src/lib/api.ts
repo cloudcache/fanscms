@@ -1236,7 +1236,7 @@ class ApiClient {
   }
 
   async creatorUpdateContentStatus(id: string, status: string) {
-    return this.request<ApiResponse<Content>>(`/creator/contents/${id}/status`, {
+    return this.request<ApiResponse<{ content: Content; build_queued?: boolean }>>(`/creator/contents/${id}/status`, {
       method: 'PUT',
       body: JSON.stringify({ status }),
     });

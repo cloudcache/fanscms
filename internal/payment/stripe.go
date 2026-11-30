@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	stripe "github.com/stripe/stripe-go/v82"
+	"github.com/stripe/stripe-go/v82/charge"
 	"github.com/stripe/stripe-go/v82/checkout/session"
 	"github.com/stripe/stripe-go/v82/refund"
 	"github.com/stripe/stripe-go/v82/webhook"
@@ -169,6 +170,16 @@ func (g *StripeGateway) VerifyWebhook(payload []byte, signature string) (*Webhoo
 		}
 		if amt, ok := raw["amount_refunded"].(float64); ok {
 			result.AmountMinor = int64(amt)
+		}
+		// Dispute events sometimes only carry the charge id. Resolve it to the
+		// PaymentIntent so the order can still be matched and reversed.
+		if result.TradeNo == "" && g.SecretKey != "" {
+			if chargeID, ok := raw["charge"].(string); ok && chargeID != "" {
+				cc := charge.Client{B: stripe.GetBackend(stripe.APIBackend), Key: g.SecretKey}
+				if ch, cErr := cc.Get(chargeID, nil); cErr == nil && ch.PaymentIntent != nil {
+					result.TradeNo = ch.PaymentIntent.ID
+				}
+			}
 		}
 	}
 

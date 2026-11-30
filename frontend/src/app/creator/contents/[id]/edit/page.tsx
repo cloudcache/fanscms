@@ -383,7 +383,7 @@ export default function CreatorEditContentPage() {
         await api.creatorSaveMarkdown(id, latestMarkdown.current, false);
         lastSavedMarkdown.current = latestMarkdown.current;
       }
-      const statusRes = await api.creatorUpdateContentStatus(id, newStatus) as ApiResponse<{ content: Content; build_queued?: boolean }>;
+      const statusRes = await api.creatorUpdateContentStatus(id, newStatus);
       // Backend may redirect to review and return a moderation message
       if (statusRes.data?.build_queued === false) {
         alert('内容状态已更新，但站点重建入队失败，线上可能仍是旧内容。');

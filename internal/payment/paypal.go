@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"cms/pkg/money"
@@ -126,7 +127,24 @@ func (g *PayPalGateway) CreateCheckoutSession(params *CheckoutParams) (*Checkout
 // Refund is not implemented for this gateway yet. Returning an error keeps the
 // caller from marking an order refunded without an actual reversal.
 func (g *PayPalGateway) Refund(orderRef string, amount int64, currency string) error {
-	return fmt.Errorf("paypalgateway: refunds are not supported yet")
+	if orderRef == "" {
+		return fmt.Errorf("paypal: missing capture id for refund")
+	}
+	client, err := g.newClient()
+	if err != nil {
+		return err
+	}
+	req := paypal.RefundCaptureRequest{}
+	if amount > 0 && currency != "" {
+		req.Amount = &paypal.Money{
+			Currency: strings.ToUpper(currency),
+			Value:    fmt.Sprintf("%.2f", float64(amount)/100.0),
+		}
+	}
+	if _, err := client.RefundCapture(context.Background(), orderRef, req); err != nil {
+		return fmt.Errorf("paypal: refund failed: %w", err)
+	}
+	return nil
 }
 
 // VerifyWebhook verifies a PayPal webhook notification and parses the event.
