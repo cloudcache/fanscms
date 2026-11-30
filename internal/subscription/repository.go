@@ -71,6 +71,19 @@ func (r *Repository) FindOrderByOrderNo(orderNo string) (*Order, error) {
 }
 
 // FindPendingOrderByUserAndProduct checks if a user already has a pending order for a product.
+// FindOrderByTradeNo looks up an order by the provider transaction reference
+// (Stripe PaymentIntent for new orders, Checkout Session for legacy ones).
+func (r *Repository) FindOrderByTradeNo(tradeNo string) (*Order, error) {
+	if tradeNo == "" {
+		return nil, gorm.ErrRecordNotFound
+	}
+	var order Order
+	if err := r.db.Where("payment_trade_no = ?", tradeNo).Order("id DESC").First(&order).Error; err != nil {
+		return nil, err
+	}
+	return &order, nil
+}
+
 func (r *Repository) FindPendingOrderByUserAndProduct(userID uint64, productID uint) (*Order, error) {
 	var order Order
 	err := r.db.Where("user_id = ? AND product_id = ? AND status = ?", userID, productID, "pending").

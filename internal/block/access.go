@@ -78,7 +78,7 @@ func hasActiveVisitorSubscription(db *gorm.DB, userID, tenantID uint64) bool {
 	if err := db.Raw(
 		`SELECT COUNT(*) FROM visitor_subscriptions
 		 WHERE user_id = ? AND tenant_id = ? AND status IN ('active','trialing','grace_period')
-		 AND (expires_at IS NULL OR expires_at > ?)`,
+		 AND (status = 'grace_period' OR expires_at IS NULL OR expires_at > ?)`,
 		userID, tenantID, time.Now(),
 	).Scan(&count).Error; err != nil {
 		return false

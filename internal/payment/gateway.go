@@ -10,6 +10,10 @@ type Gateway interface {
 	VerifyWebhook(payload []byte, signature string) (*WebhookEvent, error)
 	// Name returns the gateway name (e.g. "stripe", "paypal").
 	Name() string
+	// Refund reverses a settled payment. orderRef is the provider reference stored
+	// on the order (Stripe Checkout Session or PaymentIntent id). amount is in the
+	// smallest currency unit.
+	Refund(orderRef string, amount int64, currency string) error
 }
 
 // CheckoutParams holds the parameters for creating a checkout session.

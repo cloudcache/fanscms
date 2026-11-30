@@ -94,10 +94,10 @@ func (s *Service) ListTransactions(ctx context.Context, userID uint64, txType st
 // CreditRequest is the payload for crediting ling to a user's wallet.
 type CreditRequest struct {
 	UserID  uint64
-	Amount  uint64  // ling units; must be > 0
-	Type    string  // TxTypeRecharge | TxTypeReward | TxTypeRefund
-	RefType string  // e.g. RefTypeRechargeOrder
-	RefID   uint64  // linked row id
+	Amount  uint64 // ling units; must be > 0
+	Type    string // TxTypeRecharge | TxTypeReward | TxTypeRefund
+	RefType string // e.g. RefTypeRechargeOrder
+	RefID   uint64 // linked row id
 	Remark  string
 }
 
@@ -654,4 +654,66 @@ func (s *Service) GetOrCreateEarnings(ctx context.Context, tenantID, creatorID u
 		return nil, err
 	}
 	return &e, nil
+}
+
+// ReverseOrderEarnings claws back creator earnings when a fiat order is refunded
+// or charged back. Idempotent by (type=refund, ref_type=order_refund, ref_id=orderID).
+func (s *Service) ReverseOrderEarnings(tx *gorm.DB, orderID uint64) error {
+	if tx == nil || orderID == 0 {
+		return nil
+	}
+	const refundRefType = "order_refund"
+	var already int64
+	if err := tx.Model(&EarningRecord{}).
+		Where("type = ? AND ref_type = ? AND ref_id = ?", EarningTypeRefund, refundRefType, orderID).
+		Count(&already).Error; err != nil {
+		return err
+	}
+	if already > 0 {
+		return nil
+	}
+
+	var rec EarningRecord
+	if err := tx.Where("ref_type = ? AND ref_id = ?", RefTypeFiatOrder, orderID).Order("id DESC").First(&rec).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil // no earnings to reverse
+		}
+		return err
+	}
+
+	var earn CreatorEarnings
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ?", rec.TenantID).First(&earn).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
+	}
+	if earn.AvailableLing >= rec.NetLing {
+		earn.AvailableLing -= rec.NetLing
+	} else {
+		earn.AvailableLing = 0
+	}
+	if earn.TotalEarnedLing >= rec.NetLing {
+		earn.TotalEarnedLing -= rec.NetLing
+	} else {
+		earn.TotalEarnedLing = 0
+	}
+	earn.UpdatedAt = time.Now()
+	if err := tx.Save(&earn).Error; err != nil {
+		return err
+	}
+
+	rt := refundRefType
+	rid := orderID
+	zero := uint64(0)
+	return tx.Create(&EarningRecord{
+		TenantID:  rec.TenantID,
+		CreatorID: rec.CreatorID,
+		Type:      EarningTypeRefund,
+		GrossLing: zero,
+		FeeLing:   zero,
+		NetLing:   zero,
+		RefType:   &rt,
+		RefID:     &rid,
+	}).Error
 }

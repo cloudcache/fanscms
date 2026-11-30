@@ -462,6 +462,7 @@ func main() {
 	// Credit creator earnings for fiat (gateway) sales — the Ling path credits at
 	// purchase time; the fiat webhook path must credit on activation (J1).
 	subscriptionService.SetEarningsCreditor(walletService)
+	subscriptionService.SetEarningsReverser(walletService)
 
 	// Wire wallet service into purchase and tenant handlers (P3: ling deduction).
 	purchaseHandler.SetWalletService(walletService)
@@ -746,8 +747,9 @@ func main() {
 							COALESCE(vp.tier_level, 0) AS tier_level
 						FROM visitor_subscriptions vs
 						LEFT JOIN visitor_plans vp ON vp.id = vs.plan_id
-						WHERE vs.tenant_id = ? AND vs.user_id = ? AND vs.status = 'active'
-						  AND (vs.expires_at IS NULL OR vs.expires_at > NOW())
+						WHERE vs.tenant_id = ? AND vs.user_id = ?
+						  AND vs.status IN ('active','trialing','grace_period')
+						  AND (vs.status = 'grace_period' OR vs.expires_at IS NULL OR vs.expires_at > NOW())
 					`, tenantID, userID).Scan(&subscriptionRows)
 					snapshot.ActivePlanIDs = make(map[uint64]struct{}, len(subscriptionRows))
 					for _, row := range subscriptionRows {

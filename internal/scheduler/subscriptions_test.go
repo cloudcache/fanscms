@@ -23,20 +23,23 @@ func newSubsDB(t *testing.T) *gorm.DB {
 
 func TestExpireVisitorSubscriptions(t *testing.T) {
 	db := newSubsDB(t)
-	past := time.Now().Add(-time.Hour)
+	recent := time.Now().Add(-time.Hour)       // inside the grace window
+	old := time.Now().Add(-5 * 24 * time.Hour) // past grace → expired
 	future := time.Now().Add(time.Hour)
-	db.Exec(`INSERT INTO visitor_subscriptions (id,status,expires_at) VALUES (1,'active',?),(2,'active',?),(3,'active',NULL)`, past, future)
+	db.Exec(`INSERT INTO visitor_subscriptions (id,status,expires_at) VALUES (1,'active',?),(2,'active',?),(3,'active',NULL),(4,'trialing',?)`,
+		recent, old, old, future)
 
 	n, err := ExpireVisitorSubscriptions(db)(context.Background())
-	if err != nil || n != 1 {
-		t.Fatalf("want 1 expired, got %d err=%v", n, err)
+	if err != nil || n != 3 { // recent → grace_period; old + old trial → expired
+		t.Fatalf("want 3 affected, got %d err=%v", n, err)
 	}
-	var s1, s2, s3 string
+	var s1, s2, s3, s4 string
 	db.Raw(`SELECT status FROM visitor_subscriptions WHERE id=1`).Scan(&s1)
 	db.Raw(`SELECT status FROM visitor_subscriptions WHERE id=2`).Scan(&s2)
 	db.Raw(`SELECT status FROM visitor_subscriptions WHERE id=3`).Scan(&s3)
-	if s1 != "expired" || s2 != "active" || s3 != "active" {
-		t.Fatalf("statuses wrong: %s %s %s", s1, s2, s3)
+	db.Raw(`SELECT status FROM visitor_subscriptions WHERE id=4`).Scan(&s4)
+	if s1 != "grace_period" || s2 != "expired" || s3 != "active" || s4 != "expired" {
+		t.Fatalf("statuses wrong: %s %s %s %s", s1, s2, s3, s4)
 	}
 }
 

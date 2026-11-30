@@ -833,6 +833,39 @@ func (h *Handler) VisitorSubscribe(c *gin.Context) {
 		return
 	}
 
+	// Free trial: grant one trial per member per site (no charge), access until
+	// trial_ends_at; the scheduler expires leftover trials.
+	if vp.TrialDays > 0 {
+		// Only first-time members (no prior subscription history on this site)
+		// qualify for a trial.
+		var usedTrials int64
+		h.db.Model(&plangate.VisitorSubscription{}).
+			Where("tenant_id = ? AND user_id = ?", t.ID, userID).
+			Count(&usedTrials)
+		if usedTrials == 0 {
+			trialEnd := now.AddDate(0, 0, int(vp.TrialDays))
+			sub := plangate.VisitorSubscription{
+				TenantID:    t.ID,
+				UserID:      userID,
+				PlanID:      vp.ID,
+				Status:      "trialing",
+				StartedAt:   now,
+				TrialEndsAt: &trialEnd,
+				ExpiresAt:   &trialEnd,
+			}
+			if err := h.db.Create(&sub).Error; err != nil {
+				response.InternalError(c, "创建试用订阅失败")
+				return
+			}
+			response.Success(c, gin.H{
+				"subscription": sub,
+				"trial":        true,
+				"message":      "已开始免费试用",
+			})
+			return
+		}
+	}
+
 	// ── Ling payment path ─────────────────────────────────────────────────────
 	// Attempt ling deduction when: walletSvc is set, global flag is on,
 	// and this tenant has NOT opted out.
@@ -1095,18 +1128,66 @@ func (h *Handler) VisitorCancelSubscription(c *gin.Context) {
 		return
 	}
 
-	if sub.Status != "active" && sub.Status != "trialing" {
+	if sub.Status != "active" && sub.Status != "trialing" && sub.Status != "grace_period" {
 		response.BadRequest(c, "当前订阅状态无法取消")
 		return
 	}
 
 	now := time.Now()
-	h.db.Model(&sub).Updates(map[string]interface{}{
-		"status":      "canceled",
-		"canceled_at": now,
-	})
+	// Ghost-like cancellation: keep access until the paid period ends. Only when
+	// there is no remaining paid time (free/lifetime or already elapsed) cancel
+	// immediately.
+	if sub.ExpiresAt == nil || !sub.ExpiresAt.After(now) {
+		h.db.Model(&sub).Updates(map[string]interface{}{
+			"status":               "canceled",
+			"cancel_at_period_end": false,
+			"canceled_at":          now,
+		})
+		response.Success(c, gin.H{"message": "订阅已取消"})
+		return
+	}
 
-	response.Success(c, gin.H{"message": "订阅已取消"})
+	h.db.Model(&sub).Updates(map[string]interface{}{
+		"cancel_at_period_end": true,
+	})
+	response.Success(c, gin.H{
+		"message":              "已设置在当前周期结束后取消，到期前仍可正常访问",
+		"cancel_at_period_end": true,
+		"expires_at":           sub.ExpiresAt,
+	})
+}
+
+// VisitorResumeSubscription reverses a pending period-end cancellation.
+func (h *Handler) VisitorResumeSubscription(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "请先登录")
+		return
+	}
+	subID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		response.BadRequest(c, "无效的订阅 ID")
+		return
+	}
+	var sub plangate.VisitorSubscription
+	if err := h.db.Where("id = ? AND user_id = ?", subID, userID).First(&sub).Error; err != nil {
+		response.NotFound(c, "订阅不存在")
+		return
+	}
+	if !sub.CancelAtPeriodEnd {
+		response.BadRequest(c, "该订阅未设置到期取消")
+		return
+	}
+	if sub.Status != "active" && sub.Status != "trialing" && sub.Status != "grace_period" {
+		response.BadRequest(c, "当前订阅状态无法恢复")
+		return
+	}
+	if sub.ExpiresAt != nil && !sub.ExpiresAt.After(time.Now()) {
+		response.BadRequest(c, "订阅已到期，请重新订阅")
+		return
+	}
+	h.db.Model(&sub).Update("cancel_at_period_end", false)
+	response.Success(c, gin.H{"message": "已恢复订阅自动续期（到期前有效）", "cancel_at_period_end": false})
 }
 
 // ═══════════════════════════ Creator: Payment Settings ═══════════════════════════

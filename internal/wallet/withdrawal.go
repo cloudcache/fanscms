@@ -53,6 +53,9 @@ func (h *Handler) RegisterWithdrawalRoutes(creatorGroup, adminGroup *gin.RouterG
 	review := middleware.RequireAdminCapability("admin.action.withdrawal.review")
 	adminGroup.PUT("/withdrawals/:id/approve", review, h.AdminApproveWithdrawal)
 	adminGroup.PUT("/withdrawals/:id/reject", review, h.AdminRejectWithdrawal)
+	// Confirm the actual payout (bank/Stripe/…) and attach a reference. Only this
+	// step finalizes the frozen balance; approving alone does not move money.
+	adminGroup.PUT("/withdrawals/:id/mark-paid", review, h.AdminMarkWithdrawalPaid)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -147,16 +150,16 @@ func (h *Handler) CreateWithdrawal(c *gin.Context) {
 	autoApprove := !cfg.WithdrawalRequireApproval &&
 		(cfg.WithdrawalAutoThreshold == 0 || req.LingAmount <= cfg.WithdrawalAutoThreshold)
 	if autoApprove {
-		if _, err := h.svc.FinalizeWithdrawal(c.Request.Context(), tenantID, req.LingAmount); err == nil {
-			now := time.Now()
-			h.db.Model(&wr).Updates(map[string]interface{}{
-				"status":       WithdrawalStatusCompleted,
-				"auto_approved": true,
-				"processed_at": now,
-			})
-			wr.Status = WithdrawalStatusCompleted
-			wr.AutoApproved = true
-		}
+		// Auto-approval only moves the request to "processing"; the earnings stay
+		// frozen until an operator confirms the payout via mark-paid.
+		now := time.Now()
+		h.db.Model(&wr).Updates(map[string]interface{}{
+			"status":        WithdrawalStatusProcessing,
+			"auto_approved": true,
+			"processed_at":  now,
+		})
+		wr.Status = WithdrawalStatusProcessing
+		wr.AutoApproved = true
 	}
 
 	c.JSON(http.StatusCreated, response.Response{
@@ -270,22 +273,79 @@ func (h *Handler) AdminApproveWithdrawal(c *gin.Context) {
 		return
 	}
 
-	// Finalize: move frozen ling to withdrawn total.
+	// Approval marks the request processing; the earnings remain frozen until an
+	// operator records the actual payout (mark-paid).
+	now := time.Now()
+	h.db.Model(&wr).Updates(map[string]interface{}{
+		"status":       WithdrawalStatusProcessing,
+		"processed_by": adminUID,
+		"processed_at": now,
+	})
+	wr.Status = WithdrawalStatusProcessing
+	wr.ProcessedBy = &adminUID
+	wr.ProcessedAt = &now
+
+	response.Success(c, wr)
+}
+
+// AdminMarkWithdrawalPaid records the real payout and finalizes the frozen ling.
+// PUT /admin/withdrawals/:id/mark-paid
+func (h *Handler) AdminMarkWithdrawalPaid(c *gin.Context) {
+	adminUID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || id == 0 {
+		response.BadRequest(c, "无效的提现申请 ID")
+		return
+	}
+	var req struct {
+		PayoutReference string `json:"payout_reference" binding:"required,max=255"`
+		PayoutProof     string `json:"payout_proof" binding:"max=1024"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	var wr WithdrawalRequest
+	if err := h.db.First(&wr, id).Error; err != nil {
+		response.NotFound(c, "提现申请不存在")
+		return
+	}
+	if wr.Status != WithdrawalStatusProcessing {
+		response.BadRequest(c, fmt.Sprintf("当前状态 %s 无法确认打款（需先审批为 processing）", wr.Status))
+		return
+	}
+
 	if _, err := h.svc.FinalizeWithdrawal(c.Request.Context(), wr.TenantID, wr.LingAmount); err != nil {
 		response.InternalError(c, "结算失败: "+err.Error())
 		return
 	}
 
 	now := time.Now()
-	h.db.Model(&wr).Updates(map[string]interface{}{
-		"status":       WithdrawalStatusCompleted,
-		"processed_by": adminUID,
-		"processed_at": now,
-	})
+	updates := map[string]interface{}{
+		"status":           WithdrawalStatusCompleted,
+		"processed_by":     adminUID,
+		"processed_at":     now,
+		"paid_at":          now,
+		"payout_reference": req.PayoutReference,
+	}
+	if req.PayoutProof != "" {
+		updates["payout_proof"] = req.PayoutProof
+	}
+	h.db.Model(&wr).Updates(updates)
+
 	wr.Status = WithdrawalStatusCompleted
 	wr.ProcessedBy = &adminUID
 	wr.ProcessedAt = &now
-
+	wr.PaidAt = &now
+	wr.PayoutReference = &req.PayoutReference
+	if req.PayoutProof != "" {
+		wr.PayoutProof = &req.PayoutProof
+	}
 	response.Success(c, wr)
 }
 
@@ -314,7 +374,7 @@ func (h *Handler) AdminRejectWithdrawal(c *gin.Context) {
 		response.NotFound(c, "提现申请不存在")
 		return
 	}
-	if wr.Status != WithdrawalStatusPending {
+	if wr.Status != WithdrawalStatusPending && wr.Status != WithdrawalStatusProcessing {
 		response.BadRequest(c, fmt.Sprintf("当前状态 %s 无法拒绝", wr.Status))
 		return
 	}

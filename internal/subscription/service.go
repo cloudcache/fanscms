@@ -113,6 +113,11 @@ type EarningsCreditor interface {
 	CreditOrderEarnings(tx *gorm.DB, tenantID, creatorID uint64, fiatCents int64, source string, orderID, payerUserID uint64) error
 }
 
+// EarningsReverser reverses creator earnings when an order is refunded/charged back.
+type EarningsReverser interface {
+	ReverseOrderEarnings(tx *gorm.DB, orderID uint64) error
+}
+
 // Service contains business logic for subscriptions, orders, and products.
 type Service struct {
 	db                *gorm.DB
@@ -121,6 +126,7 @@ type Service struct {
 	registry          *payment.Registry
 	rechargeProcessor RechargeProcessor
 	earningsCreditor  EarningsCreditor
+	earningsReverser  EarningsReverser
 }
 
 // NewService creates a new subscription Service.
@@ -141,6 +147,11 @@ func (s *Service) SetRechargeProcessor(p RechargeProcessor) {
 // SetEarningsCreditor installs the creator-earnings crediting hook (fiat path).
 func (s *Service) SetEarningsCreditor(c EarningsCreditor) {
 	s.earningsCreditor = c
+}
+
+// SetEarningsReverser installs the creator-earnings reversal hook (refunds).
+func (s *Service) SetEarningsReverser(r EarningsReverser) {
+	s.earningsReverser = r
 }
 
 // ---- Product operations ----
@@ -894,4 +905,145 @@ func isValidOrderTransition(from, to string) bool {
 		}
 	}
 	return false
+}
+
+// RefundOrder refunds a paid order through its original gateway and then reverses
+// the entitlement + creator earnings. Idempotent for already-refunded orders.
+func (s *Service) RefundOrder(ctx context.Context, orderNo string) error {
+	order, err := s.repo.FindOrderByOrderNo(orderNo)
+	if err != nil {
+		return ErrOrderNotFound
+	}
+	if order.Status == "refunded" {
+		return nil
+	}
+	if order.Status != "paid" {
+		return ErrInvalidTransition
+	}
+	gw, err := s.refundGatewayFor(order)
+	if err != nil {
+		return err
+	}
+	if order.PaymentTradeNo == nil || strings.TrimSpace(*order.PaymentTradeNo) == "" {
+		return fmt.Errorf("order %s has no payment reference to refund", order.OrderNo)
+	}
+	if err := gw.Refund(*order.PaymentTradeNo, order.Amount, order.Currency); err != nil {
+		return err
+	}
+	return s.applyRefund(ctx, order)
+}
+
+// ApplyRefundByTradeNo reverses a refund/chargeback webhook that carries only the
+// provider payment reference (no order_no).
+func (s *Service) ApplyRefundByTradeNo(ctx context.Context, tradeNo string) error {
+	order, err := s.repo.FindOrderByTradeNo(tradeNo)
+	if err != nil {
+		return ErrOrderNotFound
+	}
+	return s.applyRefund(ctx, order)
+}
+
+// ApplyRefund reverses an order's entitlement and earnings without calling the
+// gateway (used by admin-initiated refunds after Refund(), and by refund webhooks).
+func (s *Service) ApplyRefund(ctx context.Context, orderNo string) error {
+	order, err := s.repo.FindOrderByOrderNo(orderNo)
+	if err != nil {
+		return ErrOrderNotFound
+	}
+	return s.applyRefund(ctx, order)
+}
+
+func (s *Service) refundGatewayFor(order *Order) (payment.Gateway, error) {
+	if s.registry == nil {
+		return nil, ErrGatewayNotConfigured
+	}
+	channel := ""
+	if order.PaymentChannel != nil {
+		channel = strings.TrimSpace(*order.PaymentChannel)
+	}
+	if channel == "" {
+		return nil, ErrGatewayNotConfigured
+	}
+	if orderGatewayScope(order) == "creator" && order.TenantID != nil && *order.TenantID > 0 {
+		return s.registry.GetCreatorGateway(*order.TenantID, channel)
+	}
+	return s.registry.GetPlatformGateway(channel)
+}
+
+func (s *Service) applyRefund(ctx context.Context, order *Order) error {
+	if order == nil {
+		return ErrOrderNotFound
+	}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var locked Order
+		q := tx
+		if tx.Dialector.Name() == "mysql" {
+			q = tx.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		if err := q.Where("id = ?", order.ID).First(&locked).Error; err != nil {
+			return ErrOrderNotFound
+		}
+		if locked.Status == "refunded" {
+			return nil // idempotent
+		}
+		if locked.Status != "paid" {
+			return ErrInvalidTransition
+		}
+		now := time.Now()
+		if err := tx.Model(&Order{}).Where("id = ?", locked.ID).Updates(map[string]interface{}{
+			"status":      "refunded",
+			"refunded_at": now,
+		}).Error; err != nil {
+			return err
+		}
+
+		var extra struct {
+			PlanID     uint   `json:"plan_id"`
+			TenantID   uint64 `json:"tenant_id"`
+			PurchaseID uint64 `json:"purchase_id"`
+		}
+		if locked.Extra != nil && *locked.Extra != "" {
+			_ = json.Unmarshal([]byte(*locked.Extra), &extra)
+		}
+		tenantID := extra.TenantID
+		if tenantID == 0 && locked.TenantID != nil {
+			tenantID = *locked.TenantID
+		}
+
+		switch s.getOrderSource(&locked) {
+		case "visitor_plan":
+			if err := tx.Exec(
+				`UPDATE visitor_subscriptions SET status = 'canceled', cancel_at_period_end = FALSE, canceled_at = ?, expires_at = ? WHERE order_id = ?`,
+				now, now, locked.ID,
+			).Error; err != nil {
+				return err
+			}
+		case "content_purchase":
+			if err := tx.Exec(`UPDATE content_purchases SET status = 'refunded' WHERE order_id = ?`, locked.ID).Error; err != nil {
+				return err
+			}
+		case "creator_plan":
+			if err := tx.Exec(`UPDATE creator_plan_subscriptions SET status = 'canceled', canceled_at = ? WHERE order_id = ?`, now, locked.ID).Error; err != nil {
+				return err
+			}
+			if tenantID > 0 && extra.PlanID > 0 {
+				if err := tx.Exec(
+					`UPDATE tenants SET plan = 'free', plan_id = NULL, plan_expires_at = NULL
+					 WHERE id = ? AND plan_id = ? AND deleted_at IS NULL`,
+					tenantID, extra.PlanID,
+				).Error; err != nil {
+					return err
+				}
+			}
+		case "recharge":
+			return fmt.Errorf("recharge refunds must be handled by the wallet service")
+		}
+
+		if s.earningsReverser != nil {
+			if err := s.earningsReverser.ReverseOrderEarnings(tx, locked.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

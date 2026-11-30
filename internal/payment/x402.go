@@ -50,9 +50,9 @@ type X402Gateway struct {
 // X402Config holds configuration for the x402 gateway.
 type X402Config struct {
 	RecipientAddress string `json:"recipient_address" yaml:"recipient_address"`
-	Chain            string `json:"chain" yaml:"chain"`                         // "base", "ethereum", "base-sepolia"
-	FacilitatorURL   string `json:"facilitator_url" yaml:"facilitator_url"`     // optional
-	VerifyEndpoint   string `json:"verify_endpoint" yaml:"verify_endpoint"`     // optional
+	Chain            string `json:"chain" yaml:"chain"`                     // "base", "ethereum", "base-sepolia"
+	FacilitatorURL   string `json:"facilitator_url" yaml:"facilitator_url"` // optional
+	VerifyEndpoint   string `json:"verify_endpoint" yaml:"verify_endpoint"` // optional
 }
 
 // NewX402Gateway creates a new x402 payment gateway.
@@ -89,12 +89,12 @@ func (g *X402Gateway) CreateCheckoutSession(params *CheckoutParams) (*CheckoutRe
 		"x402Version": 1,
 		"accepts": []map[string]interface{}{
 			{
-				"scheme":   "exact",
-				"network":  g.Chain,
+				"scheme":            "exact",
+				"network":           g.Chain,
 				"maxAmountRequired": params.Amount, // in smallest unit (wei for ETH, satoshi for BTC)
-				"resource": params.OrderNo,
-				"description": params.ProductName,
-				"payTo":    g.RecipientAddress,
+				"resource":          params.OrderNo,
+				"description":       params.ProductName,
+				"payTo":             g.RecipientAddress,
 				"extra": map[string]string{
 					"order_no": params.OrderNo,
 					"currency": params.Currency,
@@ -116,6 +116,12 @@ func (g *X402Gateway) CreateCheckoutSession(params *CheckoutParams) (*CheckoutRe
 		// ProviderRef contains the full x402 payment requirement JSON
 		// Frontend parses this and presents wallet payment UI
 	}, nil
+}
+
+// Refund is not implemented for this gateway yet. Returning an error keeps the
+// caller from marking an order refunded without an actual reversal.
+func (g *X402Gateway) Refund(orderRef string, amount int64, currency string) error {
+	return fmt.Errorf("x402gateway: refunds are not supported yet")
 }
 
 // VerifyWebhook verifies an x402 payment proof.

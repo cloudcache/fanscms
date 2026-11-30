@@ -13,6 +13,7 @@ import (
 	"cms/internal/payment"
 	"cms/internal/plangate"
 	"cms/internal/wallet"
+	"cms/pkg/contentpolicy"
 	"cms/pkg/middleware"
 	"cms/pkg/response"
 
@@ -81,8 +82,8 @@ func (h *Handler) RegisterRoutes(creatorGroup, authedGroup, publicGroup *gin.Rou
 
 // UpdatePricingRequest is the payload for updating content single-purchase price.
 type UpdatePricingRequest struct {
-	SinglePrice    *int64   `json:"single_price"`    // nil clears the price; minor units (cents/分)
-	SingleCurrency string   `json:"single_currency"` // default: CNY
+	SinglePrice    *int64 `json:"single_price"`    // nil clears the price; minor units (cents/分)
+	SingleCurrency string `json:"single_currency"` // default: CNY
 }
 
 // CreatorUpdatePricing lets a creator set or clear the one-time purchase price for a content.
@@ -181,12 +182,12 @@ func (h *Handler) GetPrice(c *gin.Context) {
 	}
 
 	var result struct {
-		ID             uint64   `gorm:"column:id"`
+		ID             uint64 `gorm:"column:id"`
 		SinglePrice    *int64 `gorm:"column:single_price"`
-		SingleCurrency string   `gorm:"column:single_currency"`
+		SingleCurrency string `gorm:"column:single_currency"`
 	}
 	if err := h.db.Raw(
-		`SELECT id, single_price, single_currency FROM contents
+		`SELECT id, single_price, single_currency, status, visibility, scheduled_at, expired_at FROM contents
 		  WHERE (uuid = ? OR id = ?) AND tenant_id = ? AND deleted_at IS NULL`,
 		contentIDStr, contentIDStr, tenantID,
 	).Scan(&result).Error; err != nil || result.ID == 0 {
@@ -229,15 +230,23 @@ func (h *Handler) Purchase(c *gin.Context) {
 
 	// Resolve content
 	var content struct {
-		ID             uint64   `gorm:"column:id"`
-		SinglePrice    *int64 `gorm:"column:single_price"`
-		SingleCurrency string   `gorm:"column:single_currency"`
+		ID             uint64     `gorm:"column:id"`
+		SinglePrice    *int64     `gorm:"column:single_price"`
+		SingleCurrency string     `gorm:"column:single_currency"`
+		Status         string     `gorm:"column:status"`
+		Visibility     string     `gorm:"column:visibility"`
+		ScheduledAt    *time.Time `gorm:"column:scheduled_at"`
+		ExpiredAt      *time.Time `gorm:"column:expired_at"`
 	}
 	if err := h.db.Raw(
-		`SELECT id, single_price, single_currency FROM contents
-		  WHERE (uuid = ? OR CAST(id AS CHAR) = ?) AND tenant_id = ? AND deleted_at IS NULL`,
-		contentIDStr, contentIDStr, tenantID,
+		`SELECT id, single_price, single_currency, status, visibility, scheduled_at, expired_at FROM contents
+		  WHERE (uuid = ? OR CAST(id AS CHAR) = ? OR id = ?) AND tenant_id = ? AND deleted_at IS NULL`,
+		contentIDStr, contentIDStr, contentIDStr, tenantID,
 	).Scan(&content).Error; err != nil || content.ID == 0 {
+		response.NotFound(c, "内容不存在")
+		return
+	}
+	if !contentpolicy.Visible(content.Status, content.Visibility, false, content.ScheduledAt, content.ExpiredAt, time.Now()) {
 		response.NotFound(c, "内容不存在")
 		return
 	}
@@ -353,6 +362,19 @@ func (h *Handler) Purchase(c *gin.Context) {
 	}
 
 	// ── Gateway payment path (fallback / ling disabled) ────────────────────────
+	// Fail closed: without a configured, working gateway we must not create a
+	// dangling "pending_payment" purchase or report success to the buyer.
+	if h.registry == nil {
+		response.BadRequest(c, "支付网关未配置")
+		return
+	}
+	allowCustom := h.allowCustomPayment(c.Request.Context(), tenantID)
+	channel, gw, scope, gwErr := h.registry.ResolveSalesGateway(tenantID, allowCustom)
+	if gwErr != nil || gw == nil {
+		response.BadRequest(c, "支付网关未配置")
+		return
+	}
+
 	purchase := ContentPurchase{
 		TenantID:    tenantID,
 		ContentID:   content.ID,
@@ -363,10 +385,8 @@ func (h *Handler) Purchase(c *gin.Context) {
 		PurchasedAt: now,
 		CreatedAt:   now,
 	}
-
 	if err := h.db.Create(&purchase).Error; err != nil {
 		if isUniqueConstraintError(err) {
-			// Race condition: already purchased
 			response.Success(c, gin.H{"already_purchased": true})
 			return
 		}
@@ -374,98 +394,84 @@ func (h *Handler) Purchase(c *gin.Context) {
 		return
 	}
 
-	if h.registry != nil {
-		// Pick gateway by permission: creator's own gateway if their plan grants
-		// custom_payment (scope=creator → paid directly, no earnings credit), else the
-		// platform gateway (scope=platform → earnings credited). Scope is recorded on the
-		// order so the webhook verifies + credits against the correct gateway.
-		allowCustom := h.allowCustomPayment(c.Request.Context(), tenantID)
-		if channel, gw, scope, err := h.registry.ResolveSalesGateway(tenantID, allowCustom); err == nil && gw != nil {
-			orderNo := fmt.Sprintf("CPO-%s", strings.ReplaceAll(time.Now().Format("20060102150405.000"), ".", ""))
-			extraJSON, _ := json.Marshal(map[string]interface{}{
-				"source":        "content_purchase",
-				"tenant_id":     tenantID,
-				"content_id":    content.ID,
-				"purchase_id":   purchase.ID,
-				"content_slug":  contentIDStr,
-				"gateway_scope": scope,
-			})
-			extraStr := string(extraJSON)
+	orderNo := fmt.Sprintf("CPO-%s", strings.ReplaceAll(time.Now().Format("20060102150405.000"), ".", ""))
+	extraJSON, _ := json.Marshal(map[string]interface{}{
+		"source":        "content_purchase",
+		"tenant_id":     tenantID,
+		"content_id":    content.ID,
+		"purchase_id":   purchase.ID,
+		"content_slug":  contentIDStr,
+		"gateway_scope": scope,
+	})
+	extraStr := string(extraJSON)
 
-			type orderRow struct {
-				ID uint64 `gorm:"column:id"`
-			}
-			var order orderRow
-			if err := h.db.Exec(
-				`INSERT INTO orders (order_no, user_id, product_id, tenant_id, amount, currency, status, payment_channel, source, extra, created_at, updated_at)
-				 VALUES (?, ?, 0, ?, ?, ?, 'pending', ?, 'creator', ?, NOW(), NOW())`,
-				orderNo, userID, tenantID, purchase.Amount, purchase.Currency, channel, extraStr,
-			).Error; err == nil {
-				h.db.Raw(`SELECT id FROM orders WHERE order_no = ? LIMIT 1`, orderNo).Scan(&order)
-			}
+	type orderRow struct {
+		ID uint64 `gorm:"column:id"`
+	}
+	var order orderRow
+	if err := h.db.Exec(
+		`INSERT INTO orders (order_no, user_id, product_id, tenant_id, amount, currency, status, payment_channel, source, extra, created_at, updated_at)
+		 VALUES (?, ?, 0, ?, ?, ?, 'pending', ?, 'creator', ?, NOW(), NOW())`,
+		orderNo, userID, tenantID, purchase.Amount, purchase.Currency, channel, extraStr,
+	).Error; err != nil {
+		h.db.Delete(&purchase)
+		response.InternalError(c, "创建订单失败")
+		return
+	}
+	h.db.Raw(`SELECT id FROM orders WHERE order_no = ? LIMIT 1`, orderNo).Scan(&order)
+	if order.ID == 0 {
+		h.db.Delete(&purchase)
+		response.InternalError(c, "创建订单失败")
+		return
+	}
+	h.db.Model(&purchase).Updates(map[string]interface{}{
+		"order_id": order.ID,
+		"status":   "pending_payment",
+	})
 
-			if order.ID != 0 {
-				h.db.Model(&purchase).Updates(map[string]interface{}{
-					"order_id": order.ID,
-					"status":   "pending_payment",
-				})
-
-				successURL := purchaseReturnURL(c, purchase.ID, content.ID, c.Query("return_to"))
-				checkout, checkoutErr := gw.CreateCheckoutSession(&payment.CheckoutParams{
-					OrderNo:       orderNo,
-					Amount:        purchase.Amount, // already minor units (cents)
-					Currency:      purchase.Currency,
-					ProductName:   fmt.Sprintf("Content #%d", content.ID),
-					SuccessURL:    successURL,
-					CancelURL:     successURL,
-					CustomerEmail: "",
-					Metadata: map[string]string{
-						"source":      "content_purchase",
-						"tenant_id":   fmt.Sprintf("%d", tenantID),
-						"content_id":  fmt.Sprintf("%d", content.ID),
-						"purchase_id": fmt.Sprintf("%d", purchase.ID),
-					},
-				})
-				if checkoutErr == nil && checkout != nil {
-					if checkout.ProviderRef != "" {
-						var extra map[string]interface{}
-						if err := json.Unmarshal([]byte(extraStr), &extra); err == nil {
-							extra["provider_ref"] = checkout.ProviderRef
-							if raw, mErr := json.Marshal(extra); mErr == nil {
-								extraStr = string(raw)
-								h.db.Exec(`UPDATE orders SET extra = ? WHERE id = ?`, extraStr, order.ID)
-							}
-						}
-					}
-					c.JSON(http.StatusCreated, gin.H{
-						"code":    0,
-						"message": "success",
-						"data": gin.H{
-							"purchase_id":  purchase.ID,
-							"order_id":     order.ID,
-							"order_no":     orderNo,
-							"amount":       purchase.Amount,
-							"currency":     purchase.Currency,
-							"status":       "pending_payment",
-							"checkout_url": checkout.RedirectURL,
-						},
-					})
-					return
-				}
+	successURL := purchaseReturnURL(c, purchase.ID, content.ID, c.Query("return_to"))
+	checkout, checkoutErr := gw.CreateCheckoutSession(&payment.CheckoutParams{
+		OrderNo:       orderNo,
+		Amount:        purchase.Amount, // already minor units (cents)
+		Currency:      purchase.Currency,
+		ProductName:   fmt.Sprintf("Content #%d", content.ID),
+		SuccessURL:    successURL,
+		CancelURL:     successURL,
+		CustomerEmail: "",
+		Metadata: map[string]string{
+			"source":      "content_purchase",
+			"tenant_id":   fmt.Sprintf("%d", tenantID),
+			"content_id":  fmt.Sprintf("%d", content.ID),
+			"purchase_id": fmt.Sprintf("%d", purchase.ID),
+		},
+	})
+	if checkoutErr != nil || checkout == nil {
+		// Roll back so the buyer can retry cleanly.
+		h.db.Exec(`DELETE FROM orders WHERE id = ?`, order.ID)
+		h.db.Delete(&purchase)
+		response.InternalError(c, "创建支付会话失败")
+		return
+	}
+	if checkout.ProviderRef != "" {
+		var extra map[string]interface{}
+		if err := json.Unmarshal([]byte(extraStr), &extra); err == nil {
+			extra["provider_ref"] = checkout.ProviderRef
+			if raw, mErr := json.Marshal(extra); mErr == nil {
+				h.db.Exec(`UPDATE orders SET extra = ? WHERE id = ?`, string(raw), order.ID)
 			}
 		}
 	}
-
-	// Return purchase info with checkout URL placeholder
 	c.JSON(http.StatusCreated, gin.H{
 		"code":    0,
 		"message": "success",
 		"data": gin.H{
 			"purchase_id":  purchase.ID,
+			"order_id":     order.ID,
+			"order_no":     orderNo,
 			"amount":       purchase.Amount,
 			"currency":     purchase.Currency,
-			"status":       purchase.Status,
-			"checkout_url": "", // TODO: integrate with payment gateway
+			"status":       "pending_payment",
+			"checkout_url": checkout.RedirectURL,
 		},
 	})
 }

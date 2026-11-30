@@ -105,6 +105,7 @@ func (h *Handler) RegisterRoutes(
 		ag.POST("/site/:slug/subscribe", h.VisitorSubscribe)
 		ag.GET("/my-subscriptions", h.VisitorMySubscriptions)
 		ag.POST("/my-subscriptions/:id/cancel", h.VisitorCancelSubscription)
+		ag.POST("/my-subscriptions/:id/resume", h.VisitorResumeSubscription)
 	}
 
 	// --- Creator: Site Management ---

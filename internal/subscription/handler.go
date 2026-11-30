@@ -42,6 +42,9 @@ func (h *Handler) RegisterRoutes(public, authed, admin *gin.RouterGroup) {
 	admin.PUT("/subscription-products/:id", middleware.RequireRole("admin"), h.UpdateProduct)
 	admin.PUT("/subscription-products/:id/status", middleware.RequireRole("admin"), h.UpdateProductStatus)
 	admin.GET("/orders", middleware.RequireAdminCapability("admin.action.finance.read"), h.ListOrders)
+	// Refund a paid order: calls the original gateway, then revokes the entitlement
+	// and reverses creator earnings. Gated by the finance write capability.
+	admin.POST("/orders/:order_no/refund", middleware.RequireAdminCapability("admin.action.withdrawal.review"), h.AdminRefundOrder)
 }
 
 // RegisterWebhookRoutes registers webhook routes that do not require authentication.
@@ -337,6 +340,25 @@ func webhookProvider(c *gin.Context) string {
 
 // PaymentWebhook handles POST /webhooks/payment — for sales the PLATFORM processed
 // (gateway_scope=platform). Verified with the platform gateway secret.
+// AdminRefundOrder handles POST /admin/orders/:order_no/refund.
+func (h *Handler) AdminRefundOrder(c *gin.Context) {
+	orderNo := c.Param("order_no")
+	if err := h.svc.RefundOrder(c.Request.Context(), orderNo); err != nil {
+		switch {
+		case errors.Is(err, ErrOrderNotFound):
+			response.NotFound(c, "订单不存在")
+		case errors.Is(err, ErrInvalidTransition):
+			response.BadRequest(c, "只有已支付订单可以退款")
+		case errors.Is(err, ErrGatewayNotConfigured):
+			response.BadRequest(c, "支付网关未配置")
+		default:
+			response.InternalError(c, "退款失败: "+err.Error())
+		}
+		return
+	}
+	response.Success(c, gin.H{"order_no": orderNo, "status": "refunded"})
+}
+
 func (h *Handler) PaymentWebhook(c *gin.Context) {
 	body, err := c.GetRawData()
 	if err != nil {
@@ -411,6 +433,19 @@ func (h *Handler) processGatewayWebhook(c *gin.Context, gw payment.Gateway, prov
 	// Informational events (e.g. PayPal CHECKOUT.ORDER.APPROVED, which only triggers
 	// capture) carry no actionable status — acknowledge and stop.
 	if event.Status == "" {
+		response.Success(c, nil)
+		return
+	}
+	// Refund / chargeback: reverse entitlement by payment reference.
+	if event.Status == "refunded" {
+		if event.TradeNo == "" {
+			response.Success(c, nil)
+			return
+		}
+		if err := h.svc.ApplyRefundByTradeNo(c.Request.Context(), event.TradeNo); err != nil && !errors.Is(err, ErrOrderNotFound) {
+			response.InternalError(c, "处理退款回调失败")
+			return
+		}
 		response.Success(c, nil)
 		return
 	}

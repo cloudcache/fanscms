@@ -7,6 +7,7 @@ import (
 
 	stripe "github.com/stripe/stripe-go/v82"
 	"github.com/stripe/stripe-go/v82/checkout/session"
+	"github.com/stripe/stripe-go/v82/refund"
 	"github.com/stripe/stripe-go/v82/webhook"
 )
 
@@ -84,6 +85,31 @@ func (g *StripeGateway) CreateCheckoutSession(params *CheckoutParams) (*Checkout
 	}, nil
 }
 
+// Refund refunds a Checkout Session/PaymentIntent. orderRef may be either a
+// Checkout Session id or a PaymentIntent id (newer orders store the latter).
+func (g *StripeGateway) Refund(orderRef string, amount int64, currency string) error {
+	if g.SecretKey == "" {
+		return fmt.Errorf("stripe: secret key not configured")
+	}
+	if strings.TrimSpace(orderRef) == "" {
+		return fmt.Errorf("stripe: missing payment reference")
+	}
+	client := session.Client{B: stripe.GetBackend(stripe.APIBackend), Key: g.SecretKey}
+	paymentIntent := orderRef
+	if sess, err := client.Get(orderRef, nil); err == nil && sess.PaymentIntent != nil && sess.PaymentIntent.ID != "" {
+		paymentIntent = sess.PaymentIntent.ID
+	}
+	params := &stripe.RefundParams{PaymentIntent: stripe.String(paymentIntent)}
+	if amount > 0 {
+		params.Amount = stripe.Int64(amount)
+	}
+	refundClient := refund.Client{B: stripe.GetBackend(stripe.APIBackend), Key: g.SecretKey}
+	if _, err := refundClient.New(params); err != nil {
+		return fmt.Errorf("stripe: refund failed: %w", err)
+	}
+	return nil
+}
+
 // VerifyWebhook verifies a Stripe webhook signature and parses the event.
 func (g *StripeGateway) VerifyWebhook(payload []byte, signature string) (*WebhookEvent, error) {
 	if g.WebhookSecret == "" {
@@ -110,6 +136,9 @@ func (g *StripeGateway) VerifyWebhook(payload []byte, signature string) (*Webhoo
 		var sess stripe.CheckoutSession
 		if err := json.Unmarshal(event.Data.Raw, &sess); err == nil {
 			result.TradeNo = sess.ID
+			if sess.PaymentIntent != nil && sess.PaymentIntent.ID != "" {
+				result.TradeNo = sess.PaymentIntent.ID
+			}
 			result.OrderNo = sess.ClientReferenceID
 			if sess.Metadata != nil {
 				if orderNo, ok := sess.Metadata["order_no"]; ok {
@@ -124,6 +153,22 @@ func (g *StripeGateway) VerifyWebhook(payload []byte, signature string) (*Webhoo
 			} else {
 				result.Status = "failed"
 			}
+		}
+	}
+
+	// Refund / chargeback: reverse the entitlement. The order is matched by the
+	// stored payment reference (PaymentIntent id for new orders).
+	if event.Type == "charge.refunded" || event.Type == "charge.dispute.created" {
+		result.Status = "refunded"
+		if pi, ok := raw["payment_intent"].(string); ok {
+			result.TradeNo = pi
+		} else if charge, ok := raw["charge"].(map[string]interface{}); ok {
+			if pi, ok := charge["payment_intent"].(string); ok {
+				result.TradeNo = pi
+			}
+		}
+		if amt, ok := raw["amount_refunded"].(float64); ok {
+			result.AmountMinor = int64(amt)
 		}
 	}
 

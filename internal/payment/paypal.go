@@ -123,6 +123,12 @@ func (g *PayPalGateway) CreateCheckoutSession(params *CheckoutParams) (*Checkout
 	}, nil
 }
 
+// Refund is not implemented for this gateway yet. Returning an error keeps the
+// caller from marking an order refunded without an actual reversal.
+func (g *PayPalGateway) Refund(orderRef string, amount int64, currency string) error {
+	return fmt.Errorf("paypalgateway: refunds are not supported yet")
+}
+
 // VerifyWebhook verifies a PayPal webhook notification and parses the event.
 // PayPal webhook signature verification requires calling PayPal's API.
 // For simplicity, we parse the event data and rely on HTTPS + webhook ID verification.

@@ -204,6 +204,8 @@ func schemaAlreadyPresent(db *gorm.DB, name string) bool {
 		return db.Migrator().HasIndex("content_versions", "uk_content_versions_content_version")
 	case strings.HasPrefix(name, "043_content_version_snapshot"):
 		return db.Migrator().HasColumn("content_versions", "snapshot_json")
+	case strings.HasPrefix(name, "044_membership_lifecycle"):
+		return db.Migrator().HasColumn("visitor_subscriptions", "cancel_at_period_end")
 	}
 	return false
 }
