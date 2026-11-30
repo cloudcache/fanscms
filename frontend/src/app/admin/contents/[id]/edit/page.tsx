@@ -157,6 +157,7 @@ export default function EditContentPage() {
   const [metaSaving, setMetaSaving] = useState(false);
   const autoSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastSavedMarkdown = useRef('');
+  const latestMarkdown = useRef('');
   const [locatePattern, setLocatePattern] = useState('');
   const heroRef = useRef<HTMLDivElement | null>(null);
   const tocRef = useRef<HTMLDivElement | null>(null);
@@ -173,8 +174,8 @@ export default function EditContentPage() {
         const [contentRes, markdownRes, catRes, tagRes] = await Promise.all([
           api.adminGetContent(id) as Promise<ApiResponse<Content>>,
           api.adminGetMarkdown(id) as Promise<ApiResponse<{ content: string }>>,
-          api.getCategories() as Promise<ApiResponse<Category[]>>,
-          api.getTags() as Promise<ApiResponse<Tag[]>>,
+          api.adminGetCategories() as Promise<ApiResponse<Category[]>>,
+          api.adminGetTags() as Promise<ApiResponse<Tag[]>>,
         ]);
 
         if (cancelled) return;
@@ -190,8 +191,8 @@ export default function EditContentPage() {
         const meta = parseJSONValue<Record<string, unknown>>(c.meta_json, {});
         setShowTOCEnabled(Boolean(meta?.show_toc));
         setLayout(c.layout || '');
-        setCategoryIds(c.categories?.map((cat) => cat.id) || []);
-        setTagIds(c.tags?.map((tag) => tag.id) || []);
+        setCategoryIds(c.category_ids || []);
+        setTagIds(c.tag_ids || []);
         if (c.single_price != null) setSinglePrice(String(centsToYuan(c.single_price)));
         if (c.single_currency) setSingleCurrency(c.single_currency);
 
@@ -244,11 +245,14 @@ export default function EditContentPage() {
       setSaveStatus('unsaved');
       if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
       autoSaveTimer.current = setTimeout(async () => {
+        const snapshot = latestMarkdown.current;
         setSaveStatus('saving');
         try {
-          await api.adminSaveMarkdown(id, markdown, true);
-          lastSavedMarkdown.current = markdown;
-          setSaveStatus('saved');
+          await api.adminSaveMarkdown(id, snapshot, true);
+          if (latestMarkdown.current === snapshot) {
+            lastSavedMarkdown.current = snapshot;
+            setSaveStatus('saved');
+          }
         } catch {
           setSaveStatus('unsaved');
         }
@@ -259,12 +263,29 @@ export default function EditContentPage() {
     };
   }, [markdown, id]);
 
+  // Track newest buffer + warn on unsaved navigation.
+  useEffect(() => {
+    latestMarkdown.current = markdown;
+  }, [markdown]);
+  useEffect(() => {
+    const handler = (e: BeforeUnloadEvent) => {
+      if (markdown !== lastSavedMarkdown.current) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', handler);
+    return () => window.removeEventListener('beforeunload', handler);
+  }, [markdown]);
+
   // Manual save (creates version)
   const handleManualSave = useCallback(async () => {
+    if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
+    const snapshot = latestMarkdown.current;
     setSaveStatus('saving');
     try {
-      await api.adminSaveMarkdown(id, markdown, false);
-      lastSavedMarkdown.current = markdown;
+      await api.adminSaveMarkdown(id, snapshot, false);
+      lastSavedMarkdown.current = snapshot;
       setSaveStatus('saved');
       setSaveError(null);
       if (showVersions || inspectorTab === 'history') loadVersions();
@@ -310,6 +331,9 @@ export default function EditContentPage() {
     try {
       const price = singlePrice.trim() === '' ? null : yuanToCents(singlePrice);
       await api.creatorUpdateContentPricing(id, price, singleCurrency);
+      const res = (await api.adminGetContent(id)) as ApiResponse<Content>;
+      setContent(res.data);
+      setVisibility(res.data.visibility || 'public');
       setPriceSaved(true);
       setTimeout(() => setPriceSaved(false), 2000);
     } catch (err) {
@@ -322,6 +346,10 @@ export default function EditContentPage() {
   // Status change
   const handleStatusChange = async (newStatus: string) => {
     try {
+      if (latestMarkdown.current !== lastSavedMarkdown.current) {
+        await api.adminSaveMarkdown(id, latestMarkdown.current, false);
+        lastSavedMarkdown.current = latestMarkdown.current;
+      }
       await api.adminUpdateStatus(id, newStatus);
       const res = (await api.adminGetContent(id)) as ApiResponse<Content>;
       setContent(res.data);

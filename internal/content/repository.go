@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
+
+	"cms/pkg/contentpolicy"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -70,8 +73,9 @@ func (r *ContentRepository) FindBySlug(slug string) (*Content, error) {
 // localhost Host header and therefore have no tenant context) can still resolve
 // the correct article title.
 func (r *ContentRepository) FindPublishedBySlug(slug string) (*Content, error) {
+	now := time.Now()
 	var content Content
-	err := r.db.Where("slug = ? AND status = 'published' AND deleted_at IS NULL", slug).
+	err := r.db.Where(contentpolicy.SQLPredicate(""), now, now).Where("slug = ?", slug).
 		First(&content).Error
 	if err != nil {
 		return nil, err
@@ -168,6 +172,20 @@ func lockedContentVersion(tx *gorm.DB, id uint64) (uint, error) {
 	return row.Version, nil
 }
 
+// FindByUUIDUnscoped retrieves a content (including soft-deleted) by UUID.
+func (r *ContentRepository) FindByUUIDUnscoped(uuid string) (*Content, error) {
+	var content Content
+	if err := r.db.Unscoped().Where("uuid = ?", uuid).First(&content).Error; err != nil {
+		return nil, err
+	}
+	return &content, nil
+}
+
+// Restore clears deleted_at on a soft-deleted content record.
+func (r *ContentRepository) Restore(id uint64) error {
+	return r.db.Unscoped().Model(&Content{}).Where("id = ?", id).Update("deleted_at", nil).Error
+}
+
 // SoftDelete performs a soft delete on a content record.
 func (r *ContentRepository) SoftDelete(id uint64) error {
 	return r.db.Delete(&Content{}, id).Error
@@ -228,9 +246,9 @@ func (r *ContentRepository) List(params ContentListParams) ([]Content, int64, er
 // Branch bundles (_index / index used as Hugo section metadata) are excluded
 // because they are structural records, not readable articles.
 func (r *ContentRepository) ListPublished(params PublishedContentListParams) ([]Content, int64, error) {
+	now := time.Now()
 	q := r.db.Model(&Content{}).
-		Where("contents.status = ?", "published").
-		Where("contents.visibility IN (?)", []string{"public", "login_required"}).
+		Where(contentpolicy.SQLPredicate("contents"), now, now).
 		// Exclude Hugo branch bundles: root-level (_index / index) and
 		// section-level (any/path/_index or any/path/index).
 		Where("contents.slug NOT IN ? AND contents.slug NOT LIKE ? AND contents.slug NOT LIKE ?",
@@ -359,6 +377,33 @@ func (r *ContentRepository) GetTagIDs(contentID uint64) ([]uint, error) {
 }
 
 // --- Version history ---
+
+// CreateWithVersion inserts content, its taxonomy relations and the initial
+// version in one transaction, so a mid-way failure does not leave orphan content.
+func (r *ContentRepository) CreateWithVersion(content *Content, catIDs, tagIDs []uint, ver *ContentVersion) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(content).Error; err != nil {
+			return err
+		}
+		for _, id := range catIDs {
+			if err := tx.Exec("INSERT INTO content_categories (content_id, category_id) VALUES (?, ?)", content.ID, id).Error; err != nil {
+				return err
+			}
+		}
+		for _, id := range tagIDs {
+			if err := tx.Exec("INSERT INTO content_tags (content_id, tag_id) VALUES (?, ?)", content.ID, id).Error; err != nil {
+				return err
+			}
+		}
+		if ver != nil {
+			ver.ContentID = content.ID
+			if err := tx.Create(ver).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
 
 // CreateVersion inserts a new content version record.
 func (r *ContentRepository) CreateVersion(version *ContentVersion) error {

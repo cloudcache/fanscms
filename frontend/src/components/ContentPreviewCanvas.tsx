@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Image as ImageIcon, List, Lock, DollarSign } from 'lucide-react';
 import { api } from '@/lib/api';
 import type { VisitorPlan, ApiResponse } from '@/types';
+import { sanitizeHtmlString } from '@/lib/sanitize';
 
 type FocusSurface = 'hero' | 'toc' | 'gate' | 'pricing' | 'markdown';
 
@@ -243,7 +244,7 @@ export default function ContentPreviewCanvas({
       >
         {bodyHtml ? (
           // Rendered by goldmark (server) — same engine as published Go SSG output.
-          <div className="prose prose-slate max-w-none" dangerouslySetInnerHTML={{ __html: bodyHtml }} />
+          <div className="prose prose-slate max-w-none" dangerouslySetInnerHTML={{ __html: sanitizeHtmlString(bodyHtml) }} />
         ) : (
           <p className="text-slate-400">点击左侧开始写正文。</p>
         )}

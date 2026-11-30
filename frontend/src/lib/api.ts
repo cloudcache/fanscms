@@ -186,6 +186,12 @@ class ApiClient {
     };
     const token = this.getToken();
     if (token) headers['Authorization'] = `Bearer ${token}`;
+    // Uploads (e.g. /media) resolve the tenant from the request; collaborators and
+    // admins must send the active site or the upload targets the wrong tenant.
+    if (typeof window !== 'undefined') {
+      const activeTenant = window.localStorage.getItem('active_tenant_id');
+      if (activeTenant) headers['X-Tenant-ID'] = activeTenant;
+    }
 
     const res = await fetch(`${API_BASE}${path}`, {
       method: 'POST',

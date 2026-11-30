@@ -7,10 +7,12 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"time"
 
 	"cms/internal/block"
 	"cms/internal/build"
 	"cms/internal/workspace"
+	"cms/pkg/contentpolicy"
 	"cms/pkg/middleware"
 	"cms/pkg/response"
 
@@ -222,6 +224,7 @@ func (h *ContentHandler) GetContent(c *gin.Context) {
 		response.Forbidden(c, "权限不足")
 		return
 	}
+	h.svc.AttachTaxonomy(content)
 
 	response.Success(c, content)
 }
@@ -543,7 +546,6 @@ func (h *ContentHandler) DeleteContent(c *gin.Context) {
 		return
 	}
 
-	wasPublished := content.Status == "published"
 	tenantID := content.TenantID
 	if !h.ensureWorkspaceEditable(c, tenantID) {
 		return
@@ -566,9 +568,10 @@ func (h *ContentHandler) DeleteContent(c *gin.Context) {
 		return
 	}
 
-	// Deleting a published page requires a rebuild so list/taxonomy pages no longer
-	// reference the removed content (and to clean up the single-page static file).
-	if wasPublished && h.buildPublisher != nil {
+	// Deleting any content that may have live output (published OR hidden/archived)
+	// requires a rebuild so lists/taxonomy/sitemap stop referencing it and the
+	// static file is removed. Base this on the tenant, not the just-changed status.
+	if tenantID > 0 && h.buildPublisher != nil {
 		var revisionID *uint64
 		if rev != nil {
 			revisionID = &rev.ID
@@ -577,6 +580,25 @@ func (h *ContentHandler) DeleteContent(c *gin.Context) {
 	}
 
 	response.Success(c, nil)
+}
+
+// RestoreContent handles POST /admin/contents/:id/restore.
+// Required role: admin+.
+func (h *ContentHandler) RestoreContent(c *gin.Context) {
+	uuid := c.Param("id")
+	content, err := h.svc.RestoreByUUID(uuid)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			response.NotFound(c, "内容不存在")
+			return
+		}
+		response.InternalError(c, "恢复内容失败")
+		return
+	}
+	if content.TenantID > 0 && h.buildPublisher != nil {
+		h.publishWorkspaceBuild(c, content.TenantID, "content_restore", nil, build.WithFullRebuild())
+	}
+	response.Success(c, content)
 }
 
 // BatchDeleteContent handles POST /admin/contents/batch/delete.
@@ -1062,8 +1084,9 @@ func (h *ContentHandler) PublicGetContent(c *gin.Context) {
 		return
 	}
 
-	// Only published content is accessible publicly.
-	if content.Status != "published" {
+	// Only publicly-visible content (published, not hidden, in schedule window,
+	// not expired) is accessible publicly. Unify with the static builder.
+	if !contentpolicy.Visible(content.Status, content.Visibility, content.DeletedAt.Valid, content.ScheduledAt, content.ExpiredAt, time.Now()) {
 		response.NotFound(c, "内容不存在")
 		return
 	}
@@ -1153,6 +1176,7 @@ func (h *ContentHandler) RegisterRoutes(admin *gin.RouterGroup, public *gin.Rout
 		adminContents.PUT("/:id", middleware.RequireRole("author"), h.UpdateContent)
 		adminContents.PUT("/:id/status", middleware.RequireRole("editor"), h.UpdateContentStatus)
 		adminContents.DELETE("/:id", middleware.RequireRole("admin"), h.DeleteContent)
+		adminContents.POST("/:id/restore", middleware.RequireRole("admin"), h.RestoreContent)
 		adminContents.GET("/:id/versions", middleware.RequireRole("editor"), h.ListVersions)
 		adminContents.POST("/:id/rollback", middleware.RequireRole("editor"), h.RollbackVersion)
 		adminContents.GET("/:id/preview", middleware.RequireRole("editor"), h.PreviewContent)

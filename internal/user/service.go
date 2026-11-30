@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"cms/internal/auth"
+	"cms/pkg/contentpolicy"
 	"cms/pkg/utils"
 
 	"gorm.io/gorm"
@@ -372,8 +373,10 @@ func (s *UserService) GetPublicContents(_ context.Context, username string, page
 	var contents []map[string]interface{}
 	var total int64
 
+	now := time.Now()
 	query := s.db.Table("contents").
-		Where("author_id = ? AND status = 'published'", user.ID)
+		Where("author_id = ?", user.ID).
+		Where(contentpolicy.SQLPredicate(""), now, now)
 
 	query.Count(&total)
 

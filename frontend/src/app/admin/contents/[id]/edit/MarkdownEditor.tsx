@@ -273,6 +273,10 @@ export default function MarkdownEditor({
 }: MarkdownEditorProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
+  const latestValueRef = useRef(value);
+  useEffect(() => {
+    latestValueRef.current = value;
+  }, [value]);
   const dragOverRef = useRef(false);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -641,15 +645,19 @@ export default function MarkdownEditor({
   const insertAtCursor = useCallback(
     (template: string) => {
       const textarea = textareaRef.current;
-      const pos = textarea ? textarea.selectionStart : value.length;
-      const newValue = value.substring(0, pos) + template + value.substring(pos);
+      // Use the latest buffer, not the value captured when an async upload started;
+      // otherwise typing during a slow upload would be overwritten on insert.
+      const current = latestValueRef.current;
+      const pos = textarea ? textarea.selectionStart : current.length;
+      const newValue = current.substring(0, pos) + template + current.substring(pos);
+      latestValueRef.current = newValue;
       onChange(newValue);
       requestAnimationFrame(() => {
         textarea?.focus();
         textarea?.setSelectionRange(pos + template.length, pos + template.length);
       });
     },
-    [onChange, value]
+    [onChange]
   );
 
   const uploadVideo = useCallback(

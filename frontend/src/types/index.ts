@@ -35,6 +35,9 @@ export interface Content {
   updated_at: string;
   categories?: Category[];
   tags?: Tag[];
+  // Populated on editor reads so saves don't wipe existing taxonomy.
+  category_ids?: number[];
+  tag_ids?: number[];
   reaction_counts?: { like: number; dislike: number };
   comment_count?: number;
   reading_time?: number;

@@ -17,7 +17,7 @@ func newComposeTestService(t *testing.T) (*ContentService, *gorm.DB) {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := db.AutoMigrate(&Content{}, &ContentMedia{}, &media.Media{}); err != nil {
+	if err := db.AutoMigrate(&Content{}, &ContentVersion{}, &ContentCategory{}, &ContentTag{}, &ContentMedia{}, &media.Media{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	return NewContentService(db), db

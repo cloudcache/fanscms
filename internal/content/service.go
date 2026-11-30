@@ -206,24 +206,21 @@ func (s *ContentService) Create(req CreateContentRequest, authorID uint64, tenan
 		content.MetaJSON = &raw
 	}
 
-	if err := s.repo.Create(content); err != nil {
+	// Content + taxonomy + initial version commit atomically.
+	ver := &ContentVersion{
+		Version:       content.Version,
+		Title:         content.Title,
+		BlockFilePath: content.BlockFilePath,
+		ContentHash:   content.ContentHash,
+		EditorID:      authorID,
+		SnapshotJSON:  makeSnapshot(content, req.CategoryIDs, req.TagIDs),
+	}
+	if err := s.repo.CreateWithVersion(content, req.CategoryIDs, req.TagIDs, ver); err != nil {
 		return nil, fmt.Errorf("failed to create content: %w", err)
 	}
 	if len(req.MediaIDs) > 0 {
 		if err := s.SetContentMedia(context.Background(), tenantID, content.ID, req.MediaIDs, "body"); err != nil {
 			return nil, fmt.Errorf("failed to set media: %w", err)
-		}
-	}
-
-	// Set category and tag relations.
-	if len(req.CategoryIDs) > 0 {
-		if err := s.repo.SetCategories(content.ID, req.CategoryIDs); err != nil {
-			return nil, fmt.Errorf("failed to set categories: %w", err)
-		}
-	}
-	if len(req.TagIDs) > 0 {
-		if err := s.repo.SetTags(content.ID, req.TagIDs); err != nil {
-			return nil, fmt.Errorf("failed to set tags: %w", err)
 		}
 	}
 
@@ -393,6 +390,16 @@ func (s *ContentService) GetBySlug(slug string) (*Content, error) {
 	return s.repo.FindBySlug(slug)
 }
 
+// AttachTaxonomy fills the transient CategoryIDs/TagIDs used by the editor so a
+// metadata save does not wipe existing taxonomy selections.
+func (s *ContentService) AttachTaxonomy(content *Content) {
+	if content == nil || content.ID == 0 || s.db == nil {
+		return
+	}
+	s.db.Table("content_categories").Where("content_id = ?", content.ID).Order("category_id").Pluck("category_id", &content.CategoryIDs)
+	s.db.Table("content_tags").Where("content_id = ?", content.ID).Order("tag_id").Pluck("tag_id", &content.TagIDs)
+}
+
 // GetBySlugForTenant retrieves a content by slug within a tenant.
 func (s *ContentService) GetBySlugForTenant(slug string, tenantID uint64) (*Content, error) {
 	return s.repo.FindBySlugAndTenant(slug, tenantID)
@@ -499,6 +506,15 @@ func (s *ContentService) Update(content *Content, req UpdateContentRequest, edit
 	if req.ChangeNote != nil {
 		ver.ChangeNote = req.ChangeNote
 	}
+	catIDs := content.CategoryIDs
+	tagIDs := content.TagIDs
+	if req.CategoryIDs != nil {
+		catIDs = *req.CategoryIDs
+	}
+	if req.TagIDs != nil {
+		tagIDs = *req.TagIDs
+	}
+	ver.SnapshotJSON = makeSnapshot(content, catIDs, tagIDs)
 	applied, err := s.repo.UpdateAndCreateVersion(content, expected, ver)
 	if err != nil {
 		return fmt.Errorf("failed to update content: %w", err)
@@ -734,11 +750,26 @@ func isMissingContentMediaTableErr(err error) bool {
 		(strings.Contains(msg, "no such table") || strings.Contains(msg, "doesn't exist"))
 }
 
+// ErrPublishRequiresApproval is returned when a non-admin tries to publish content
+// that is in review/hidden/archived state. Only an admin may approve or restore
+// such content; otherwise a creator could bypass moderation or undo a takedown.
+var ErrPublishRequiresApproval = errors.New("publishing this content requires admin approval")
+
 // UpdateStatus transitions the content status according to the state machine.
 // If the caller is a creator (not admin) attempting draft→published and moderation
 // is required, the status is redirected to "review" and ErrModerationRequired is returned.
 func (s *ContentService) UpdateStatus(content *Content, req UpdateStatusRequest, isAdmin bool) error {
 	targetStatus := req.Status
+
+	// Non-admin may not move review/hidden/archived content straight to published:
+	// this closes the "publish twice to bypass review" and "undo an admin takedown"
+	// paths. Re-publishing those states requires an admin.
+	if !isAdmin && targetStatus == "published" {
+		switch content.Status {
+		case "review", "hidden", "archived":
+			return ErrPublishRequiresApproval
+		}
+	}
 
 	// Moderation intercept: creator tries to publish, but review is required
 	if !isAdmin && content.Status == "draft" && targetStatus == "published" && s.moderator != nil {
@@ -788,6 +819,19 @@ func (s *ContentService) UpdateStatus(content *Content, req UpdateStatusRequest,
 	return nil
 }
 
+// RestoreByUUID restores a soft-deleted content record and returns it.
+func (s *ContentService) RestoreByUUID(uuid string) (*Content, error) {
+	content, err := s.repo.FindByUUIDUnscoped(uuid)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.repo.Restore(content.ID); err != nil {
+		return nil, err
+	}
+	content.DeletedAt = gorm.DeletedAt{}
+	return content, nil
+}
+
 // Delete performs a soft delete on a content.
 func (s *ContentService) Delete(id uint64) error {
 	return s.repo.SoftDelete(id)
@@ -808,6 +852,15 @@ func (s *ContentService) RollbackVersion(content *Content, targetVersion uint, e
 		return fmt.Errorf("failed to find version: %w", err)
 	}
 
+	var snap *contentSnapshot
+	if ver.SnapshotJSON != nil && strings.TrimSpace(*ver.SnapshotJSON) != "" {
+		var parsed contentSnapshot
+		if jsonErr := json.Unmarshal([]byte(*ver.SnapshotJSON), &parsed); jsonErr == nil {
+			snap = &parsed
+			applySnapshot(content, snap)
+		}
+	}
+	// Fall back to the legacy columns when no snapshot was captured.
 	content.Title = ver.Title
 	content.BlockFilePath = ver.BlockFilePath
 	content.ContentHash = ver.ContentHash
@@ -824,12 +877,25 @@ func (s *ContentService) RollbackVersion(content *Content, targetVersion uint, e
 		EditorID:      editorID,
 		ChangeNote:    &note,
 	}
+	if snap != nil {
+		rv.SnapshotJSON = ver.SnapshotJSON
+	} else {
+		rv.SnapshotJSON = makeSnapshot(content, nil, nil)
+	}
 	applied, err := s.repo.UpdateAndCreateVersion(content, expected, rv)
 	if err != nil {
 		return fmt.Errorf("failed to rollback content: %w", err)
 	}
 	if !applied {
 		return ErrVersionConflict
+	}
+	if snap != nil {
+		if err := s.repo.SetCategories(content.ID, snap.CategoryIDs); err != nil {
+			return fmt.Errorf("failed to restore categories: %w", err)
+		}
+		if err := s.repo.SetTags(content.ID, snap.TagIDs); err != nil {
+			return fmt.Errorf("failed to restore tags: %w", err)
+		}
 	}
 	return nil
 }

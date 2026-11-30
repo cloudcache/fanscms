@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"cms/internal/block"
 	"cms/internal/build"
@@ -18,6 +19,7 @@ import (
 	"cms/internal/plangate"
 	tmpl "cms/internal/template"
 	"cms/internal/workspace"
+	"cms/pkg/contentpolicy"
 	"cms/pkg/mdrender"
 	"cms/pkg/middleware"
 	"cms/pkg/response"
@@ -1784,8 +1786,10 @@ func (h *Handler) PublicListSiteContents(c *gin.Context) {
 	}
 	var total int64
 
+	now := time.Now()
 	query := h.db.Table("contents").
-		Where("tenant_id = ? AND status = 'published' AND deleted_at IS NULL", t.ID)
+		Where("tenant_id = ?", t.ID).
+		Where(contentpolicy.SQLPredicate(""), now, now)
 	if contentType != "" {
 		query = query.Where("type = ?", contentType)
 	}
@@ -1859,7 +1863,8 @@ func (h *Handler) PublicGetSiteContent(c *gin.Context) {
 			u.uuid AS author_uuid, u.username AS author_name, u.display_name AS author_display, u.avatar_url AS author_avatar
 		`).
 		Joins("LEFT JOIN users u ON u.id = c.author_id").
-		Where("c.tenant_id = ? AND c.slug = ? AND c.status = 'published' AND c.deleted_at IS NULL", t.ID, contentSlug).
+		Where("c.tenant_id = ? AND c.slug = ?", t.ID, contentSlug).
+		Where(contentpolicy.SQLPredicate("c"), time.Now(), time.Now()).
 		Limit(1).
 		Scan(&row).Error
 	if err != nil {
@@ -1959,10 +1964,13 @@ func (h *Handler) PublicGetSiteContentMarkdown(c *gin.Context) {
 	}
 
 	var row struct {
-		ID uint64 `gorm:"column:id"`
+		ID          uint64     `gorm:"column:id"`
+		Visibility  string     `gorm:"column:visibility"`
+		ScheduledAt *time.Time `gorm:"column:scheduled_at"`
+		ExpiredAt   *time.Time `gorm:"column:expired_at"`
 	}
 	err := h.db.Table("contents").
-		Select("id").
+		Select("id, visibility, scheduled_at, expired_at").
 		Where("tenant_id = ? AND slug = ? AND status = 'published' AND deleted_at IS NULL", t.ID, contentSlug).
 		Limit(1).
 		Scan(&row).Error
@@ -1972,6 +1980,23 @@ func (h *Handler) PublicGetSiteContentMarkdown(c *gin.Context) {
 	}
 	if row.ID == 0 {
 		response.NotFound(c, "文章不存在")
+		return
+	}
+	callerID, _ := middleware.GetUserID(c)
+	allowed, reason := block.CheckPublicAccess(h.db, block.PublicAccessInput{
+		ContentID:   row.ID,
+		TenantID:    t.ID,
+		Visibility:  row.Visibility,
+		ScheduledAt: row.ScheduledAt,
+		ExpiredAt:   row.ExpiredAt,
+	}, callerID)
+	if !allowed {
+		switch reason {
+		case "hidden", "scheduled", "expired":
+			response.NotFound(c, "文章不存在")
+		default:
+			response.Forbidden(c, "无权访问该内容")
+		}
 		return
 	}
 
@@ -2248,6 +2273,19 @@ func (h *Handler) AdminSetContentNote(c *gin.Context) {
 	if result.RowsAffected == 0 {
 		response.NotFound(c, "内容不存在")
 		return
+	}
+	// Hiding content must rebuild; otherwise the previously built static page and
+	// list/sitemap entries remain live.
+	if req.Hidden != nil && *req.Hidden && h.buildPublisher != nil {
+		var row struct {
+			TenantID uint64 `gorm:"column:tenant_id"`
+		}
+		h.db.Table("contents").Select("tenant_id").Where("id = ?", contentID).Scan(&row)
+		if row.TenantID > 0 {
+			if _, pubErr := h.buildPublisher.PublishBuild(c.Request.Context(), row.TenantID, "content_hide", build.WithFullRebuild()); pubErr != nil {
+				log.Printf("[content] hide rebuild enqueue failed: tenant=%d content=%d err=%v", row.TenantID, contentID, pubErr)
+			}
+		}
 	}
 	response.Success(c, nil)
 }

@@ -18,12 +18,29 @@ func setupMarkdownDB(t *testing.T) *gorm.DB {
 	}
 	// The read path filters on columns not present on block.Content; create the
 	// real-shaped table directly.
-	if err := db.Exec(`CREATE TABLE contents (
-		id INTEGER PRIMARY KEY, uuid TEXT, title TEXT, slug TEXT,
-		block_file_path TEXT, content_hash TEXT, version INTEGER DEFAULT 1,
-		tenant_id INTEGER DEFAULT 0, status TEXT, deleted_at DATETIME
-	)`).Error; err != nil {
-		t.Fatalf("create table: %v", err)
+	stmts := []string{
+		`CREATE TABLE contents (
+			id INTEGER PRIMARY KEY, uuid TEXT, title TEXT, slug TEXT,
+			block_file_path TEXT, content_hash TEXT, version INTEGER DEFAULT 1,
+			tenant_id INTEGER DEFAULT 0, author_id INTEGER DEFAULT 0,
+			status TEXT, visibility TEXT DEFAULT 'public',
+			scheduled_at DATETIME, expired_at DATETIME, deleted_at DATETIME
+		)`,
+		`CREATE TABLE visitor_subscriptions (
+			id INTEGER PRIMARY KEY, user_id INTEGER, tenant_id INTEGER, status TEXT, expires_at DATETIME
+		)`,
+		`CREATE TABLE content_purchases (
+			id INTEGER PRIMARY KEY, user_id INTEGER, content_id INTEGER, status TEXT
+		)`,
+		`CREATE TABLE tenants (id INTEGER PRIMARY KEY, creator_id INTEGER, deleted_at DATETIME)`,
+		`CREATE TABLE tenant_members (
+			id INTEGER PRIMARY KEY, tenant_id INTEGER, user_id INTEGER, role TEXT, status TEXT
+		)`,
+	}
+	for _, stmt := range stmts {
+		if err := db.Exec(stmt).Error; err != nil {
+			t.Fatalf("create table: %v", err)
+		}
 	}
 	return db
 }

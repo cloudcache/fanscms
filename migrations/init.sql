@@ -344,6 +344,7 @@ CREATE TABLE IF NOT EXISTS `content_versions` (
     `title`           VARCHAR(512)    NOT NULL,
     `block_file_path` VARCHAR(512)    NULL DEFAULT NULL,
     `content_hash`    VARCHAR(64)     NULL DEFAULT NULL,
+    `snapshot_json`   JSON            NULL,
     `commit_hash`     VARCHAR(40)     NULL DEFAULT NULL,
     `editor_id`       BIGINT          NULL DEFAULT NULL,
     `change_note`     VARCHAR(256)    NULL DEFAULT NULL,

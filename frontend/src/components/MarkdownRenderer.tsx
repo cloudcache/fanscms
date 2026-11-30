@@ -7,6 +7,7 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import rehypeRaw from 'rehype-raw';
 import PaywallBanner from '@/components/PaywallBanner';
+import { rehypeSanitizeLite } from '@/lib/sanitize';
 
 interface MarkdownRendererProps {
   content: string;
@@ -43,7 +44,7 @@ function useRehypeHighlightLite() {
 export default function MarkdownRenderer({ content }: MarkdownRendererProps) {
   const rehypeHighlightLite = useRehypeHighlightLite();
   const rehypePlugins = useMemo(
-    () => (rehypeHighlightLite ? [rehypeRaw, rehypeKatex, rehypeHighlightLite] : [rehypeRaw, rehypeKatex]),
+    () => (rehypeHighlightLite ? [rehypeRaw, rehypeSanitizeLite(), rehypeKatex, rehypeHighlightLite] : [rehypeRaw, rehypeSanitizeLite(), rehypeKatex]),
     [rehypeHighlightLite]
   );
   const remarkPlugins = useMemo(() => [remarkMath, remarkGfm], []);

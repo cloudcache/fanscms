@@ -73,6 +73,9 @@ func (h *MarkdownHandler) GetMarkdown(c *gin.Context) {
 		response.BadRequest(c, "invalid content id")
 		return
 	}
+	if !h.authorizeContentAccess(c, contentID) {
+		return
+	}
 
 	md, err := h.svc.GetMarkdown(c.Request.Context(), contentID)
 	if err != nil {
@@ -93,6 +96,9 @@ func (h *MarkdownHandler) SaveMarkdown(c *gin.Context) {
 	contentID, err := h.resolveContentID(c.Param("id"))
 	if err != nil {
 		response.BadRequest(c, "invalid content id")
+		return
+	}
+	if !h.authorizeContentAccess(c, contentID) {
 		return
 	}
 
@@ -167,6 +173,9 @@ func (h *MarkdownHandler) UploadImage(c *gin.Context) {
 		response.BadRequest(c, "invalid content id")
 		return
 	}
+	if !h.authorizeContentAccess(c, contentID) {
+		return
+	}
 
 	file, header, err := c.Request.FormFile("file")
 	if err != nil {
@@ -220,6 +229,11 @@ func (h *MarkdownHandler) GetPublicMarkdown(c *gin.Context) {
 	var content Content
 	if err := q.Select("id").First(&content).Error; err != nil {
 		response.NotFound(c, "content not found")
+		return
+	}
+	// Enforce page-level visibility/schedule/expiry so this endpoint cannot be
+	// used to bypass the paywall (block tags alone are not access control).
+	if !h.enforcePublicAccess(c, content.ID, 0) {
 		return
 	}
 

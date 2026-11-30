@@ -22,7 +22,7 @@ func TestTenantIsolation_ContentService(t *testing.T) {
 	if err := db.Use(gormtenant.New(gormtenant.ModeEnforce)); err != nil {
 		t.Fatalf("use plugin: %v", err)
 	}
-	if err := db.AutoMigrate(&Content{}); err != nil {
+	if err := db.AutoMigrate(&Content{}, &ContentVersion{}, &ContentCategory{}, &ContentTag{}); err != nil {
 		t.Fatalf("automigrate: %v", err)
 	}
 

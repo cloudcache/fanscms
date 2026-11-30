@@ -22,6 +22,7 @@ import (
 	"cms/internal/block"
 	"cms/internal/template"
 	"cms/pkg/blur"
+	"cms/pkg/contentpolicy"
 	"cms/pkg/manifest"
 	"cms/pkg/mdrender"
 	"cms/pkg/tenantfs"
@@ -1300,8 +1301,9 @@ func (b *SSGBuilder) queryAllPublished() ([]ContentRecord, error) {
 	if b.preFetched != nil {
 		return b.preFetched.Contents, nil
 	}
-	where := "c.status = 'published'"
-	var args []interface{}
+	now := time.Now()
+	where := contentpolicy.SQLPredicate("c")
+	args := []interface{}{now, now}
 	if b.tenantID > 0 {
 		where += " AND c.tenant_id = ?"
 		args = append(args, b.tenantID)
@@ -1324,8 +1326,9 @@ func (b *SSGBuilder) queryByIDs(ids []uint64) ([]ContentRecord, error) {
 		}
 		return out, nil
 	}
-	where := "c.id IN ?"
-	args := []interface{}{ids}
+	now := time.Now()
+	where := "c.id IN ? AND " + contentpolicy.SQLPredicate("c")
+	args := []interface{}{ids, now, now}
 	if b.tenantID > 0 {
 		where += " AND c.tenant_id = ?"
 		args = append(args, b.tenantID)

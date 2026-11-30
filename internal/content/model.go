@@ -62,6 +62,10 @@ type Content struct {
 	CommentCount   int                `gorm:"-" json:"comment_count"`
 	ReactionCounts *ReactionCounts    `gorm:"-" json:"reaction_counts,omitempty"`
 	Media          []ContentMediaItem `gorm:"-" json:"media,omitempty"`
+	// CategoryIDs/TagIDs are populated on editor reads so the editor can show the
+	// current taxonomy selection and avoid sending an empty list on save.
+	CategoryIDs []uint `gorm:"-" json:"category_ids,omitempty"`
+	TagIDs      []uint `gorm:"-" json:"tag_ids,omitempty"`
 }
 
 // ReactionCounts is the per-content like/dislike tally surfaced to the stats UI.
@@ -81,6 +85,7 @@ type ContentVersion struct {
 	Title         string    `gorm:"type:varchar(512)" json:"title"`
 	BlockFilePath *string   `gorm:"type:varchar(512)" json:"block_file_path,omitempty"`
 	ContentHash   *string   `gorm:"type:varchar(64)" json:"content_hash,omitempty"`
+	SnapshotJSON  *string   `gorm:"type:json" json:"snapshot_json,omitempty"`
 	EditorID      uint64    `json:"editor_id"`
 	ChangeNote    *string   `gorm:"type:varchar(256)" json:"change_note,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`

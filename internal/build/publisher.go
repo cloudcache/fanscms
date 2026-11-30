@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"cms/pkg/contentpolicy"
 	"cms/pkg/mq"
 
 	"cms/internal/workspace"
@@ -147,9 +148,10 @@ func prefetchBuildPayload(db *gorm.DB, tenantID uint64, workspaceRevisionID *uin
 		    c.workspace_revision_id
 		FROM contents c
 		LEFT JOIN users u ON u.id = c.author_id
-		WHERE c.status = 'published' AND c.tenant_id = ? AND c.deleted_at IS NULL`
+		WHERE c.tenant_id = ? AND ` + contentpolicy.SQLPredicate("c") + ` `
 	var queryArgs []interface{}
-	queryArgs = append(queryArgs, tenantID)
+	now := time.Now()
+	queryArgs = append(queryArgs, tenantID, now, now)
 	if len(scope.RevisionIDs) > 0 {
 		if scope.AllowLegacyNil {
 			contentQuery += ` AND (c.workspace_revision_id IN ? OR c.workspace_revision_id IS NULL)`

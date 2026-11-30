@@ -14,7 +14,7 @@ func TestCreateSkipsSoftDeletedSlugReservations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := db.AutoMigrate(&Content{}); err != nil {
+	if err := db.AutoMigrate(&Content{}, &ContentVersion{}, &ContentCategory{}, &ContentTag{}); err != nil {
 		t.Fatalf("automigrate: %v", err)
 	}
 
@@ -75,7 +75,7 @@ func TestCreatePreservesChineseTitleInSlug(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := db.AutoMigrate(&Content{}); err != nil {
+	if err := db.AutoMigrate(&Content{}, &ContentVersion{}, &ContentCategory{}, &ContentTag{}); err != nil {
 		t.Fatalf("automigrate: %v", err)
 	}
 

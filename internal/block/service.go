@@ -143,10 +143,22 @@ func (s *MarkdownService) SaveMarkdown(ctx context.Context, contentID, editorID 
 	// Update content record and optionally create a version inside a transaction.
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if autoSave {
-			return tx.Model(&Content{}).Where("id = ?", contentID).Updates(map[string]interface{}{
-				"block_file_path": filePath,
-				"content_hash":    contentHash,
-			}).Error
+			// Guard by version even though autosave does not bump it: if an explicit
+			// save/rollback advanced the version meanwhile, this stale autosave must
+			// not clobber the committed block_file_path/content_hash.
+			res := tx.Model(&Content{}).
+				Where("id = ? AND version = ?", contentID, content.Version).
+				Updates(map[string]interface{}{
+					"block_file_path": filePath,
+					"content_hash":    contentHash,
+				})
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected == 0 {
+				return ErrVersionConflict
+			}
+			return nil
 		}
 
 		// Explicit save: bump the counter only if nobody else moved it since load.

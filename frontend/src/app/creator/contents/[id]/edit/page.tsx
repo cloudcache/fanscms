@@ -164,6 +164,7 @@ export default function CreatorEditContentPage() {
   const [metaSaving, setMetaSaving] = useState(false);
   const autoSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastSavedMarkdown = useRef('');
+  const latestMarkdown = useRef('');
   const [locatePattern, setLocatePattern] = useState('');
   const heroRef = useRef<HTMLDivElement | null>(null);
   const tocRef = useRef<HTMLDivElement | null>(null);
@@ -193,8 +194,8 @@ export default function CreatorEditContentPage() {
         const [contentRes, markdownRes, catRes, tagRes, profileRes] = await Promise.all([
           api.creatorGetContent(id) as Promise<ApiResponse<Content>>,
           api.creatorGetMarkdown(id) as Promise<ApiResponse<{ content: string }>>,
-          api.getCategories() as Promise<ApiResponse<Category[]>>,
-          api.getTags() as Promise<ApiResponse<Tag[]>>,
+          api.creatorGetCategories() as Promise<ApiResponse<Category[]>>,
+          api.creatorGetTags() as Promise<ApiResponse<Tag[]>>,
           api.creatorGetContentVisualEditorProfile(id) as Promise<ApiResponse<VisualEditorContentProfile>>,
         ]);
 
@@ -210,8 +211,8 @@ export default function CreatorEditContentPage() {
         setLanguage(c.language || 'zh-CN');
         const meta = parseJSONValue<Record<string, unknown>>(c.meta_json, {});
         setShowTOCEnabled(Boolean(meta?.show_toc));
-        setCategoryIds(c.categories?.map((cat) => cat.id) || []);
-        setTagIds(c.tags?.map((tag) => tag.id) || []);
+        setCategoryIds(c.category_ids || []);
+        setTagIds(c.tag_ids || []);
         if (c.single_price != null) setSinglePrice(String(centsToYuan(c.single_price)));
         if (c.single_currency) setSingleCurrency(c.single_currency);
 
@@ -271,11 +272,15 @@ export default function CreatorEditContentPage() {
       setSaveStatus('unsaved');
       if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
       autoSaveTimer.current = setTimeout(async () => {
+        const snapshot = latestMarkdown.current;
         setSaveStatus('saving');
         try {
-          await api.creatorSaveMarkdown(id, markdown, true);
-          lastSavedMarkdown.current = markdown;
-          setSaveStatus('saved');
+          await api.creatorSaveMarkdown(id, snapshot, true);
+          // Only mark saved if the buffer hasn't changed during the request.
+          if (latestMarkdown.current === snapshot) {
+            lastSavedMarkdown.current = snapshot;
+            setSaveStatus('saved');
+          }
         } catch {
           setSaveStatus('unsaved');
         }
@@ -286,12 +291,29 @@ export default function CreatorEditContentPage() {
     };
   }, [markdown, id]);
 
+  // Track the newest buffer for async callbacks, and warn on unsaved navigation.
+  useEffect(() => {
+    latestMarkdown.current = markdown;
+  }, [markdown]);
+  useEffect(() => {
+    const handler = (e: BeforeUnloadEvent) => {
+      if (markdown !== lastSavedMarkdown.current) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', handler);
+    return () => window.removeEventListener('beforeunload', handler);
+  }, [markdown]);
+
   // Manual save (creates version)
   const handleManualSave = useCallback(async () => {
+    if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
+    const snapshot = latestMarkdown.current;
     setSaveStatus('saving');
     try {
-      await api.creatorSaveMarkdown(id, markdown, false);
-      lastSavedMarkdown.current = markdown;
+      await api.creatorSaveMarkdown(id, snapshot, false);
+      lastSavedMarkdown.current = snapshot;
       setSaveStatus('saved');
       setSaveError(null);
       if (showVersions || inspectorTab === 'history') loadVersions();
@@ -339,6 +361,10 @@ export default function CreatorEditContentPage() {
     try {
       const price = singlePrice.trim() === '' ? null : yuanToCents(singlePrice);
       await api.creatorUpdateContentPricing(id, price, singleCurrency);
+      // Pricing may flip visibility to/from "purchased" server-side; resync.
+      const res = (await api.creatorGetContent(id)) as ApiResponse<Content>;
+      setContent(res.data);
+      setVisibility(res.data.visibility || 'public');
       setPriceSaved(true);
       setTimeout(() => setPriceSaved(false), 2000);
     } catch (err) {
@@ -351,9 +377,17 @@ export default function CreatorEditContentPage() {
   // Status change
   const handleStatusChange = async (newStatus: string) => {
     try {
-      const statusRes = await api.creatorUpdateContentStatus(id, newStatus) as ApiResponse<Content>;
+      // Persist the current buffer before changing status, otherwise the publish
+      // reflects an older saved version than what the editor shows.
+      if (latestMarkdown.current !== lastSavedMarkdown.current) {
+        await api.creatorSaveMarkdown(id, latestMarkdown.current, false);
+        lastSavedMarkdown.current = latestMarkdown.current;
+      }
+      const statusRes = await api.creatorUpdateContentStatus(id, newStatus) as ApiResponse<{ content: Content; build_queued?: boolean }>;
       // Backend may redirect to review and return a moderation message
-      if (statusRes.message && statusRes.message !== 'success') {
+      if (statusRes.data?.build_queued === false) {
+        alert('内容状态已更新，但站点重建入队失败，线上可能仍是旧内容。');
+      } else if (statusRes.message && statusRes.message !== 'success') {
         alert(statusRes.message);
       }
       const res = (await api.creatorGetContent(id)) as ApiResponse<Content>;

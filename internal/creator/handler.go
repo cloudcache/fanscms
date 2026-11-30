@@ -483,6 +483,7 @@ func (h *CreatorHandler) GetMyContent(c *gin.Context) {
 	if !h.canAccessContent(c, ct, userID) {
 		return
 	}
+	h.csvc(c).AttachTaxonomy(ct)
 
 	response.Success(c, ct)
 }
@@ -667,7 +668,11 @@ func (h *CreatorHandler) UpdateMyContentStatus(c *gin.Context) {
 			return
 		}
 		if errors.Is(err, content.ErrVersionConflict) {
-			response.Conflict(c, "内容已被其他会话修改，请刷新后重试")
+			response.Conflict(c, "内容已在其他会话被修改，请刷新后重试")
+			return
+		}
+		if errors.Is(err, content.ErrPublishRequiresApproval) {
+			response.Forbidden(c, "审核中/已隐藏/已归档的内容需管理员批准后才能发布")
 			return
 		}
 		response.UnprocessableEntity(c, 42201, err.Error())
@@ -734,8 +739,6 @@ func (h *CreatorHandler) DeleteMyContent(c *gin.Context) {
 		return
 	}
 
-	wasPublished := ct.Status == "published"
-
 	rev, err := h.bindContentWorkspaceRevision(c, ct, userID)
 	if err != nil {
 		response.InternalError(c, "关联 workspace revision 失败: "+err.Error())
@@ -752,8 +755,8 @@ func (h *CreatorHandler) DeleteMyContent(c *gin.Context) {
 		return
 	}
 
-	// Deleting a published page requires a full rebuild to remove the static file.
-	if wasPublished && h.buildPublisher != nil {
+	// Deleting content that may have live output requires a full rebuild.
+	if ct.TenantID > 0 && h.buildPublisher != nil {
 		var revisionID *uint64
 		if rev != nil {
 			revisionID = &rev.ID
