@@ -40,6 +40,8 @@ type CreateContentRequest struct {
 	Excerpt       string          `json:"excerpt"`
 	CoverImageURL string          `json:"cover_image_url"`
 	MediaIDs      []string        `json:"media_ids"`
+	// MediaRole is set internally by Compose (gallery/video); not client-controlled.
+	MediaRole string `json:"-"`
 }
 
 // UpdateContentRequest is the payload for updating an existing content.

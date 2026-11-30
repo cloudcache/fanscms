@@ -40,8 +40,8 @@ type ComposeContentRequest struct {
 
 // Allowed status transitions (state machine).
 var allowedTransitions = map[string][]string{
-	"draft":     {"review", "published", "deleted"},
-	"review":    {"draft", "published", "hidden"},
+	"draft":     {"review", "published", "scheduled", "deleted"},
+	"review":    {"draft", "published", "scheduled", "hidden"},
 	"scheduled": {"draft", "published"},
 	"published": {"archived", "hidden"},
 	"archived":  {"published", "deleted"},
@@ -215,16 +215,39 @@ func (s *ContentService) Create(req CreateContentRequest, authorID uint64, tenan
 		EditorID:      authorID,
 		SnapshotJSON:  makeSnapshot(content, req.CategoryIDs, req.TagIDs),
 	}
-	if err := s.repo.CreateWithVersion(content, req.CategoryIDs, req.TagIDs, ver); err != nil {
-		return nil, fmt.Errorf("failed to create content: %w", err)
+	mediaIDs, err := s.resolveMediaIDs(context.Background(), tenantID, req.MediaIDs)
+	if err != nil {
+		return nil, err
 	}
-	if len(req.MediaIDs) > 0 {
-		if err := s.SetContentMedia(context.Background(), tenantID, content.ID, req.MediaIDs, "body"); err != nil {
-			return nil, fmt.Errorf("failed to set media: %w", err)
-		}
+	if err := s.repo.CreateWithVersion(content, req.CategoryIDs, req.TagIDs, ver, mediaIDs, req.MediaRole); err != nil {
+		return nil, fmt.Errorf("failed to create content: %w", err)
 	}
 
 	return content, nil
+}
+
+// resolveMediaIDs maps media UUIDs to IDs for the tenant, in request order.
+func (s *ContentService) resolveMediaIDs(ctx context.Context, tenantID uint64, uuids []string) ([]uint64, error) {
+	if len(uuids) == 0 {
+		return nil, nil
+	}
+	var rows []media.Media
+	if err := s.db.WithContext(ctx).Where("tenant_id = ? AND uuid IN ?", tenantID, uuids).Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("query media: %w", err)
+	}
+	byUUID := make(map[string]uint64, len(rows))
+	for _, row := range rows {
+		byUUID[row.UUID] = row.ID
+	}
+	ids := make([]uint64, 0, len(uuids))
+	for _, u := range uuids {
+		id, ok := byUUID[u]
+		if !ok {
+			return nil, fmt.Errorf("media %s not found", u)
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
 }
 
 func (s *ContentService) Compose(ctx context.Context, req ComposeContentRequest, authorID, tenantID uint64) (*Content, string, error) {
@@ -249,17 +272,6 @@ func (s *ContentService) Compose(ctx context.Context, req ComposeContentRequest,
 	}
 	meta := map[string]interface{}{"composer_action": req.Action}
 	metaJSON, _ := json.Marshal(meta)
-	ct, err := s.Create(CreateContentRequest{
-		Title:       title,
-		Type:        "post",
-		ContentKind: kind,
-		Visibility:  firstNonEmpty(req.Visibility, "public"),
-		Language:    req.Language,
-		MetaJSON:    metaJSON,
-	}, authorID, tenantID)
-	if err != nil {
-		return nil, "", err
-	}
 	role := "body"
 	switch req.Action {
 	case ContentKindPhoto:
@@ -267,10 +279,20 @@ func (s *ContentService) Compose(ctx context.Context, req ComposeContentRequest,
 	case ContentKindVideo:
 		role = "video"
 	}
-	if len(req.MediaIDs) > 0 {
-		if err := s.SetContentMedia(ctx, tenantID, ct.ID, req.MediaIDs, role); err != nil {
-			return nil, "", err
-		}
+	// Content + taxonomy + version + media all commit together; a failed media
+	// reference no longer leaves an orphan content row behind.
+	ct, err := s.Create(CreateContentRequest{
+		Title:       title,
+		Type:        "post",
+		ContentKind: kind,
+		Visibility:  firstNonEmpty(req.Visibility, "public"),
+		Language:    req.Language,
+		MetaJSON:    metaJSON,
+		MediaIDs:    req.MediaIDs,
+		MediaRole:   role,
+	}, authorID, tenantID)
+	if err != nil {
+		return nil, "", err
 	}
 	return ct, s.renderComposeMarkdown(req, mediaItems), nil
 }
@@ -778,6 +800,21 @@ func (s *ContentService) UpdateStatus(content *Content, req UpdateStatusRequest,
 		}
 	}
 
+	var scheduledAt *time.Time
+	if req.ScheduledAt != nil {
+		t, err := time.Parse(time.RFC3339, *req.ScheduledAt)
+		if err != nil {
+			return fmt.Errorf("invalid scheduled_at format: %w", err)
+		}
+		scheduledAt = &t
+	}
+
+	// Future-dated publish becomes 'scheduled'; the scheduler flips it to published
+	// (and rebuilds) when the time arrives.
+	if targetStatus == "published" && scheduledAt != nil && scheduledAt.After(time.Now()) {
+		targetStatus = "scheduled"
+	}
+
 	if !s.isValidTransition(content.Status, targetStatus) {
 		return fmt.Errorf("invalid status transition from %q to %q", content.Status, targetStatus)
 	}
@@ -788,13 +825,8 @@ func (s *ContentService) UpdateStatus(content *Content, req UpdateStatusRequest,
 		now := time.Now()
 		content.PublishedAt = &now
 	}
-
-	if req.ScheduledAt != nil {
-		t, err := time.Parse(time.RFC3339, *req.ScheduledAt)
-		if err != nil {
-			return fmt.Errorf("invalid scheduled_at format: %w", err)
-		}
-		content.ScheduledAt = &t
+	if scheduledAt != nil {
+		content.ScheduledAt = scheduledAt
 	}
 	if req.ExpiredAt != nil {
 		t, err := time.Parse(time.RFC3339, *req.ExpiredAt)

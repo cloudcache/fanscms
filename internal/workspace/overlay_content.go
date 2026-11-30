@@ -112,7 +112,11 @@ func (s *Service) SyncOverlayContent(ctx context.Context, revisionID, contentID 
 	}
 	overlayRoot := filepath.Join(s.fs.WorkspaceSourceDir(row.TenantSlug, revisionID), "overlay")
 	relativePath := resolveOverlayRelativePath(row)
-	targetPath := filepath.Join(overlayRoot, "content", filepath.FromSlash(relativePath))
+	contentRoot := filepath.Join(overlayRoot, "content")
+	targetPath := filepath.Join(contentRoot, filepath.FromSlash(relativePath))
+	if !withinRoot(contentRoot, targetPath) {
+		return fmt.Errorf("unsafe overlay content path: %s", relativePath)
+	}
 	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
 		return err
 	}
@@ -308,10 +312,16 @@ func resolveOverlayRelativePath(row overlayContentRow) string {
 			section = "posts"
 		}
 	}
+	var out string
 	if section != "" {
-		return filepath.ToSlash(filepath.Join(section, slug, "index.md"))
+		out = filepath.ToSlash(filepath.Join(section, slug, "index.md"))
+	} else {
+		out = filepath.ToSlash(filepath.Join(slug, "index.md"))
 	}
-	return filepath.ToSlash(filepath.Join(slug, "index.md"))
+	if cleaned := sanitizeOverlayRelativePath(out); cleaned != "" {
+		return cleaned
+	}
+	return "untitled/index.md"
 }
 
 func (s *Service) loadOverlayContentMedia(ctx context.Context, tenantID, contentID uint64) ([]overlayMediaRow, error) {
@@ -370,7 +380,7 @@ func normalizeOverlayLogicalPath(logicalPath, bundleKind *string) string {
 	logical := filepath.ToSlash(strings.TrimSpace(*logicalPath))
 	logical = strings.TrimPrefix(logical, "content/")
 	logical = strings.TrimPrefix(logical, "/")
-	if logical == "" || strings.HasPrefix(logical, "../") {
+	if logical == "" || sanitizeOverlayRelativePath(logical) == "" {
 		return ""
 	}
 	base := strings.ToLower(filepath.Base(logical))
@@ -378,28 +388,61 @@ func normalizeOverlayLogicalPath(logicalPath, bundleKind *string) string {
 	if bundleKind != nil {
 		kind = strings.ToLower(strings.TrimSpace(*bundleKind))
 	}
+	var out string
 	switch kind {
 	case "leaf":
 		if base == "index.md" || base == "index.markdown" || strings.HasSuffix(logical, ".md") || strings.HasSuffix(logical, ".markdown") {
-			return logical
+			out = logical
+		} else {
+			out = filepath.ToSlash(filepath.Join(logical, "index.md"))
 		}
-		return filepath.ToSlash(filepath.Join(logical, "index.md"))
 	case "branch":
 		if base == "_index.md" || base == "_index.markdown" {
-			return logical
+			out = logical
+		} else {
+			out = filepath.ToSlash(filepath.Join(logical, "_index.md"))
 		}
-		return filepath.ToSlash(filepath.Join(logical, "_index.md"))
 	case "regular":
 		if strings.HasSuffix(logical, ".md") || strings.HasSuffix(logical, ".markdown") {
-			return logical
+			out = logical
+		} else {
+			out = logical + ".md"
 		}
-		return logical + ".md"
 	default:
 		if strings.HasSuffix(logical, ".md") || strings.HasSuffix(logical, ".markdown") {
-			return logical
+			out = logical
+		} else {
+			out = filepath.ToSlash(filepath.Join(logical, "index.md"))
 		}
-		return filepath.ToSlash(filepath.Join(logical, "index.md"))
 	}
+	return sanitizeOverlayRelativePath(out)
+}
+
+// sanitizeOverlayRelativePath cleans a repository-relative path and rejects any
+// value that would escape the content root (e.g. "posts/../../etc").
+func sanitizeOverlayRelativePath(p string) string {
+	p = filepath.ToSlash(filepath.Clean(strings.TrimSpace(p)))
+	if p == "" || p == "." || p == ".." || strings.HasPrefix(p, "../") || strings.HasPrefix(p, "/") || filepath.IsAbs(p) {
+		return ""
+	}
+	return p
+}
+
+// withinRoot reports whether target resolves inside root.
+func withinRoot(root, target string) bool {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return false
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absRoot, absTarget)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func writeOverlayFrontMatter(targetPath string, fm map[string]interface{}, body string) error {

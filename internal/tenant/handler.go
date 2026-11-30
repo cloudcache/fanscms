@@ -66,6 +66,18 @@ func (h *Handler) SetPaymentRegistry(registry *payment.Registry) {
 }
 
 // gateError sends a 403 response with plan gate details.
+// validThemeName rejects theme names that could escape the themes directory.
+func validThemeName(name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	if strings.ContainsAny(name, `/\`) || filepath.IsAbs(name) {
+		return false
+	}
+	return true
+}
+
 func gateError(c *gin.Context, result *plangate.GateResult) {
 	c.JSON(http.StatusForbidden, response.Response{
 		Code:    40310,
@@ -482,6 +494,10 @@ func (h *Handler) UpdateDesign(c *gin.Context) {
 	// the engine so theme_engine never drifts from the actual theme (which would
 	// route a Hugo theme through the Go engine or vice versa).
 	if req.ThemeName != nil && *req.ThemeName != "" {
+		if !validThemeName(*req.ThemeName) {
+			response.BadRequest(c, "主题名称无效: "+*req.ThemeName)
+			return
+		}
 		mode := ""
 		if req.ThemeMode != nil {
 			mode = *req.ThemeMode
@@ -967,6 +983,11 @@ func (h *Handler) ActivateTheme(c *gin.Context) {
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	if req.ThemeName != "" && !validThemeName(req.ThemeName) {
+		response.BadRequest(c, "主题名称无效: "+req.ThemeName)
 		return
 	}
 
@@ -2110,6 +2131,11 @@ func (h *Handler) AdminUpdateTenantTheme(c *gin.Context) {
 	var t Tenant
 	if err := h.db.Select("id").First(&t, tenantID).Error; err != nil {
 		response.NotFound(c, "站点不存在")
+		return
+	}
+
+	if req.ThemeName != "" && !validThemeName(req.ThemeName) {
+		response.BadRequest(c, "主题名称无效: "+req.ThemeName)
 		return
 	}
 

@@ -778,6 +778,24 @@ func main() {
 	sched.Register("expire_visitor_subscriptions", 15*time.Minute, scheduler.ExpireVisitorSubscriptions(db))
 	sched.Register("cleanup_abandoned_orders", time.Hour, scheduler.CleanupAbandonedOrders(db, 24*time.Hour))
 	sched.Register("erase_deactivated_accounts", 6*time.Hour, scheduler.EraseDeactivatedAccounts(db, 30*24*time.Hour))
+	// Content lifecycle sweeps: publish due scheduled articles and archive expired
+	// ones, rebuilding the affected tenant so the change reaches the live site.
+	enqueueBuild := func(ctx context.Context, tenantID uint64) error {
+		if buildPublisher == nil {
+			return nil
+		}
+		_, err := buildPublisher.PublishBuild(ctx, tenantID, "scheduled_publish", build.WithFullRebuild())
+		return err
+	}
+	enqueueExpire := func(ctx context.Context, tenantID uint64) error {
+		if buildPublisher == nil {
+			return nil
+		}
+		_, err := buildPublisher.PublishBuild(ctx, tenantID, "content_expired", build.WithFullRebuild())
+		return err
+	}
+	sched.Register("publish_scheduled_content", time.Minute, scheduler.PublishScheduledContents(db, enqueueBuild))
+	sched.Register("expire_published_content", 10*time.Minute, scheduler.ExpirePublishedContents(db, enqueueExpire))
 	sched.Start(signalCtx)
 
 	// Health check

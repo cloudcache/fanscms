@@ -380,7 +380,7 @@ func (r *ContentRepository) GetTagIDs(contentID uint64) ([]uint, error) {
 
 // CreateWithVersion inserts content, its taxonomy relations and the initial
 // version in one transaction, so a mid-way failure does not leave orphan content.
-func (r *ContentRepository) CreateWithVersion(content *Content, catIDs, tagIDs []uint, ver *ContentVersion) error {
+func (r *ContentRepository) CreateWithVersion(content *Content, catIDs, tagIDs []uint, ver *ContentVersion, mediaIDs []uint64, mediaRole string) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(content).Error; err != nil {
 			return err
@@ -393,6 +393,18 @@ func (r *ContentRepository) CreateWithVersion(content *Content, catIDs, tagIDs [
 		for _, id := range tagIDs {
 			if err := tx.Exec("INSERT INTO content_tags (content_id, tag_id) VALUES (?, ?)", content.ID, id).Error; err != nil {
 				return err
+			}
+		}
+		if len(mediaIDs) > 0 {
+			role := mediaRole
+			if role == "" {
+				role = "body"
+			}
+			for i, mid := range mediaIDs {
+				if err := tx.Exec("INSERT INTO content_media (tenant_id, content_id, media_id, role, sort_order) VALUES (?, ?, ?, ?, ?)",
+					content.TenantID, content.ID, mid, role, i).Error; err != nil {
+					return err
+				}
 			}
 		}
 		if ver != nil {

@@ -267,7 +267,11 @@ func (r *Router) proxyBackend(w http.ResponseWriter, req *http.Request) {
 // serveFile serves a file from the tenant's build output directory.
 // relPath is relative to the tenant's output root (e.g. "public/posts/hello/index.html").
 func (r *Router) serveFile(w http.ResponseWriter, req *http.Request, slug, relPath string) {
-	absPath := filepath.Join(r.cfg.PublicRoot, "@"+slug, relPath)
+	absPath, ok := r.tenantAbsPath(slug, relPath)
+	if !ok {
+		r.serve404Page(w, req, slug)
+		return
+	}
 
 	// Normalise: if relPath doesn't end with a filename, try index.html
 	if !hasFileExtension(relPath) {
@@ -284,7 +288,10 @@ func (r *Router) serveFile(w http.ResponseWriter, req *http.Request, slug, relPa
 // (not under public/ or protected/) — e.g. index.html, sitemap.xml, feed.xml,
 // category/*/index.html, tag/*/index.html, page/*/index.html.
 func (r *Router) tryServeRootFile(w http.ResponseWriter, req *http.Request, slug, reqPath string) bool {
-	absPath := filepath.Join(r.cfg.PublicRoot, "@"+slug, reqPath)
+	absPath, ok := r.tenantAbsPath(slug, reqPath)
+	if !ok {
+		return false
+	}
 
 	// Try exact path
 	if info, err := os.Stat(absPath); err == nil && !info.IsDir() {
@@ -433,6 +440,28 @@ func cleanPath(p string) string {
 		p = "/"
 	}
 	return path.Clean(p)
+}
+
+// tenantAbsPath resolves relPath under the tenant's output root and rejects any
+// path that escapes it (defence against encoded ".." / traversal in URLs).
+func (r *Router) tenantAbsPath(slug, relPath string) (string, bool) {
+	root := filepath.Join(r.cfg.PublicRoot, "@"+slug)
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return "", false
+	}
+	absTarget, err := filepath.Abs(filepath.Join(root, relPath))
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(absRoot, absTarget)
+	if err != nil {
+		return "", false
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", false
+	}
+	return absTarget, true
 }
 
 // hasFileExtension returns true if the path ends with a file extension.

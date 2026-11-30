@@ -253,6 +253,9 @@ func applyOverlayContentDeletions(plan *BuildWorkspacePlan) error {
 			continue
 		}
 		targetPath := filepath.Join(contentRoot, filepath.FromSlash(normalized))
+		if !pathWithinRoot(contentRoot, targetPath) {
+			continue
+		}
 		if err := os.Remove(targetPath); err != nil && !os.IsNotExist(err) {
 			return err
 		}
@@ -291,8 +294,25 @@ func normalizeWorkspaceOverlayDeletionPath(path string) string {
 	path = filepath.ToSlash(strings.TrimSpace(path))
 	path = strings.TrimPrefix(path, "content/")
 	path = strings.TrimPrefix(path, "/")
-	if path == "" || strings.HasPrefix(path, "../") {
+	path = filepath.ToSlash(filepath.Clean(path))
+	if path == "" || path == "." || path == ".." || strings.HasPrefix(path, "../") || strings.HasPrefix(path, "/") || filepath.IsAbs(path) {
 		return ""
 	}
 	return path
+}
+
+func pathWithinRoot(root, target string) bool {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return false
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absRoot, absTarget)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }

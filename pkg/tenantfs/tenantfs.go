@@ -58,6 +58,19 @@ func NewManager(dataRoot, platformThemes string) *Manager {
 	}
 }
 
+// validComponent reports whether s is a single safe path component (no
+// separators, no "."/"..", not absolute). Used for client-supplied theme names.
+func validComponent(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" || s == "." || s == ".." {
+		return false
+	}
+	if strings.ContainsAny(s, `/\`) || filepath.IsAbs(s) || filepath.VolumeName(s) != "" {
+		return false
+	}
+	return true
+}
+
 // GetDataRoot returns the base data root path.
 func (m *Manager) GetDataRoot() string {
 	return m.dataRoot
@@ -154,6 +167,9 @@ func (m *Manager) EnsureWorkspaceRevisionDirs(slug string, revisionID uint64) (s
 // ThemeDir returns the path to a specific theme for a tenant.
 // Returns the tenant's installed copy if it exists, otherwise the platform base.
 func (m *Manager) ThemeDir(slug, themeName string) string {
+	if !validComponent(themeName) {
+		return ""
+	}
 	tenantTheme := filepath.Join(m.dataRoot, slug, "themes", themeName)
 	if info, err := os.Stat(tenantTheme); err == nil && info.IsDir() {
 		return tenantTheme
@@ -163,11 +179,17 @@ func (m *Manager) ThemeDir(slug, themeName string) string {
 
 // TenantThemeDir returns the tenant-specific theme dir (may not exist yet).
 func (m *Manager) TenantThemeDir(slug, themeName string) string {
+	if !validComponent(themeName) {
+		return ""
+	}
 	return filepath.Join(m.dataRoot, slug, "themes", themeName)
 }
 
 // HasTenantTheme checks if a tenant has their own copy of a theme.
 func (m *Manager) HasTenantTheme(slug, themeName string) bool {
+	if !validComponent(themeName) {
+		return false
+	}
 	tenantTheme := filepath.Join(m.dataRoot, slug, "themes", themeName)
 	info, err := os.Stat(tenantTheme)
 	return err == nil && info.IsDir()
@@ -175,6 +197,9 @@ func (m *Manager) HasTenantTheme(slug, themeName string) bool {
 
 // PlatformThemeDir returns the path to a platform theme's source directory.
 func (m *Manager) PlatformThemeDir(themeDirName string) string {
+	if !validComponent(themeDirName) {
+		return ""
+	}
 	return filepath.Join(m.platformThemes, themeDirName)
 }
 
@@ -186,6 +211,9 @@ func (m *Manager) PlatformThemeDir(themeDirName string) string {
 // If the tenant already has a copy and force=false, this is a no-op (returns nil).
 // force=true removes the existing copy before copying.
 func (m *Manager) InstallTheme(tenantSlug, themeDirName, srcDir string, force bool) error {
+	if !validComponent(tenantSlug) || !validComponent(themeDirName) {
+		return fmt.Errorf("tenantfs: invalid tenant slug or theme name")
+	}
 	if _, err := os.Stat(srcDir); err != nil {
 		return fmt.Errorf("tenantfs: theme source %q not found: %w", srcDir, err)
 	}
