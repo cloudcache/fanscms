@@ -43,6 +43,7 @@ import {
   LayoutDashboard,
   GitBranch,
   Video,
+  Mail,
 } from 'lucide-react';
 
 const CREATOR_ROLES = ['creator', 'editor', 'admin', 'super_admin'];
@@ -102,6 +103,7 @@ const NAV_ITEMS: NavItem[] = [
   // ── 成长闭环 ──────────────────────────────────────────────────────────────
   { type: 'divider', label: '成长' },
   { href: '/creator/stats', label: '数据中心', icon: BarChart3 },
+  { href: '/creator/newsletters', label: '会员邮件', icon: Mail },
   { href: '/creator/settings/seo', label: 'GEO/SEO', icon: TrendingUp },
   { href: '/creator/settings/billing', label: '套餐管理', icon: Zap, permissionCode: 'menu.creator.settings.billing' },
 

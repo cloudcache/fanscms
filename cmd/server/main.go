@@ -28,6 +28,7 @@ import (
 	"cms/internal/media"
 	"cms/internal/migrate"
 	"cms/internal/moderation"
+	"cms/internal/newsletter"
 	"cms/internal/notify"
 	"cms/internal/payment"
 	"cms/internal/plangate"
@@ -304,6 +305,9 @@ func main() {
 	} else {
 		log.Printf("[mail] mailer not configured — transactional email uses log fallback")
 	}
+	newsletterService := newsletter.NewService(db, mailSender, cfg.JWT.Secret, os.Getenv("FRONTEND_BASE_URL"))
+	newsletterHandler := newsletter.NewHandler(newsletterService, db)
+
 	// Platform payment gateways are configured by admin via /admin/configs (stored in site_configs table).
 	// No gateway credentials should be placed in config.yaml.
 	// GetPlatformGateway() reads dynamically from DB on each call.
@@ -607,6 +611,7 @@ func main() {
 	workspaceHandler.RegisterRoutes(creatorGroup, adminGroup)
 	webhookHandler.RegisterRoutes(publicGroup)
 	tenantHandler.RegisterRoutes(creatorGroup, publicGroup, adminGroup, authedGroup)
+	newsletterHandler.RegisterRoutes(creatorGroup, publicGroup)
 	purchaseHandler.RegisterRoutes(creatorGroup, authedGroup, publicGroup)
 	walletHandler.RegisterRoutes(authedGroup, creatorGroup, adminGroup)
 	walletHandler.RegisterWithdrawalRoutes(creatorGroup, adminGroup)
@@ -818,6 +823,7 @@ func main() {
 	sched.Register("visitor_renewal_reminders", 6*time.Hour, func(ctx context.Context) (int, error) {
 		return walletService.SendVisitorRenewalReminders(ctx)
 	})
+	sched.Register("newsletter_send", time.Minute, newsletterService.SendQueued)
 	sched.Register("expire_published_content", 10*time.Minute, scheduler.ExpirePublishedContents(db, enqueueExpire))
 	sched.Start(signalCtx)
 

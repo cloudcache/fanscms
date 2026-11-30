@@ -930,3 +930,36 @@ export interface WithdrawalRequest {
   tenant_name?: string;
   creator_username?: string;
 }
+
+export interface MemberLabel {
+  id: number;
+  tenant_id?: number;
+  name: string;
+  slug: string;
+  color?: string;
+}
+
+export interface MemberRow {
+  user_id: number;
+  username: string;
+  email: string;
+  display_name: string;
+  subscription_status: string;
+  plan_name: string;
+  expires_at?: string;
+  labels: MemberLabel[];
+}
+
+export interface NewsletterCampaign {
+  id: number;
+  subject: string;
+  body_html: string;
+  audience_type: string;
+  label_id?: number;
+  status: string;
+  recipient_count: number;
+  sent_count: number;
+  failed_count: number;
+  created_at: string;
+  sent_at?: string;
+}

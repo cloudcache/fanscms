@@ -23,6 +23,9 @@ import type {
   AuditLog,
   SiteConfig,
   ContentVersion,
+  MemberLabel,
+  MemberRow,
+  NewsletterCampaign,
   DashboardStats,
   BuildJob,
   MarkdownContent,
@@ -2052,6 +2055,57 @@ class ApiClient {
       body: JSON.stringify(data),
     });
   }
+  // ─────────────────────────── Member labels / newsletters ───────────────────────────
+
+  async creatorListMemberLabels() {
+    return this.request<ApiResponse<MemberLabel[]>>('/creator/member-labels');
+  }
+
+  async creatorCreateMemberLabel(data: { name: string; color?: string }) {
+    return this.request<ApiResponse<MemberLabel>>('/creator/member-labels', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async creatorDeleteMemberLabel(id: number) {
+    return this.request<ApiResponse<null>>(`/creator/member-labels/${id}`, { method: 'DELETE' });
+  }
+
+  async creatorListMemberDirectory(params?: { page?: number; per_page?: number; search?: string; label_id?: number }) {
+    const q = new URLSearchParams();
+    if (params?.page) q.set('page', String(params.page));
+    if (params?.per_page) q.set('per_page', String(params.per_page));
+    if (params?.search) q.set('search', params.search);
+    if (params?.label_id) q.set('label_id', String(params.label_id));
+    const qs = q.toString();
+    return this.request<ApiResponse<{ items: MemberRow[]; total: number; page: number; per_page: number }>>(
+      `/creator/member-directory${qs ? `?${qs}` : ''}`,
+    );
+  }
+
+  async creatorSetMemberLabels(userId: number, labelIds: number[]) {
+    return this.request<ApiResponse<null>>(`/creator/member-directory/${userId}/labels`, {
+      method: 'PUT',
+      body: JSON.stringify({ label_ids: labelIds }),
+    });
+  }
+
+  async creatorListNewsletters() {
+    return this.request<ApiResponse<NewsletterCampaign[]>>('/creator/newsletters');
+  }
+
+  async creatorCreateNewsletter(data: { subject: string; body_html: string; audience_type: string; label_id?: number }) {
+    return this.request<ApiResponse<NewsletterCampaign>>('/creator/newsletters', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async creatorSendNewsletter(id: number) {
+    return this.request<ApiResponse<NewsletterCampaign>>(`/creator/newsletters/${id}/send`, { method: 'POST' });
+  }
+
 }
 
 export class ApiError extends Error {
@@ -2063,6 +2117,8 @@ export class ApiError extends Error {
     this.code = code;
     this.errors = errors;
   }
+
+
 }
 
 export const api = new ApiClient();

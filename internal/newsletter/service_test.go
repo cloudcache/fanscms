@@ -1,0 +1,151 @@
+package newsletter
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
+)
+
+type fakeSender struct{ sent int }
+
+func (f *fakeSender) Send(context.Context, string, string, string) error { f.sent++; return nil }
+func (f *fakeSender) Enabled() bool                                      { return true }
+
+func setupNewsletterDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmts := []string{
+		`CREATE TABLE tenants (id INTEGER PRIMARY KEY, name TEXT, deleted_at DATETIME)`,
+		`CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, email TEXT, display_name TEXT, deleted_at DATETIME)`,
+		`CREATE TABLE visitor_plans (id INTEGER PRIMARY KEY, name TEXT, price INTEGER, billing_cycle TEXT)`,
+		`CREATE TABLE visitor_subscriptions (id INTEGER PRIMARY KEY, tenant_id INTEGER, user_id INTEGER, plan_id INTEGER, status TEXT, expires_at DATETIME)`,
+		`INSERT INTO tenants (id,name) VALUES (1,'Site')`,
+		`INSERT INTO users (id,username,email,display_name) VALUES (1,'paid','paid@x.com','Paid'),(2,'free','free@x.com','Free'),(3,'out','out@x.com','Out'),(4,'none','none@x.com','None')`,
+		`INSERT INTO visitor_plans (id,name,price,billing_cycle) VALUES (1,'Paid',1000,'monthly'),(2,'Free',0,'free')`,
+		`INSERT INTO visitor_subscriptions (id,tenant_id,user_id,plan_id,status,expires_at) VALUES
+			(1,1,1,1,'active',NULL),(2,1,2,2,'active',NULL),(3,1,3,1,'active',NULL)`,
+	}
+	for _, stmt := range stmts {
+		if err := db.Exec(stmt).Error; err != nil {
+			t.Fatalf("schema: %v", err)
+		}
+	}
+	if err := db.AutoMigrate(&MemberLabel{}, &MemberLabelAssignment{}, &MemberNewsletterPref{}, &NewsletterCampaign{}, &NewsletterDelivery{}); err != nil {
+		t.Fatalf("migrate newsletter: %v", err)
+	}
+	return db
+}
+
+func audienceIDs(t *testing.T, svc *Service, typ string, labelID *uint64) map[uint64]bool {
+	t.Helper()
+	rec, err := svc.audience(1, typ, labelID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[uint64]bool{}
+	for _, r := range rec {
+		out[r.UserID] = true
+	}
+	return out
+}
+
+func TestAudienceSegments(t *testing.T) {
+	db := setupNewsletterDB(t)
+	svc := NewService(db, &fakeSender{}, "secret", "")
+	db.Exec(`INSERT INTO member_newsletter_prefs (tenant_id,user_id,opted_out) VALUES (1,3,TRUE)`)
+	label, err := svc.CreateLabel(1, "VIP", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SetMemberLabels(1, 1, []uint64{label.ID}); err != nil {
+		t.Fatal(err)
+	}
+
+	all := audienceIDs(t, svc, "all", nil)
+	if !all[1] || !all[2] || all[3] || all[4] {
+		t.Fatalf("all audience = %v", all)
+	}
+	paid := audienceIDs(t, svc, "paid", nil)
+	if !paid[1] || paid[2] {
+		t.Fatalf("paid audience = %v", paid)
+	}
+	free := audienceIDs(t, svc, "free", nil)
+	if !free[2] || free[1] {
+		t.Fatalf("free audience = %v", free)
+	}
+	lab := audienceIDs(t, svc, "label", &label.ID)
+	if !lab[1] || lab[2] {
+		t.Fatalf("label audience = %v", lab)
+	}
+}
+
+func TestUnsubscribeAndSend(t *testing.T) {
+	db := setupNewsletterDB(t)
+	sender := &fakeSender{}
+	svc := NewService(db, sender, "secret", "https://site.test")
+
+	// Unsubscribe user 2 via signed token.
+	if err := svc.Unsubscribe(svc.UnsubscribeToken(1, 2)); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Unsubscribe(svc.UnsubscribeToken(1, 3)); err != nil {
+		t.Fatal(err)
+	}
+	if audienceIDs(t, svc, "all", nil)[2] || audienceIDs(t, svc, "all", nil)[3] {
+		t.Fatal("unsubscribed users must not be in audience")
+	}
+
+	camp, err := svc.CreateCampaign(1, 9, "Hello", "<p>hi</p>", "all", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.QueueCampaign(1, camp.ID); err != nil {
+		t.Fatal(err)
+	}
+	n, err := svc.SendQueued(context.Background())
+	if err != nil || n != 1 {
+		t.Fatalf("send n=%d err=%v", n, err)
+	}
+	if sender.sent != 1 {
+		t.Fatalf("sender.sent = %d, want 1 (only user 1)", sender.sent)
+	}
+	var status string
+	db.Raw(`SELECT status FROM newsletter_campaigns WHERE id=?`, camp.ID).Scan(&status)
+	if status != "sent" {
+		t.Fatalf("campaign status = %q", status)
+	}
+	// Rerun does nothing (no longer queued).
+	if n, _ := svc.SendQueued(context.Background()); n != 0 {
+		t.Fatalf("second send n=%d", n)
+	}
+}
+
+func TestListMembersIncludesLabels(t *testing.T) {
+	db := setupNewsletterDB(t)
+	svc := NewService(db, &fakeSender{}, "secret", "")
+	label, _ := svc.CreateLabel(1, "VIP", nil)
+	svc.SetMemberLabels(1, 1, []uint64{label.ID})
+	rows, total, err := svc.ListMembers(1, "", 0, 1, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 3 {
+		t.Fatalf("total = %d, want 3", total)
+	}
+	found := false
+	for _, r := range rows {
+		if r.UserID == 1 && len(r.Labels) == 1 && r.Labels[0].Name == "VIP" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("user 1 labels missing: %+v", rows)
+	}
+	_ = time.Now()
+}
