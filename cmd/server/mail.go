@@ -11,7 +11,7 @@ import (
 
 // collabMailerOrNil returns a collab.Mailer backed by SMTP, or nil interface when
 // SMTP is disabled (so collab keeps its own log fallback — a typed nil would not).
-func collabMailerOrNil(m *mailer.SMTPMailer) collab.Mailer {
+func collabMailerOrNil(m mailer.Sender) collab.Mailer {
 	if m == nil || !m.Enabled() {
 		return nil
 	}
@@ -19,7 +19,7 @@ func collabMailerOrNil(m *mailer.SMTPMailer) collab.Mailer {
 }
 
 // authMailer adapts the SMTP mailer to auth.Mailer (password reset).
-type authMailer struct{ m *mailer.SMTPMailer }
+type authMailer struct{ m mailer.Sender }
 
 func (a authMailer) SendPasswordReset(ctx context.Context, toEmail, resetURL string) error {
 	return a.m.Send(ctx, toEmail, "重置您的密码", passwordResetHTML(resetURL))
@@ -34,7 +34,7 @@ func (a authMailer) SendMagicLink(ctx context.Context, toEmail, loginURL string)
 }
 
 // collabMailer adapts the SMTP mailer to collab.Mailer (collaborator invites).
-type collabMailer struct{ m *mailer.SMTPMailer }
+type collabMailer struct{ m mailer.Sender }
 
 func (c collabMailer) SendCollabInvite(ctx context.Context, toEmail, acceptURL, siteName string) error {
 	return c.m.Send(ctx, toEmail, "协作邀请 · "+siteName, collabInviteHTML(siteName, acceptURL))

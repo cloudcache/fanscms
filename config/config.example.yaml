@@ -98,6 +98,8 @@ caddy:
 
 # Transactional email (password reset, collaborator invites, verification).
 email:
+  # provider: smtp | resend
+  provider: "smtp"
   host: "${SMTP_HOST}"
   port: 587
   username: "${SMTP_USERNAME}"
@@ -105,3 +107,6 @@ email:
   from: "${SMTP_FROM}"
   from_name: "CMS"
   tls: "starttls"
+  # When provider=resend, set RESEND_API_KEY and a verified sender in `from`.
+  resend_api_key: "${RESEND_API_KEY}"
+  # resend_base_url: "https://api.resend.com"

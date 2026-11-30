@@ -24,6 +24,12 @@ type Config struct {
 	TLS string
 }
 
+// Sender is the transactional email transport used by the application.
+type Sender interface {
+	Send(ctx context.Context, to, subject, htmlBody string) error
+	Enabled() bool
+}
+
 // SMTPMailer sends email via SMTP.
 type SMTPMailer struct{ cfg Config }
 

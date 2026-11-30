@@ -43,7 +43,20 @@ type Handler struct {
 	walletSvc      interface{} // *wallet.Service; stored as interface{} to avoid import cycle in this file
 	paymentReg     *payment.Registry
 	workspaceSvc   *workspace.Service
+	memberNotifier MemberNotifier
 }
+
+// MemberNotifier sends member lifecycle emails (best-effort). Implemented by
+// internal/notify.Notifier.
+type MemberNotifier interface {
+	SubscriptionActivated(ctx context.Context, userID, tenantID uint64, planName string, expiresAt *time.Time)
+	TrialStarted(ctx context.Context, userID, tenantID uint64, planName string, trialEnd *time.Time)
+	SubscriptionCanceled(ctx context.Context, userID, tenantID uint64, planName string, accessUntil *time.Time)
+	SubscriptionResumed(ctx context.Context, userID, tenantID uint64, planName string, expiresAt *time.Time)
+}
+
+// SetMemberNotifier installs the member lifecycle email sender.
+func (h *Handler) SetMemberNotifier(n MemberNotifier) { h.memberNotifier = n }
 
 // NewHandler creates a new tenant handler.
 func NewHandler(service *Service, db *gorm.DB, themesDir, platformDomain string, markdownSvc *block.MarkdownService, buildPublisher *build.BuildPublisher, gate *plangate.Gate, caddyMgr *caddy.Manager, tfs *tenantfs.Manager, workspaceSvc *workspace.Service) *Handler {

@@ -122,6 +122,13 @@ type EarningsReverser interface {
 	ReverseOrderEarnings(tx *gorm.DB, orderID uint64) error
 }
 
+// MemberNotifier sends member lifecycle emails (best-effort).
+type MemberNotifier interface {
+	SubscriptionActivated(ctx context.Context, userID, tenantID uint64, planName string, expiresAt *time.Time)
+	PaymentFailed(ctx context.Context, userID uint64, orderNo string)
+	Refunded(ctx context.Context, userID uint64, orderNo string, amountMinor int64, currency string)
+}
+
 // Service contains business logic for subscriptions, orders, and products.
 type Service struct {
 	db                *gorm.DB
@@ -131,6 +138,7 @@ type Service struct {
 	rechargeProcessor RechargeProcessor
 	earningsCreditor  EarningsCreditor
 	earningsReverser  EarningsReverser
+	memberNotifier    MemberNotifier
 }
 
 // NewService creates a new subscription Service.
@@ -156,6 +164,11 @@ func (s *Service) SetEarningsCreditor(c EarningsCreditor) {
 // SetEarningsReverser installs the creator-earnings reversal hook (refunds).
 func (s *Service) SetEarningsReverser(r EarningsReverser) {
 	s.earningsReverser = r
+}
+
+// SetMemberNotifier installs the member lifecycle email sender.
+func (s *Service) SetMemberNotifier(n MemberNotifier) {
+	s.memberNotifier = n
 }
 
 // ---- Product operations ----
@@ -447,7 +460,10 @@ func (s *Service) processPayment(ctx context.Context, payload *PaymentWebhookPay
 		}
 	}
 
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	var notifyUserID, notifyTenantID uint64
+	var notifyOrderID uint64
+	var notifyOrderNo, notifySource string
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		txRepo := &Repository{db: tx}
 
 		// Re-load the order under a row lock and re-check pending INSIDE the tx, so
@@ -515,8 +531,48 @@ func (s *Service) processPayment(ctx context.Context, payload *PaymentWebhookPay
 			}
 		}
 
+		notifyUserID = order.UserID
+		notifyTenantID = orderTenantID(order)
+		notifyOrderID = order.ID
+		notifyOrderNo = order.OrderNo
+		notifySource = source
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if s.memberNotifier != nil && notifyUserID > 0 {
+		switch {
+		case payload.Status == "paid" && notifySource == "visitor_plan":
+			planName := s.visitorPlanName(notifyOrderID)
+			var expires *time.Time
+			s.db.Raw(`SELECT expires_at FROM visitor_subscriptions WHERE order_id = ? ORDER BY id DESC LIMIT 1`, notifyOrderID).Scan(&expires)
+			s.memberNotifier.SubscriptionActivated(ctx, notifyUserID, notifyTenantID, planName, expires)
+		case payload.Status != "paid" && notifySource == "visitor_plan":
+			s.memberNotifier.PaymentFailed(ctx, notifyUserID, notifyOrderNo)
+		}
+	}
+	return nil
+}
+
+// visitorPlanName resolves the plan name for a visitor-plan order.
+func (s *Service) visitorPlanName(orderID uint64) string {
+	if orderID == 0 {
+		return ""
+	}
+	var extra struct {
+		PlanID uint `json:"plan_id"`
+	}
+	var raw *string
+	if err := s.db.Raw(`SELECT extra FROM orders WHERE id = ?`, orderID).Scan(&raw).Error; err != nil || raw == nil {
+		return ""
+	}
+	if err := json.Unmarshal([]byte(*raw), &extra); err != nil {
+		return ""
+	}
+	var name string
+	s.db.Raw(`SELECT name FROM visitor_plans WHERE id = ?`, extra.PlanID).Scan(&name)
+	return name
 }
 
 // orderTenantID returns the tenant recorded on the order's extra, falling back to
@@ -1019,7 +1075,7 @@ func (s *Service) applyRefund(ctx context.Context, order *Order) error {
 	if order == nil {
 		return ErrOrderNotFound
 	}
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var locked Order
 		q := tx
 		if tx.Dialector.Name() == "mysql" {
@@ -1091,4 +1147,11 @@ func (s *Service) applyRefund(ctx context.Context, order *Order) error {
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if s.memberNotifier != nil && order != nil {
+		s.memberNotifier.Refunded(ctx, order.UserID, order.OrderNo, order.Amount, order.Currency)
+	}
+	return nil
 }

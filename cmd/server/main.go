@@ -28,6 +28,7 @@ import (
 	"cms/internal/media"
 	"cms/internal/migrate"
 	"cms/internal/moderation"
+	"cms/internal/notify"
 	"cms/internal/payment"
 	"cms/internal/plangate"
 	"cms/internal/purchase"
@@ -282,16 +283,26 @@ func main() {
 	// Transactional email (report 12 §P1). When SMTP is configured, wire the real
 	// mailer into auth (password reset) and collaborators; otherwise services keep
 	// their log-only fallback.
-	mailSender := mailer.NewSMTP(mailer.Config{
-		Host: cfg.Email.Host, Port: cfg.Email.Port,
-		Username: cfg.Email.Username, Password: cfg.Email.Password,
-		From: cfg.Email.From, FromName: cfg.Email.FromName, TLS: cfg.Email.TLS,
-	})
+	var mailSender mailer.Sender
+	if strings.EqualFold(strings.TrimSpace(cfg.Email.Provider), "resend") {
+		mailSender = mailer.NewResend(mailer.ResendConfig{
+			APIKey:   cfg.Email.ResendAPIKey,
+			From:     cfg.Email.From,
+			FromName: cfg.Email.FromName,
+			BaseURL:  cfg.Email.ResendBaseURL,
+		})
+	} else {
+		mailSender = mailer.NewSMTP(mailer.Config{
+			Host: cfg.Email.Host, Port: cfg.Email.Port,
+			Username: cfg.Email.Username, Password: cfg.Email.Password,
+			From: cfg.Email.From, FromName: cfg.Email.FromName, TLS: cfg.Email.TLS,
+		})
+	}
 	if mailSender.Enabled() {
 		authService.SetMailer(authMailer{m: mailSender})
-		log.Printf("[mail] SMTP mailer enabled (%s:%d)", cfg.Email.Host, cfg.Email.Port)
+		log.Printf("[mail] mailer enabled (provider=%s)", cfg.Email.Provider)
 	} else {
-		log.Printf("[mail] SMTP not configured — transactional email uses log fallback")
+		log.Printf("[mail] mailer not configured — transactional email uses log fallback")
 	}
 	// Platform payment gateways are configured by admin via /admin/configs (stored in site_configs table).
 	// No gateway credentials should be placed in config.yaml.
@@ -490,6 +501,9 @@ func main() {
 	// Pass nil for caddy manager — cms-router now handles all tenant routing.
 	// Tenant handler's caddy operations (AddDomainBinding, RemoveDomain, etc.) will be silently skipped.
 	tenantHandler := tenant.NewHandler(tenantService, db, cfg.Template.ThemesDir, cfg.Server.PlatformDomain, markdownService, buildPublisher, featureGate, nil, tenantFS, workspaceService)
+	memberNotifier := notify.New(db, mailSender, os.Getenv("FRONTEND_BASE_URL"))
+	subscriptionService.SetMemberNotifier(memberNotifier)
+	tenantHandler.SetMemberNotifier(memberNotifier)
 	tenantHandler.SetWalletService(walletService)
 	tenantHandler.SetPaymentRegistry(paymentRegistry)
 

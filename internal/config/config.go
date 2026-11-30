@@ -60,6 +60,8 @@ type GitConfig struct {
 // EmailConfig holds SMTP settings for transactional mail (password reset,
 // verification, notifications). Host empty ⇒ mailer disabled (log fallback).
 type EmailConfig struct {
+	// Provider selects the transport: "smtp" (default) or "resend".
+	Provider string `yaml:"provider"`
 	Host     string `yaml:"host"`
 	Port     int    `yaml:"port"`
 	Username string `yaml:"username"`
@@ -67,6 +69,9 @@ type EmailConfig struct {
 	From     string `yaml:"from"`
 	FromName string `yaml:"from_name"`
 	TLS      string `yaml:"tls"` // starttls (default) | tls | none
+	// Resend API (used when provider=resend). From/FromName are shared above.
+	ResendAPIKey  string `yaml:"resend_api_key"`
+	ResendBaseURL string `yaml:"resend_base_url"`
 }
 
 type TemplateConfig struct {

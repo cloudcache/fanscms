@@ -764,6 +764,15 @@ func (h *Handler) PublicListVisitorPlans(c *gin.Context) {
 
 // ═══════════════════════════ Visitor: Subscriptions ═══════════════════════════
 
+func (h *Handler) visitorPlanName(planID uint) string {
+	if planID == 0 {
+		return ""
+	}
+	var name string
+	h.db.Table("visitor_plans").Select("name").Where("id = ?", planID).Scan(&name)
+	return name
+}
+
 // VisitorSubscribe handles POST /site/:slug/subscribe
 // Creates a visitor subscription (free plans activate immediately; paid plans create order).
 func (h *Handler) VisitorSubscribe(c *gin.Context) {
@@ -826,6 +835,9 @@ func (h *Handler) VisitorSubscribe(c *gin.Context) {
 			response.InternalError(c, "创建订阅失败")
 			return
 		}
+		if h.memberNotifier != nil {
+			h.memberNotifier.SubscriptionActivated(c.Request.Context(), userID, t.ID, vp.Name, nil)
+		}
 		response.Success(c, gin.H{
 			"subscription": sub,
 			"message":      "订阅成功",
@@ -856,6 +868,9 @@ func (h *Handler) VisitorSubscribe(c *gin.Context) {
 			if err := h.db.Create(&sub).Error; err != nil {
 				response.InternalError(c, "创建试用订阅失败")
 				return
+			}
+			if h.memberNotifier != nil {
+				h.memberNotifier.TrialStarted(c.Request.Context(), userID, t.ID, vp.Name, &trialEnd)
 			}
 			response.Success(c, gin.H{
 				"subscription": sub,
@@ -934,6 +949,9 @@ func (h *Handler) VisitorSubscribe(c *gin.Context) {
 				"expires_at": expiresAt,
 			})
 
+			if h.memberNotifier != nil {
+				h.memberNotifier.SubscriptionActivated(c.Request.Context(), userID, t.ID, vp.Name, expiresAt)
+			}
 			response.Success(c, gin.H{
 				"subscription": pendingSub,
 				"ling_amount":  lingCost,
@@ -1143,6 +1161,9 @@ func (h *Handler) VisitorCancelSubscription(c *gin.Context) {
 			"cancel_at_period_end": false,
 			"canceled_at":          now,
 		})
+		if h.memberNotifier != nil {
+			h.memberNotifier.SubscriptionCanceled(c.Request.Context(), userID, sub.TenantID, h.visitorPlanName(sub.PlanID), nil)
+		}
 		response.Success(c, gin.H{"message": "订阅已取消"})
 		return
 	}
@@ -1150,6 +1171,9 @@ func (h *Handler) VisitorCancelSubscription(c *gin.Context) {
 	h.db.Model(&sub).Updates(map[string]interface{}{
 		"cancel_at_period_end": true,
 	})
+	if h.memberNotifier != nil {
+		h.memberNotifier.SubscriptionCanceled(c.Request.Context(), userID, sub.TenantID, h.visitorPlanName(sub.PlanID), sub.ExpiresAt)
+	}
 	response.Success(c, gin.H{
 		"message":              "已设置在当前周期结束后取消，到期前仍可正常访问",
 		"cancel_at_period_end": true,
@@ -1187,6 +1211,9 @@ func (h *Handler) VisitorResumeSubscription(c *gin.Context) {
 		return
 	}
 	h.db.Model(&sub).Update("cancel_at_period_end", false)
+	if h.memberNotifier != nil {
+		h.memberNotifier.SubscriptionResumed(c.Request.Context(), userID, sub.TenantID, h.visitorPlanName(sub.PlanID), sub.ExpiresAt)
+	}
 	response.Success(c, gin.H{"message": "已恢复订阅自动续期（到期前有效）", "cancel_at_period_end": false})
 }
 
