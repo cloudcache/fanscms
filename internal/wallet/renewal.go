@@ -64,7 +64,8 @@ func (s *Service) RenewDueVisitorSubscriptions(ctx context.Context) (int, error)
 		   AND vs.cancel_at_period_end = FALSE
 		   AND vs.status IN ('active','grace_period','past_due')
 		   AND vs.expires_at IS NOT NULL
-		   AND vs.expires_at <= ?`, now).Scan(&rows).Error; err != nil {
+		   AND vs.expires_at <= ?
+		   AND NOT EXISTS (SELECT 1 FROM gateway_subscriptions gs WHERE gs.visitor_subscription_id = vs.id)`, now).Scan(&rows).Error; err != nil {
 		return 0, err
 	}
 

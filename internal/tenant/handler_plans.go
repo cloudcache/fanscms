@@ -992,13 +992,26 @@ func (h *Handler) VisitorSubscribe(c *gin.Context) {
 		return
 	}
 
-	extraJSON, _ := json.Marshal(map[string]interface{}{
+	// Stripe supports true recurring subscriptions; other gateways fall back to a
+	// fixed-term one-time checkout.
+	subscriptionMode := strings.EqualFold(channel, "stripe") && isRecurringBillingCycle(vp.BillingCycle)
+	interval, intervalCount := billingInterval(vp.BillingCycle)
+	customerEmail := ""
+	h.db.Table("users").Select("email").Where("id = ?", userID).Scan(&customerEmail)
+
+	extraMap := map[string]interface{}{
 		"source":        "visitor_plan",
 		"plan_id":       vp.ID,
 		"tenant_id":     t.ID,
 		"plan_name":     vp.Name,
 		"gateway_scope": scope,
-	})
+	}
+	if subscriptionMode {
+		extraMap["billing_mode"] = "subscription"
+		extraMap["billing_interval"] = interval
+		extraMap["billing_interval_count"] = intervalCount
+	}
+	extraJSON, _ := json.Marshal(extraMap)
 	extraStr := string(extraJSON)
 
 	// Insert order via raw SQL to match existing orders table.
@@ -1009,20 +1022,27 @@ func (h *Handler) VisitorSubscribe(c *gin.Context) {
 	)
 
 	successURL := visitorSubscribeReturnURL(c, orderNo, req.ReturnTo)
-	checkout, checkoutErr := gw.CreateCheckoutSession(&payment.CheckoutParams{
+	checkoutParams := &payment.CheckoutParams{
 		OrderNo:       orderNo,
 		Amount:        vp.Price,
 		Currency:      vp.Currency,
 		ProductName:   vp.Name,
 		SuccessURL:    successURL,
 		CancelURL:     successURL,
-		CustomerEmail: "",
+		CustomerEmail: customerEmail,
 		Metadata: map[string]string{
 			"source":    "visitor_plan",
 			"tenant_id": fmt.Sprintf("%d", t.ID),
 			"plan_id":   fmt.Sprintf("%d", vp.ID),
 		},
-	})
+	}
+	if subscriptionMode {
+		checkoutParams.Mode = "subscription"
+		checkoutParams.Interval = interval
+		checkoutParams.IntervalCount = intervalCount
+		checkoutParams.Metadata["billing_mode"] = "subscription"
+	}
+	checkout, checkoutErr := gw.CreateCheckoutSession(checkoutParams)
 	if checkoutErr != nil || checkout == nil {
 		response.InternalError(c, "创建支付会话失败")
 		return
@@ -1046,6 +1066,25 @@ func (h *Handler) VisitorSubscribe(c *gin.Context) {
 		"checkout_url":    checkout.RedirectURL,
 		"payment_channel": channel,
 	})
+}
+
+func isRecurringBillingCycle(cycle string) bool {
+	switch strings.ToLower(strings.TrimSpace(cycle)) {
+	case "monthly", "quarterly", "yearly":
+		return true
+	}
+	return false
+}
+
+func billingInterval(cycle string) (string, int64) {
+	switch strings.ToLower(strings.TrimSpace(cycle)) {
+	case "quarterly":
+		return "month", 3
+	case "yearly":
+		return "year", 1
+	default:
+		return "month", 1
+	}
 }
 
 func visitorSubscribeReturnURL(c *gin.Context, orderNo, rawReturnTo string) string {
@@ -1135,6 +1174,36 @@ func (h *Handler) VisitorMySubscriptions(c *gin.Context) {
 	response.Success(c, resp)
 }
 
+// gatewaySubscriptionManager resolves the provider subscription manager for a local
+// visitor subscription (Stripe recurring). Returns false when not a gateway sub.
+func (h *Handler) gatewaySubscriptionManager(subID, tenantID uint64) (payment.SubscriptionManager, string, bool) {
+	if h.paymentReg == nil {
+		return nil, "", false
+	}
+	var row struct {
+		Provider       string `gorm:"column:provider"`
+		SubscriptionID string `gorm:"column:subscription_id"`
+		GatewayScope   string `gorm:"column:gateway_scope"`
+	}
+	h.db.Raw(`SELECT provider, subscription_id, gateway_scope FROM gateway_subscriptions
+		WHERE visitor_subscription_id = ? LIMIT 1`, subID).Scan(&row)
+	if strings.TrimSpace(row.SubscriptionID) == "" {
+		return nil, "", false
+	}
+	var gw payment.Gateway
+	var err error
+	if row.GatewayScope == "creator" {
+		gw, err = h.paymentReg.GetCreatorGateway(tenantID, row.Provider)
+	} else {
+		gw, err = h.paymentReg.GetPlatformGateway(row.Provider)
+	}
+	if err != nil || gw == nil {
+		return nil, "", false
+	}
+	mgr, ok := gw.(payment.SubscriptionManager)
+	return mgr, row.SubscriptionID, ok
+}
+
 // VisitorCancelSubscription handles POST /my-subscriptions/:id/cancel
 func (h *Handler) VisitorCancelSubscription(c *gin.Context) {
 	userID, ok := middleware.GetUserID(c)
@@ -1178,6 +1247,13 @@ func (h *Handler) VisitorCancelSubscription(c *gin.Context) {
 		}
 		response.Success(c, gin.H{"message": "订阅已取消"})
 		return
+	}
+
+	if mgr, providerSubID, ok := h.gatewaySubscriptionManager(sub.ID, sub.TenantID); ok {
+		if err := mgr.SetSubscriptionCancelAtPeriodEnd(providerSubID, true); err != nil {
+			response.InternalError(c, "更新支付订阅失败: "+err.Error())
+			return
+		}
 	}
 
 	h.db.Model(&sub).Updates(map[string]interface{}{
@@ -1225,6 +1301,13 @@ func (h *Handler) VisitorResumeSubscription(c *gin.Context) {
 		response.BadRequest(c, "订阅已到期，请重新订阅")
 		return
 	}
+	if mgr, providerSubID, ok := h.gatewaySubscriptionManager(sub.ID, sub.TenantID); ok {
+		if err := mgr.SetSubscriptionCancelAtPeriodEnd(providerSubID, false); err != nil {
+			response.InternalError(c, "更新支付订阅失败: "+err.Error())
+			return
+		}
+	}
+
 	h.db.Model(&sub).Update("cancel_at_period_end", false)
 	if h.memberNotifier != nil {
 		h.memberNotifier.SubscriptionResumed(c.Request.Context(), userID, sub.TenantID, h.visitorPlanName(sub.PlanID), sub.ExpiresAt)
@@ -1261,6 +1344,12 @@ func (h *Handler) VisitorSetAutoRenew(c *gin.Context) {
 	}
 	if sub.Status != "active" && sub.Status != "trialing" && sub.Status != "grace_period" {
 		response.BadRequest(c, "当前订阅状态无法修改自动续费")
+		return
+	}
+	var gatewaySubs int64
+	h.db.Table("gateway_subscriptions").Where("visitor_subscription_id = ?", sub.ID).Count(&gatewaySubs)
+	if gatewaySubs > 0 {
+		response.BadRequest(c, "该订阅通过支付网关自动续费，请在账单门户中管理")
 		return
 	}
 	if req.Enabled {

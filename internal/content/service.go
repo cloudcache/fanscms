@@ -980,8 +980,8 @@ func (s *ContentService) hasActiveVisitorSubscription(userID uint64, tenantID ui
 	var count int64
 	s.db.Raw(
 		`SELECT COUNT(*) FROM visitor_subscriptions
-		 WHERE user_id = ? AND tenant_id = ? AND status IN ('active','trialing','grace_period')
-		 AND (status = 'grace_period' OR expires_at IS NULL OR expires_at > ?)`,
+		 WHERE user_id = ? AND tenant_id = ? AND status IN ('active','trialing','grace_period','past_due')
+		 AND (status IN ('grace_period','past_due') OR expires_at IS NULL OR expires_at > ?)`,
 		userID, tenantID, time.Now(),
 	).Scan(&count)
 	return count > 0

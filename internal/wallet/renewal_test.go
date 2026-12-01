@@ -40,6 +40,7 @@ func setupRenewalDB(t *testing.T) *gorm.DB {
 			status TEXT, expires_at DATETIME, auto_renew INTEGER, renewal_reminder_sent_at DATETIME, cancel_at_period_end INTEGER, canceled_at DATETIME)`,
 		`CREATE TABLE tenants (id INTEGER PRIMARY KEY, creator_id INTEGER, name TEXT, deleted_at DATETIME)`,
 		`CREATE TABLE site_configs (config_key TEXT PRIMARY KEY, config_value TEXT, value_type TEXT, description TEXT)`,
+		`CREATE TABLE gateway_subscriptions (id INTEGER PRIMARY KEY, visitor_subscription_id INTEGER)`,
 	} {
 		if err := db.Exec(stmt).Error; err != nil {
 			t.Fatalf("schema: %v", err)

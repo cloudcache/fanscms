@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -1166,6 +1167,9 @@ func (s *Service) applyRefund(ctx context.Context, order *Order) error {
 	if err != nil {
 		return err
 	}
+	// Stop the provider recurring subscription (if any) so a refunded member is not
+	// charged again by the gateway.
+	s.cancelGatewaySubscriptionForOrder(ctx, order.ID)
 	if s.memberNotifier != nil && order != nil {
 		s.memberNotifier.Refunded(ctx, order.UserID, order.OrderNo, order.Amount, order.Currency)
 	}
@@ -1175,4 +1179,36 @@ func (s *Service) applyRefund(ctx context.Context, order *Order) error {
 		})
 	}
 	return nil
+}
+
+// cancelGatewaySubscriptionForOrder cancels the provider-side recurring subscription
+// linked to a refunded order (best-effort; failures are logged).
+func (s *Service) cancelGatewaySubscriptionForOrder(ctx context.Context, orderID uint64) {
+	if s.registry == nil || orderID == 0 {
+		return
+	}
+	var g GatewaySubscription
+	if err := s.db.Where("order_id = ?", orderID).First(&g).Error; err != nil {
+		return
+	}
+	var gw payment.Gateway
+	var err error
+	if g.GatewayScope == "creator" {
+		gw, err = s.registry.GetCreatorGateway(g.TenantID, g.Provider)
+	} else {
+		gw, err = s.registry.GetPlatformGateway(g.Provider)
+	}
+	if err != nil || gw == nil {
+		return
+	}
+	mgr, ok := gw.(payment.SubscriptionManager)
+	if !ok {
+		return
+	}
+	if err := mgr.CancelSubscription(g.SubscriptionID); err != nil {
+		log.Printf("[refund] cancel provider subscription %s failed: %v", g.SubscriptionID, err)
+	}
+	s.db.Model(&GatewaySubscription{}).Where("id = ?", g.ID).Updates(map[string]interface{}{
+		"status": "canceled", "cancel_at_period_end": false,
+	})
 }

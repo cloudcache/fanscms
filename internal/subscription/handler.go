@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"cms/internal/payment"
@@ -430,6 +431,31 @@ func (h *Handler) processGatewayWebhook(c *gin.Context, gw payment.Gateway, prov
 		response.Unauthorized(c, "签名验证失败: "+err.Error())
 		return
 	}
+	// Recurring subscription lifecycle (Stripe Subscription + invoices).
+	if strings.HasPrefix(event.Type, "invoice.") || strings.HasPrefix(event.Type, "customer.subscription.") {
+		if err := h.svc.HandleGatewaySubscriptionEvent(c.Request.Context(), provider, event); err != nil {
+			if errors.Is(err, ErrOrderNotFound) {
+				response.Success(c, nil)
+				return
+			}
+			response.InternalError(c, "处理订阅回调失败")
+			return
+		}
+		response.Success(c, nil)
+		return
+	}
+	if event.Type == "checkout.session.completed" && event.Mode == "subscription" {
+		if err := h.svc.RegisterGatewaySubscription(c.Request.Context(), provider, event.OrderNo, event.SubscriptionID, event.CustomerID); err != nil {
+			// Unknown order is non-fatal for subscription checkout acknowledgements.
+			if !errors.Is(err, ErrOrderNotFound) {
+				response.InternalError(c, "登记订阅失败")
+				return
+			}
+		}
+		response.Success(c, nil)
+		return
+	}
+
 	// Informational events (e.g. PayPal CHECKOUT.ORDER.APPROVED, which only triggers
 	// capture) carry no actionable status — acknowledge and stop.
 	if event.Status == "" {

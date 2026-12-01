@@ -22,6 +22,13 @@ type BillingPortalProvider interface {
 	CreateBillingPortalSession(customerID, returnURL string) (string, error)
 }
 
+// SubscriptionManager is implemented by gateways that hold a provider-side
+// recurring subscription which can be toggled to cancel at period end.
+type SubscriptionManager interface {
+	SetSubscriptionCancelAtPeriodEnd(subscriptionID string, cancel bool) error
+	CancelSubscription(subscriptionID string) error
+}
+
 // CheckoutParams holds the parameters for creating a checkout session.
 type CheckoutParams struct {
 	OrderNo       string
@@ -32,6 +39,11 @@ type CheckoutParams struct {
 	CancelURL     string
 	CustomerEmail string
 	Metadata      map[string]string // extra data (source, plan_id, tenant_id, etc.)
+	// Mode "subscription" makes gateways that support recurring billing create a
+	// provider subscription (Stripe Subscription). Empty/"payment" = one-time.
+	Mode          string
+	Interval      string // "month" | "year" (for subscription mode)
+	IntervalCount int64
 }
 
 // CheckoutResult holds the result of a checkout session creation.
@@ -56,6 +68,13 @@ type WebhookEvent struct {
 	// CustomerID is the provider customer id (Stripe Customer) when reported; used
 	// to open the billing portal for invoices/card updates.
 	CustomerID string
-	PaidAt     *time.Time
-	RawData    map[string]interface{}
+	// Subscription fields for recurring billing events.
+	Mode              string     // "payment" | "subscription" (checkout completed)
+	SubscriptionID    string     // provider subscription id
+	InvoiceID         string     // provider invoice id (invoice.* events)
+	BillingReason     string     // e.g. subscription_create | subscription_cycle
+	PeriodEnd         *time.Time // current period end / next renewal
+	CancelAtPeriodEnd bool
+	PaidAt            *time.Time
+	RawData           map[string]interface{}
 }

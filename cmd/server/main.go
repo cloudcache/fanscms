@@ -777,8 +777,8 @@ func main() {
 						FROM visitor_subscriptions vs
 						LEFT JOIN visitor_plans vp ON vp.id = vs.plan_id
 						WHERE vs.tenant_id = ? AND vs.user_id = ?
-						  AND vs.status IN ('active','trialing','grace_period')
-						  AND (vs.status = 'grace_period' OR vs.expires_at IS NULL OR vs.expires_at > NOW())
+						  AND vs.status IN ('active','trialing','grace_period','past_due')
+						  AND (vs.status IN ('grace_period','past_due') OR vs.expires_at IS NULL OR vs.expires_at > NOW())
 					`, tenantID, userID).Scan(&subscriptionRows)
 					snapshot.ActivePlanIDs = make(map[uint64]struct{}, len(subscriptionRows))
 					for _, row := range subscriptionRows {
