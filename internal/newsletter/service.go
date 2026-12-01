@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/csv"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -192,7 +193,7 @@ type recipient struct {
 	Email  string `gorm:"column:email"`
 }
 
-func (s *Service) audience(tenantID uint64, audienceType string, labelID *uint64) ([]recipient, error) {
+func (s *Service) audience(tenantID uint64, audienceType string, labelID, segmentID *uint64) ([]recipient, error) {
 	q := `SELECT DISTINCT vs.user_id, u.email
 		FROM visitor_subscriptions vs
 		JOIN users u ON u.id = vs.user_id
@@ -213,6 +214,22 @@ func (s *Service) audience(tenantID uint64, audienceType string, labelID *uint64
 		}
 		q += " AND EXISTS (SELECT 1 FROM member_label_assignments a WHERE a.tenant_id = vs.tenant_id AND a.user_id = vs.user_id AND a.label_id = ?)"
 		args = append(args, *labelID)
+	case "segment":
+		if segmentID == nil || *segmentID == 0 {
+			return nil, errors.New("segment audience requires segment_id")
+		}
+		var seg MemberSegment
+		if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, *segmentID).First(&seg).Error; err != nil {
+			return nil, errors.New("segment not found")
+		}
+		cond, condArgs, err := segmentConditions(seg.RulesJSON)
+		if err != nil {
+			return nil, err
+		}
+		if cond != "" {
+			q += " AND (" + cond + ")"
+			args = append(args, condArgs...)
+		}
 	default:
 		return nil, errors.New("invalid audience type")
 	}
@@ -229,7 +246,7 @@ func (s *Service) ListCampaigns(tenantID uint64) ([]NewsletterCampaign, error) {
 	return out, err
 }
 
-func (s *Service) CreateCampaign(tenantID, createdBy uint64, subject, bodyHTML, audienceType string, labelID *uint64) (*NewsletterCampaign, error) {
+func (s *Service) CreateCampaign(tenantID, createdBy uint64, subject, bodyHTML, audienceType string, labelID, segmentID *uint64) (*NewsletterCampaign, error) {
 	subject = strings.TrimSpace(subject)
 	bodyHTML = strings.TrimSpace(bodyHTML)
 	if subject == "" || bodyHTML == "" {
@@ -244,6 +261,7 @@ func (s *Service) CreateCampaign(tenantID, createdBy uint64, subject, bodyHTML, 
 		BodyHTML:     bodyHTML,
 		AudienceType: audienceType,
 		LabelID:      labelID,
+		SegmentID:    segmentID,
 		Status:       "draft",
 	}
 	cb := createdBy
@@ -263,7 +281,7 @@ func (s *Service) QueueCampaign(tenantID, id uint64) (*NewsletterCampaign, error
 	if c.Status != "draft" && c.Status != "failed" {
 		return nil, errors.New("campaign cannot be queued in its current status")
 	}
-	recips, err := s.audience(tenantID, c.AudienceType, c.LabelID)
+	recips, err := s.audience(tenantID, c.AudienceType, c.LabelID, c.SegmentID)
 	if err != nil {
 		return nil, err
 	}
@@ -311,7 +329,7 @@ func (s *Service) SendQueued(ctx context.Context) (int, error) {
 		if claim.Error != nil || claim.RowsAffected == 0 {
 			continue
 		}
-		recips, err := s.audience(c.TenantID, c.AudienceType, c.LabelID)
+		recips, err := s.audience(c.TenantID, c.AudienceType, c.LabelID, c.SegmentID)
 		if err != nil {
 			s.db.Model(&NewsletterCampaign{}).Where("id = ?", c.ID).Update("status", "failed")
 			continue
@@ -792,4 +810,135 @@ func (s *Service) ExportMembersCSV(tenantID uint64, w io.Writer) error {
 	}
 	cw.Flush()
 	return cw.Error()
+}
+
+// ── Segments ────────────────────────────────────────────────────────────────
+
+type segmentRules struct {
+	Match        string   `json:"match"` // all | any
+	Statuses     []string `json:"statuses"`
+	PlanIDs      []uint   `json:"plan_ids"`
+	TierLevelMin *uint    `json:"tier_level_min"`
+	LabelIDs     []uint   `json:"label_ids"`
+	HasPurchase  *bool    `json:"has_purchase"`
+}
+
+func validStatus(v string) bool {
+	switch v {
+	case "active", "trialing", "grace_period", "past_due", "canceled", "expired":
+		return true
+	}
+	return false
+}
+
+// segmentConditions converts segment rules into a SQL condition + args.
+func segmentConditions(rulesJSON string) (string, []interface{}, error) {
+	if strings.TrimSpace(rulesJSON) == "" {
+		return "", nil, nil
+	}
+	var rules segmentRules
+	if err := json.Unmarshal([]byte(rulesJSON), &rules); err != nil {
+		return "", nil, errors.New("invalid segment rules")
+	}
+	match := strings.ToLower(strings.TrimSpace(rules.Match))
+	if match != "any" {
+		match = "all"
+	}
+	var conds []string
+	var args []interface{}
+	if len(rules.Statuses) > 0 {
+		statuses := make([]string, 0, len(rules.Statuses))
+		for _, v := range rules.Statuses {
+			if validStatus(v) {
+				statuses = append(statuses, v)
+			}
+		}
+		if len(statuses) > 0 {
+			conds = append(conds, "vs.status IN ?")
+			args = append(args, statuses)
+		}
+	}
+	if len(rules.PlanIDs) > 0 {
+		conds = append(conds, "vs.plan_id IN ?")
+		args = append(args, rules.PlanIDs)
+	}
+	if rules.TierLevelMin != nil {
+		conds = append(conds, "EXISTS (SELECT 1 FROM visitor_plans vpx WHERE vpx.id = vs.plan_id AND vpx.tier_level >= ?)")
+		args = append(args, *rules.TierLevelMin)
+	}
+	if len(rules.LabelIDs) > 0 {
+		conds = append(conds, "EXISTS (SELECT 1 FROM member_label_assignments a WHERE a.tenant_id = vs.tenant_id AND a.user_id = vs.user_id AND a.label_id IN ?)")
+		args = append(args, rules.LabelIDs)
+	}
+	if rules.HasPurchase != nil {
+		if *rules.HasPurchase {
+			conds = append(conds, "EXISTS (SELECT 1 FROM content_purchases cp WHERE cp.tenant_id = vs.tenant_id AND cp.user_id = vs.user_id AND cp.status = 'completed')")
+		} else {
+			conds = append(conds, "NOT EXISTS (SELECT 1 FROM content_purchases cp WHERE cp.tenant_id = vs.tenant_id AND cp.user_id = vs.user_id AND cp.status = 'completed')")
+		}
+	}
+	if len(conds) == 0 {
+		return "", nil, nil
+	}
+	joiner := " AND "
+	if match == "any" {
+		joiner = " OR "
+	}
+	return strings.Join(conds, joiner), args, nil
+}
+
+func (s *Service) ListSegments(tenantID uint64) ([]MemberSegmentView, error) {
+	var rows []MemberSegment
+	if err := s.db.Where("tenant_id = ?", tenantID).Order("name ASC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]MemberSegmentView, 0, len(rows))
+	for _, r := range rows {
+		rules := json.RawMessage(r.RulesJSON)
+		if len(rules) == 0 {
+			rules = json.RawMessage("{}")
+		}
+		out = append(out, MemberSegmentView{ID: r.ID, Name: r.Name, Slug: r.Slug, Rules: rules, CreatedAt: r.CreatedAt})
+	}
+	return out, nil
+}
+
+func (s *Service) CreateSegment(tenantID uint64, name string, rules json.RawMessage) (*MemberSegmentView, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, errors.New("segment name is required")
+	}
+	if len(rules) == 0 {
+		rules = json.RawMessage("{}")
+	}
+	var parsed segmentRules
+	if err := json.Unmarshal(rules, &parsed); err != nil {
+		return nil, errors.New("invalid segment rules")
+	}
+	// Validate conditions produce valid SQL early.
+	if _, _, err := segmentConditions(string(rules)); err != nil {
+		return nil, err
+	}
+	base := utils.Slugify(name)
+	if base == "" {
+		base = "segment"
+	}
+	slug := base
+	for i := 2; i < 1000; i++ {
+		var n int64
+		s.db.Model(&MemberSegment{}).Where("tenant_id = ? AND slug = ?", tenantID, slug).Count(&n)
+		if n == 0 {
+			break
+		}
+		slug = fmt.Sprintf("%s-%d", base, i)
+	}
+	seg := &MemberSegment{TenantID: tenantID, Name: name, Slug: slug, RulesJSON: string(rules)}
+	if err := s.db.Create(seg).Error; err != nil {
+		return nil, err
+	}
+	return &MemberSegmentView{ID: seg.ID, Name: seg.Name, Slug: seg.Slug, Rules: json.RawMessage(seg.RulesJSON), CreatedAt: seg.CreatedAt}, nil
+}
+
+func (s *Service) DeleteSegment(tenantID, id uint64) error {
+	return s.db.Where("tenant_id = ? AND id = ?", tenantID, id).Delete(&MemberSegment{}).Error
 }

@@ -160,7 +160,8 @@ func (s *Service) Test(ctx context.Context, tenantID, id uint64) error {
 	return s.send(ctx, &w, "ping", map[string]interface{}{"message": "member webhook test"})
 }
 
-// Emit delivers an event to all matching active webhooks (best-effort, async).
+// Emit persists a durable delivery for each matching active webhook, then
+// attempts delivery asynchronously (failures are retried by the scheduler).
 func (s *Service) Emit(tenantID uint64, event string, data map[string]interface{}) {
 	if s == nil || s.db == nil || tenantID == 0 || event == "" {
 		return
@@ -172,20 +173,162 @@ func (s *Service) Emit(tenantID uint64, event string, data map[string]interface{
 	if len(hooks) == 0 {
 		return
 	}
-	go func(hooks []MemberWebhook) {
+	body, err := buildBody(tenantID, event, data)
+	if err != nil {
+		return
+	}
+	now := time.Now()
+	var deliveries []*MemberWebhookDelivery
+	for i := range hooks {
+		h := hooks[i]
+		evs := splitEvents(h.Events)
+		if len(evs) > 0 && !contains(evs, event) {
+			continue
+		}
+		d := &MemberWebhookDelivery{
+			WebhookID: h.ID, TenantID: tenantID, Event: event, Payload: string(body),
+			Status: "pending", NextAttemptAt: &now,
+		}
+		if err := s.db.Create(d).Error; err != nil {
+			log.Printf("[memberhook] persist delivery %s for tenant %d failed: %v", event, tenantID, err)
+			continue
+		}
+		deliveries = append(deliveries, d)
+	}
+	if len(deliveries) == 0 {
+		return
+	}
+	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		for i := range hooks {
-			h := hooks[i]
-			evs := splitEvents(h.Events)
-			if len(evs) > 0 && !contains(evs, event) {
+		for _, d := range deliveries {
+			var h MemberWebhook
+			if err := s.db.First(&h, d.WebhookID).Error; err != nil {
 				continue
 			}
-			if err := s.send(ctx, &h, event, data); err != nil {
-				log.Printf("[memberhook] deliver %s to tenant %d failed: %v", event, tenantID, err)
-			}
+			s.deliver(ctx, &h, d)
 		}
-	}(hooks)
+	}()
+}
+
+const maxDeliveryAttempts = 5
+
+func buildBody(tenantID uint64, event string, data map[string]interface{}) ([]byte, error) {
+	return json.Marshal(map[string]interface{}{
+		"event":     event,
+		"tenant_id": tenantID,
+		"data":      data,
+		"timestamp": time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+func deliveryBackoff(attempts int) time.Duration {
+	d := time.Duration(1<<uint(attempts)) * time.Minute
+	if d > time.Hour {
+		d = time.Hour
+	}
+	return d
+}
+
+// deliver performs one delivery attempt and persists the attempt/backoff state.
+func (s *Service) deliver(ctx context.Context, h *MemberWebhook, d *MemberWebhookDelivery) {
+	if h == nil || d == nil {
+		return
+	}
+	sentAt := time.Now()
+	err := s.sendBody(ctx, h, []byte(d.Payload), d.Event)
+	d.Attempts++
+	updates := map[string]interface{}{"attempts": d.Attempts}
+	if err != nil {
+		log.Printf("[memberhook] deliver %s to tenant %d failed (attempt %d): %v", d.Event, d.TenantID, d.Attempts, err)
+		msg := err.Error()
+		updates["last_error"] = msg
+		if d.Attempts >= maxDeliveryAttempts {
+			updates["status"] = "failed"
+			updates["next_attempt_at"] = nil
+		} else {
+			next := time.Now().Add(deliveryBackoff(d.Attempts))
+			updates["status"] = "pending"
+			updates["next_attempt_at"] = next
+		}
+	} else {
+		updates["status"] = "success"
+		updates["delivered_at"] = sentAt
+		updates["next_attempt_at"] = nil
+		updates["last_error"] = nil
+	}
+	s.db.Model(&MemberWebhookDelivery{}).Where("id = ?", d.ID).Updates(updates)
+}
+
+// RetryPending retries due pending deliveries (scheduler job).
+func (s *Service) RetryPending(ctx context.Context) (int, error) {
+	if s == nil || s.db == nil {
+		return 0, nil
+	}
+	now := time.Now()
+	var due []MemberWebhookDelivery
+	if err := s.db.Where("status = ? AND attempts < ? AND (next_attempt_at IS NULL OR next_attempt_at <= ?)",
+		"pending", maxDeliveryAttempts, now).Order("id ASC").Limit(50).Find(&due).Error; err != nil {
+		return 0, err
+	}
+	processed := 0
+	for i := range due {
+		d := due[i]
+		var h MemberWebhook
+		if err := s.db.First(&h, d.WebhookID).Error; err != nil {
+			continue // webhook deleted → cascade should remove, skip defensively
+		}
+		if !h.Active {
+			continue
+		}
+		s.deliver(ctx, &h, &d)
+		processed++
+	}
+	return processed, nil
+}
+
+// RetryDelivery resets one delivery for an immediate manual retry.
+func (s *Service) RetryDelivery(tenantID, id uint64) error {
+	now := time.Now()
+	return s.db.Model(&MemberWebhookDelivery{}).
+		Where("tenant_id = ? AND id = ?", tenantID, id).
+		Updates(map[string]interface{}{
+			"status": "pending", "attempts": 0, "next_attempt_at": now, "last_error": nil,
+		}).Error
+}
+
+// ListDeliveries returns delivery history for a tenant (optionally filtered).
+func (s *Service) ListDeliveries(tenantID, webhookID uint64, status string, page, perPage int) ([]MemberWebhookDeliveryView, int64, error) {
+	if page < 1 {
+		page = 1
+	}
+	if perPage < 1 || perPage > 100 {
+		perPage = 20
+	}
+	q := s.db.Model(&MemberWebhookDelivery{}).Where("tenant_id = ?", tenantID)
+	if webhookID > 0 {
+		q = q.Where("webhook_id = ?", webhookID)
+	}
+	if strings.TrimSpace(status) != "" {
+		q = q.Where("status = ?", strings.TrimSpace(status))
+	}
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var rows []MemberWebhookDelivery
+	if err := q.Order("id DESC").Offset((page - 1) * perPage).Limit(perPage).Find(&rows).Error; err != nil {
+		return nil, 0, err
+	}
+	out := make([]MemberWebhookDeliveryView, 0, len(rows))
+	for _, d := range rows {
+		out = append(out, MemberWebhookDeliveryView{
+			ID: d.ID, WebhookID: d.WebhookID, Event: d.Event, Status: d.Status,
+			Attempts: d.Attempts, LastError: d.LastError, NextAttemptAt: d.NextAttemptAt,
+			DeliveredAt: d.DeliveredAt, CreatedAt: d.CreatedAt,
+		})
+	}
+	return out, total, nil
 }
 
 func contains(list []string, v string) bool {
@@ -198,15 +341,14 @@ func contains(list []string, v string) bool {
 }
 
 func (s *Service) send(ctx context.Context, h *MemberWebhook, event string, data map[string]interface{}) error {
-	body, err := json.Marshal(map[string]interface{}{
-		"event":     event,
-		"tenant_id": h.TenantID,
-		"data":      data,
-		"timestamp": time.Now().UTC().Format(time.RFC3339),
-	})
+	body, err := buildBody(h.TenantID, event, data)
 	if err != nil {
 		return err
 	}
+	return s.sendBody(ctx, h, body, event)
+}
+
+func (s *Service) sendBody(ctx context.Context, h *MemberWebhook, body []byte, event string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.URL, bytes.NewReader(body))
 	if err != nil {
 		return err

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '@/lib/api';
-import type { ApiResponse, MemberLabel, MemberRow, NewsletterCampaign, MemberWebhook } from '@/types';
+import type { ApiResponse, MemberLabel, MemberRow, NewsletterCampaign, MemberWebhook, MemberSegment, MemberWebhookDelivery } from '@/types';
 import { Download, Mail, Plus, Play, Send, Tags, Trash2, Upload, Users, Webhook } from 'lucide-react';
 
 const AUDIENCES = [
@@ -10,6 +10,7 @@ const AUDIENCES = [
   { value: 'paid', label: '付费会员' },
   { value: 'free', label: '免费会员' },
   { value: 'label', label: '按标签' },
+  { value: 'segment', label: '按分群' },
 ];
 
 const EVENT_OPTIONS = [
@@ -55,6 +56,11 @@ export default function CreatorNewslettersPage() {
   const [hookUrl, setHookUrl] = useState('');
   const [hookSecret, setHookSecret] = useState('');
   const [hookEvents, setHookEvents] = useState<string[]>(['member.subscribed']);
+  const [segments, setSegments] = useState<MemberSegment[]>([]);
+  const [segName, setSegName] = useState('');
+  const [segRules, setSegRules] = useState('');
+  const [campaignSegment, setCampaignSegment] = useState<number | ''>('');
+  const [deliveries, setDeliveries] = useState<MemberWebhookDelivery[]>([]);
 
   const loadLabels = useCallback(async () => {
     const res = (await api.creatorListMemberLabels()) as ApiResponse<MemberLabel[]>;
@@ -71,6 +77,16 @@ export default function CreatorNewslettersPage() {
     setTotal(res.data?.total ?? 0);
   }, [search, filterLabel]);
 
+  const loadSegments = useCallback(async () => {
+    const res = (await api.creatorListMemberSegments()) as ApiResponse<MemberSegment[]>;
+    setSegments(res.data ?? []);
+  }, []);
+
+  const loadDeliveries = useCallback(async () => {
+    const res = (await api.creatorListMemberWebhookDeliveries({ per_page: 50 })) as ApiResponse<{ items: MemberWebhookDelivery[] }>;
+    setDeliveries(res.data?.items ?? []);
+  }, []);
+
   const loadWebhooks = useCallback(async () => {
     const res = (await api.creatorListMemberWebhooks()) as ApiResponse<MemberWebhook[]>;
     setWebhooks(res.data ?? []);
@@ -82,10 +98,10 @@ export default function CreatorNewslettersPage() {
   }, []);
 
   useEffect(() => {
-    Promise.all([loadLabels(), loadMembers(), loadCampaigns(), loadWebhooks()]).catch((e) =>
+    Promise.all([loadLabels(), loadMembers(), loadCampaigns(), loadWebhooks(), loadSegments(), loadDeliveries()]).catch((e) =>
       setError(e instanceof Error ? e.message : '加载失败'),
     );
-  }, [loadLabels, loadMembers, loadCampaigns, loadWebhooks]);
+  }, [loadLabels, loadMembers, loadCampaigns, loadWebhooks, loadSegments, loadDeliveries]);
 
   const createLabel = async () => {
     if (!newLabel.trim()) return;
@@ -201,9 +217,51 @@ export default function CreatorNewslettersPage() {
     }
   };
 
+  const createSegment = async () => {
+    if (!segName.trim()) { setError('请填写分群名称'); return; }
+    let rules: Record<string, unknown> = {};
+    if (segRules.trim()) {
+      try {
+        rules = JSON.parse(segRules);
+      } catch {
+        setError('分群规则不是合法 JSON');
+        return;
+      }
+    }
+    try {
+      await api.creatorCreateMemberSegment({ name: segName.trim(), rules });
+      setSegName('');
+      setSegRules('');
+      await loadSegments();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '创建分群失败');
+    }
+  };
+
+  const deleteSegment = async (id: number) => {
+    if (!confirm('删除该分群？')) return;
+    try {
+      await api.creatorDeleteMemberSegment(id);
+      await loadSegments();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '删除失败');
+    }
+  };
+
+  const retryDelivery = async (id: number) => {
+    try {
+      await api.creatorRetryMemberWebhookDelivery(id);
+      setNotice('已重新排队投递');
+      await loadDeliveries();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '重试失败');
+    }
+  };
+
   const sendNewsletter = async () => {
     if (!subject.trim() || !bodyHtml.trim()) { setError('请填写主题和正文'); return; }
     if (audienceType === 'label' && !audienceLabel) { setError('请选择标签'); return; }
+    if (audienceType === 'segment' && !campaignSegment) { setError('请选择分群'); return; }
     setSending(true);
     setError('');
     setNotice('');
@@ -213,6 +271,7 @@ export default function CreatorNewslettersPage() {
         body_html: bodyHtml,
         audience_type: audienceType,
         label_id: audienceType === 'label' ? Number(audienceLabel) : undefined,
+        segment_id: audienceType === 'segment' ? Number(campaignSegment) : undefined,
       })) as ApiResponse<NewsletterCampaign>;
       const id = res.data?.id;
       if (id) await api.creatorSendNewsletter(id);
@@ -271,6 +330,23 @@ export default function CreatorNewslettersPage() {
               <input value={newLabel} onChange={(e) => setNewLabel(e.target.value)} placeholder="新标签名称" className="flex-1 px-3 py-2 border border-border rounded-lg text-sm bg-bg" />
               <button onClick={createLabel} className="px-4 py-2 bg-primary text-white rounded-lg text-sm flex items-center gap-1"><Plus className="w-4 h-4" /> 添加</button>
             </div>
+          </section>
+
+          <section className="border border-border rounded-xl p-4">
+            <h2 className="font-semibold mb-3 flex items-center gap-2"><Tags className="w-4 h-4" /> 高级分群（规则）</h2>
+            <div className="space-y-2 mb-3">
+              {segments.length === 0 && <p className="text-sm text-text-secondary">还没有保存的分群</p>}
+              {segments.map((sg) => (
+                <div key={sg.id} className="flex items-center gap-2 text-sm">
+                  <span className="font-medium">{sg.name}</span>
+                  <span className="text-xs text-text-secondary font-mono break-all">{JSON.stringify(sg.rules)}</span>
+                  <button onClick={() => deleteSegment(sg.id)} className="ml-auto text-red-500"><Trash2 className="w-3 h-3" /></button>
+                </div>
+              ))}
+            </div>
+            <input value={segName} onChange={(e) => setSegName(e.target.value)} placeholder="分群名称" className="w-full px-3 py-2 border border-border rounded-lg text-sm bg-bg mb-2" />
+            <textarea value={segRules} onChange={(e) => setSegRules(e.target.value)} placeholder='规则 JSON，例如 {"match":"all","statuses":["active"],"plan_ids":[],"label_ids":[],"has_purchase":true}' className="w-full px-3 py-2 border border-border rounded-lg text-sm bg-bg h-24 font-mono mb-2" />
+            <button onClick={createSegment} className="px-4 py-2 bg-primary text-white rounded-lg text-sm flex items-center gap-1"><Plus className="w-4 h-4" /> 保存分群</button>
           </section>
 
           <section className="border border-border rounded-xl p-4">
@@ -355,6 +431,12 @@ export default function CreatorNewslettersPage() {
                     {labels.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
                   </select>
                 )}
+                {audienceType === 'segment' && (
+                  <select value={campaignSegment} onChange={(e) => setCampaignSegment(e.target.value ? Number(e.target.value) : '')} className="px-3 py-2 border border-border rounded-lg text-sm bg-bg">
+                    <option value="">选择分群</option>
+                    {segments.map((sg) => <option key={sg.id} value={sg.id}>{sg.name}</option>)}
+                  </select>
+                )}
                 <button onClick={sendNewsletter} disabled={sending} className="ml-auto px-4 py-2 bg-primary text-white rounded-lg text-sm disabled:opacity-60 flex items-center gap-1">
                   <Send className="w-4 h-4" /> {sending ? '提交中…' : '创建并发送'}
                 </button>
@@ -418,6 +500,26 @@ export default function CreatorNewslettersPage() {
                 </div>
               ))}
               {webhooks.length === 0 && <div className="py-6 text-center text-text-secondary">还没有 webhook</div>}
+            </div>
+          </section>
+
+          <section className="border border-border rounded-xl p-4">
+            <h2 className="font-semibold mb-3">最近投递记录</h2>
+            <div className="divide-y divide-border text-sm">
+              {deliveries.map((d) => (
+                <div key={d.id} className="py-2 flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-xs">{d.event}</span>
+                  <span className={`text-xs px-2 py-0.5 rounded-full ${d.status === 'success' ? 'bg-green-50 text-green-700' : d.status === 'failed' ? 'bg-red-50 text-red-700' : 'bg-yellow-50 text-yellow-700'}`}>
+                    {d.status} · {d.attempts} 次
+                  </span>
+                  {d.last_error && <span className="text-xs text-red-500 truncate max-w-[280px]" title={d.last_error}>{d.last_error}</span>}
+                  <span className="text-xs text-text-secondary ml-auto">{new Date(d.created_at).toLocaleString('zh-CN')}</span>
+                  {d.status !== 'success' && (
+                    <button onClick={() => retryDelivery(d.id)} className="text-xs text-primary">重试</button>
+                  )}
+                </div>
+              ))}
+              {deliveries.length === 0 && <div className="py-6 text-center text-text-secondary">暂无投递记录</div>}
             </div>
           </section>
         </div>

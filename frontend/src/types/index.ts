@@ -980,3 +980,23 @@ export interface MemberWebhook {
   active: boolean;
   created_at: string;
 }
+
+export interface MemberSegment {
+  id: number;
+  name: string;
+  slug: string;
+  rules: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface MemberWebhookDelivery {
+  id: number;
+  webhook_id: number;
+  event: string;
+  status: string;
+  attempts: number;
+  last_error?: string;
+  next_attempt_at?: string;
+  delivered_at?: string;
+  created_at: string;
+}

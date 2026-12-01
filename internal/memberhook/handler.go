@@ -1,6 +1,7 @@
 package memberhook
 
 import (
+	"context"
 	"strconv"
 
 	"cms/internal/tenant"
@@ -25,6 +26,8 @@ func (h *Handler) RegisterRoutes(creator *gin.RouterGroup) {
 	creator.PUT("/member-webhooks/:id", h.Update)
 	creator.DELETE("/member-webhooks/:id", h.Delete)
 	creator.POST("/member-webhooks/:id/test", h.Test)
+	creator.GET("/member-webhook-deliveries", h.ListDeliveries)
+	creator.POST("/member-webhook-deliveries/:id/retry", h.RetryDelivery)
 }
 
 func (h *Handler) tenantID(c *gin.Context) uint64 {
@@ -114,6 +117,45 @@ func (h *Handler) Delete(c *gin.Context) {
 		return
 	}
 	response.Success(c, nil)
+}
+
+func (h *Handler) ListDeliveries(c *gin.Context) {
+	tid := h.tenantID(c)
+	if tid == 0 {
+		response.Forbidden(c, "请先开通站点")
+		return
+	}
+	webhookID, _ := strconv.ParseUint(c.Query("webhook_id"), 10, 64)
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	perPage, _ := strconv.Atoi(c.DefaultQuery("per_page", "20"))
+	items, total, err := h.svc.ListDeliveries(tid, webhookID, c.Query("status"), page, perPage)
+	if err != nil {
+		response.InternalError(c, "加载投递记录失败")
+		return
+	}
+	if items == nil {
+		items = []MemberWebhookDeliveryView{}
+	}
+	response.Success(c, gin.H{"items": items, "total": total, "page": page, "per_page": perPage})
+}
+
+func (h *Handler) RetryDelivery(c *gin.Context) {
+	tid := h.tenantID(c)
+	if tid == 0 {
+		response.Forbidden(c, "请先开通站点")
+		return
+	}
+	id, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	if id == 0 {
+		response.BadRequest(c, "无效的投递记录")
+		return
+	}
+	if err := h.svc.RetryDelivery(tid, id); err != nil {
+		response.InternalError(c, "重试失败")
+		return
+	}
+	go func() { _, _ = h.svc.RetryPending(context.Background()) }()
+	response.Success(c, gin.H{"message": "已重新排队"})
 }
 
 func (h *Handler) Test(c *gin.Context) {

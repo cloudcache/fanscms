@@ -2,6 +2,7 @@ package newsletter
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
@@ -31,6 +32,9 @@ func (h *Handler) RegisterRoutes(creator, public *gin.RouterGroup) {
 	creator.GET("/member-directory/export", h.ExportMembers)
 	creator.POST("/member-directory/import", middleware.LimitUploadBody(), h.ImportMembers)
 	creator.PUT("/member-directory/:user_id/labels", h.SetMemberLabels)
+	creator.GET("/member-segments", h.ListSegments)
+	creator.POST("/member-segments", h.CreateSegment)
+	creator.DELETE("/member-segments/:id", h.DeleteSegment)
 
 	creator.GET("/newsletters", h.ListCampaigns)
 	creator.POST("/newsletters", h.CreateCampaign)
@@ -186,6 +190,56 @@ func (h *Handler) SetMemberLabels(c *gin.Context) {
 	response.Success(c, nil)
 }
 
+func (h *Handler) ListSegments(c *gin.Context) {
+	tid := h.tenantID(c)
+	if tid == 0 {
+		response.Forbidden(c, "请先开通站点")
+		return
+	}
+	items, err := h.svc.ListSegments(tid)
+	if err != nil {
+		response.InternalError(c, "加载分群失败")
+		return
+	}
+	response.Success(c, items)
+}
+
+func (h *Handler) CreateSegment(c *gin.Context) {
+	tid := h.tenantID(c)
+	if tid == 0 {
+		response.Forbidden(c, "请先开通站点")
+		return
+	}
+	var req struct {
+		Name  string          `json:"name" binding:"required,max=128"`
+		Rules json.RawMessage `json:"rules"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "参数无效")
+		return
+	}
+	seg, err := h.svc.CreateSegment(tid, req.Name, req.Rules)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.Success(c, seg)
+}
+
+func (h *Handler) DeleteSegment(c *gin.Context) {
+	tid := h.tenantID(c)
+	if tid == 0 {
+		response.Forbidden(c, "请先开通站点")
+		return
+	}
+	id, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err := h.svc.DeleteSegment(tid, id); err != nil {
+		response.InternalError(c, "删除分群失败")
+		return
+	}
+	response.Success(c, nil)
+}
+
 func (h *Handler) ListCampaigns(c *gin.Context) {
 	tid := h.tenantID(c)
 	if tid == 0 {
@@ -215,12 +269,13 @@ func (h *Handler) CreateCampaign(c *gin.Context) {
 		BodyHTML     string  `json:"body_html" binding:"required"`
 		AudienceType string  `json:"audience_type"`
 		LabelID      *uint64 `json:"label_id"`
+		SegmentID    *uint64 `json:"segment_id"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "参数无效")
 		return
 	}
-	camp, err := h.svc.CreateCampaign(tid, uid, req.Subject, req.BodyHTML, req.AudienceType, req.LabelID)
+	camp, err := h.svc.CreateCampaign(tid, uid, req.Subject, req.BodyHTML, req.AudienceType, req.LabelID, req.SegmentID)
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return

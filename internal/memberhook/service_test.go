@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -48,5 +49,59 @@ func TestWebhookTestSignature(t *testing.T) {
 	want := "sha256=" + hex.EncodeToString(mac.Sum(nil))
 	if gotSig != want {
 		t.Fatalf("signature = %q, want %q", gotSig, want)
+	}
+}
+
+func TestWebhookDeliveryRetry(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&MemberWebhook{}, &MemberWebhookDelivery{}); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(db)
+	hook, err := svc.Create(1, srv.URL, "secret", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	d := &MemberWebhookDelivery{
+		WebhookID: hook.ID, TenantID: 1, Event: "member.subscribed",
+		Payload: `{"event":"member.subscribed","tenant_id":1,"data":{}}`,
+		Status:  "pending", NextAttemptAt: &now,
+	}
+	if err := db.Create(d).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// First attempt fails and is scheduled for retry.
+	if n, err := svc.RetryPending(context.Background()); err != nil || n != 1 {
+		t.Fatalf("first retry n=%d err=%v", n, err)
+	}
+	var after MemberWebhookDelivery
+	db.First(&after, d.ID)
+	if after.Status != "pending" || after.Attempts != 1 || after.LastError == nil {
+		t.Fatalf("after first attempt: %+v", after)
+	}
+	// Make it due immediately and retry again.
+	db.Model(&MemberWebhookDelivery{}).Where("id = ?", d.ID).Update("next_attempt_at", time.Now())
+	if n, err := svc.RetryPending(context.Background()); err != nil || n != 1 {
+		t.Fatalf("second retry n=%d err=%v", n, err)
+	}
+	db.First(&after, d.ID)
+	if after.Status != "success" || after.Attempts != 2 || after.DeliveredAt == nil {
+		t.Fatalf("after second attempt: %+v", after)
 	}
 }

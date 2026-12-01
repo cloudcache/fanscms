@@ -28,6 +28,8 @@ import type {
   NewsletterCampaign,
   MemberImportSummary,
   MemberWebhook,
+  MemberSegment,
+  MemberWebhookDelivery,
   DashboardStats,
   BuildJob,
   MarkdownContent,
@@ -2101,7 +2103,7 @@ class ApiClient {
     return this.request<ApiResponse<NewsletterCampaign[]>>('/creator/newsletters');
   }
 
-  async creatorCreateNewsletter(data: { subject: string; body_html: string; audience_type: string; label_id?: number }) {
+  async creatorCreateNewsletter(data: { subject: string; body_html: string; audience_type: string; label_id?: number; segment_id?: number }) {
     return this.request<ApiResponse<NewsletterCampaign>>('/creator/newsletters', {
       method: 'POST',
       body: JSON.stringify(data),
@@ -2155,6 +2157,37 @@ class ApiClient {
 
   async creatorTestMemberWebhook(id: number) {
     return this.request<ApiResponse<{ message: string }>>(`/creator/member-webhooks/${id}/test`, { method: 'POST' });
+  }
+
+  async creatorListMemberSegments() {
+    return this.request<ApiResponse<MemberSegment[]>>('/creator/member-segments');
+  }
+
+  async creatorCreateMemberSegment(data: { name: string; rules: Record<string, unknown> }) {
+    return this.request<ApiResponse<MemberSegment>>('/creator/member-segments', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async creatorDeleteMemberSegment(id: number) {
+    return this.request<ApiResponse<null>>(`/creator/member-segments/${id}`, { method: 'DELETE' });
+  }
+
+  async creatorListMemberWebhookDeliveries(params?: { webhook_id?: number; status?: string; page?: number; per_page?: number }) {
+    const q = new URLSearchParams();
+    if (params?.webhook_id) q.set('webhook_id', String(params.webhook_id));
+    if (params?.status) q.set('status', params.status);
+    if (params?.page) q.set('page', String(params.page));
+    if (params?.per_page) q.set('per_page', String(params.per_page));
+    const qs = q.toString();
+    return this.request<ApiResponse<{ items: MemberWebhookDelivery[]; total: number }>>(
+      `/creator/member-webhook-deliveries${qs ? `?${qs}` : ''}`,
+    );
+  }
+
+  async creatorRetryMemberWebhookDelivery(id: number) {
+    return this.request<ApiResponse<{ message: string }>>(`/creator/member-webhook-deliveries/${id}/retry`, { method: 'POST' });
   }
 
 }

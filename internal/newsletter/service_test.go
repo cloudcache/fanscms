@@ -40,7 +40,7 @@ func setupNewsletterDB(t *testing.T) *gorm.DB {
 			t.Fatalf("schema: %v", err)
 		}
 	}
-	if err := db.AutoMigrate(&MemberLabel{}, &MemberLabelAssignment{}, &MemberNewsletterPref{}, &NewsletterCampaign{}, &NewsletterDelivery{}); err != nil {
+	if err := db.AutoMigrate(&MemberLabel{}, &MemberLabelAssignment{}, &MemberNewsletterPref{}, &NewsletterCampaign{}, &NewsletterDelivery{}, &MemberSegment{}); err != nil {
 		t.Fatalf("migrate newsletter: %v", err)
 	}
 	return db
@@ -48,7 +48,7 @@ func setupNewsletterDB(t *testing.T) *gorm.DB {
 
 func audienceIDs(t *testing.T, svc *Service, typ string, labelID *uint64) map[uint64]bool {
 	t.Helper()
-	rec, err := svc.audience(1, typ, labelID)
+	rec, err := svc.audience(1, typ, labelID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestUnsubscribeAndSend(t *testing.T) {
 		t.Fatal("unsubscribed users must not be in audience")
 	}
 
-	camp, err := svc.CreateCampaign(1, 9, "Hello", "<p>hi</p>", "all", nil)
+	camp, err := svc.CreateCampaign(1, 9, "Hello", "<p>hi</p>", "all", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func TestNewsletterRetriesFailedDelivery(t *testing.T) {
 	svc := NewService(db, sender, "secret", "")
 	label, _ := svc.CreateLabel(1, "Only1", nil)
 	svc.SetMemberLabels(1, 1, []uint64{label.ID})
-	camp, err := svc.CreateCampaign(1, 9, "Hello", "<p>hi</p>", "label", &label.ID)
+	camp, err := svc.CreateCampaign(1, 9, "Hello", "<p>hi</p>", "label", &label.ID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,5 +255,25 @@ func TestNewsletterRetriesFailedDelivery(t *testing.T) {
 	db.Raw(`SELECT attempts FROM newsletter_deliveries WHERE campaign_id=? AND user_id=1`, camp.ID).Scan(&attempts)
 	if attempts != 2 {
 		t.Fatalf("attempts = %d, want 2", attempts)
+	}
+}
+
+func TestSegmentAudience(t *testing.T) {
+	db := setupNewsletterDB(t)
+	svc := NewService(db, &fakeSender{}, "secret", "")
+	seg, err := svc.CreateSegment(1, "Paid users", []byte(`{"match":"all","plan_ids":[1]}`))
+	if err != nil {
+		t.Fatalf("create segment: %v", err)
+	}
+	rec, err := svc.audience(1, "segment", nil, &seg.ID)
+	if err != nil {
+		t.Fatalf("audience: %v", err)
+	}
+	ids := map[uint64]bool{}
+	for _, r := range rec {
+		ids[r.UserID] = true
+	}
+	if !ids[1] || !ids[3] || ids[2] {
+		t.Fatalf("segment audience = %v, want users 1 and 3", ids)
 	}
 }

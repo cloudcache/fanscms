@@ -833,6 +833,7 @@ func main() {
 		return walletService.SendVisitorRenewalReminders(ctx)
 	})
 	sched.Register("newsletter_send", time.Minute, newsletterService.SendQueued)
+	sched.Register("member_webhook_retry", time.Minute, memberhookService.RetryPending)
 	sched.Register("expire_published_content", 10*time.Minute, scheduler.ExpirePublishedContents(db, enqueueExpire))
 	sched.Start(signalCtx)
 
