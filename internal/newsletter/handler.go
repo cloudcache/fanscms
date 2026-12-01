@@ -34,7 +34,11 @@ func (h *Handler) RegisterRoutes(creator, public *gin.RouterGroup) {
 	creator.PUT("/member-directory/:user_id/labels", h.SetMemberLabels)
 	creator.GET("/member-segments", h.ListSegments)
 	creator.POST("/member-segments", h.CreateSegment)
+	creator.POST("/member-segments/preview", h.PreviewSegment)
+	creator.PUT("/member-segments/:id", h.UpdateSegment)
 	creator.DELETE("/member-segments/:id", h.DeleteSegment)
+	creator.GET("/member-segments/:id/count", h.CountSegment)
+	creator.GET("/member-analytics", h.MemberAnalytics)
 
 	creator.GET("/newsletters", h.ListCampaigns)
 	creator.POST("/newsletters", h.CreateCampaign)
@@ -42,6 +46,7 @@ func (h *Handler) RegisterRoutes(creator, public *gin.RouterGroup) {
 
 	if public != nil {
 		public.GET("/newsletters/unsubscribe", h.Unsubscribe)
+		public.GET("/newsletters/open", h.OpenNewsletter)
 	}
 }
 
@@ -238,6 +243,92 @@ func (h *Handler) DeleteSegment(c *gin.Context) {
 		return
 	}
 	response.Success(c, nil)
+}
+
+func (h *Handler) UpdateSegment(c *gin.Context) {
+	tid := h.tenantID(c)
+	if tid == 0 {
+		response.Forbidden(c, "请先开通站点")
+		return
+	}
+	id, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	var req struct {
+		Name  string          `json:"name" binding:"required,max=128"`
+		Rules json.RawMessage `json:"rules"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "参数无效")
+		return
+	}
+	seg, err := h.svc.UpdateSegment(tid, id, req.Name, req.Rules)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.Success(c, seg)
+}
+
+func (h *Handler) CountSegment(c *gin.Context) {
+	tid := h.tenantID(c)
+	if tid == 0 {
+		response.Forbidden(c, "请先开通站点")
+		return
+	}
+	id, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	count, err := h.svc.CountSegment(tid, id)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.Success(c, gin.H{"count": count})
+}
+
+func (h *Handler) PreviewSegment(c *gin.Context) {
+	tid := h.tenantID(c)
+	if tid == 0 {
+		response.Forbidden(c, "请先开通站点")
+		return
+	}
+	var req struct {
+		Rules json.RawMessage `json:"rules"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "参数无效")
+		return
+	}
+	count, err := h.svc.PreviewSegment(tid, string(req.Rules))
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.Success(c, gin.H{"count": count})
+}
+
+func (h *Handler) MemberAnalytics(c *gin.Context) {
+	tid := h.tenantID(c)
+	if tid == 0 {
+		response.Forbidden(c, "请先开通站点")
+		return
+	}
+	days, _ := strconv.Atoi(c.DefaultQuery("days", "30"))
+	stats, err := h.svc.MemberAnalytics(tid, days)
+	if err != nil {
+		response.InternalError(c, "加载分析数据失败")
+		return
+	}
+	response.Success(c, stats)
+}
+
+func (h *Handler) OpenNewsletter(c *gin.Context) {
+	d, _ := strconv.ParseUint(c.Query("d"), 10, 64)
+	token := c.Query("t")
+	if d > 0 && token != "" {
+		_ = h.svc.RecordOpen(d, token)
+	}
+	// 1x1 transparent GIF; always return it so mail clients render normally.
+	gif := []byte{0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0x21, 0xf9, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3b}
+	c.Header("Cache-Control", "no-store, no-cache, must-revalidate")
+	c.Data(200, "image/gif", gif)
 }
 
 func (h *Handler) ListCampaigns(c *gin.Context) {

@@ -28,7 +28,7 @@ func setupNewsletterDB(t *testing.T) *gorm.DB {
 		`CREATE TABLE tenants (id INTEGER PRIMARY KEY, name TEXT, deleted_at DATETIME)`,
 		`CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, uuid TEXT, username TEXT, email TEXT, display_name TEXT, password TEXT, status TEXT DEFAULT 'active', is_creator INTEGER DEFAULT 0, token_version INTEGER DEFAULT 0, deleted_at DATETIME, created_at DATETIME, updated_at DATETIME)`,
 		`CREATE TABLE visitor_plans (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER, name TEXT, slug TEXT, price INTEGER, currency TEXT DEFAULT 'CNY', billing_cycle TEXT, tier_level INTEGER DEFAULT 0, status TEXT DEFAULT 'active', created_at DATETIME, updated_at DATETIME)`,
-		`CREATE TABLE visitor_subscriptions (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER, user_id INTEGER, plan_id INTEGER, status TEXT, started_at DATETIME, expires_at DATETIME, created_at DATETIME, updated_at DATETIME)`,
+		`CREATE TABLE visitor_subscriptions (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER, user_id INTEGER, plan_id INTEGER, status TEXT, source TEXT, started_at DATETIME, expires_at DATETIME, created_at DATETIME, updated_at DATETIME)`,
 		`INSERT INTO tenants (id,name) VALUES (1,'Site')`,
 		`INSERT INTO users (id,username,email,display_name) VALUES (1,'paid','paid@x.com','Paid'),(2,'free','free@x.com','Free'),(3,'out','out@x.com','Out'),(4,'none','none@x.com','None')`,
 		`INSERT INTO visitor_plans (id,name,price,billing_cycle) VALUES (1,'Paid',1000,'monthly'),(2,'Free',0,'free')`,
@@ -275,5 +275,76 @@ func TestSegmentAudience(t *testing.T) {
 	}
 	if !ids[1] || !ids[3] || ids[2] {
 		t.Fatalf("segment audience = %v, want users 1 and 3", ids)
+	}
+}
+
+func TestSegmentCountPreviewUpdate(t *testing.T) {
+	db := setupNewsletterDB(t)
+	svc := NewService(db, &fakeSender{}, "secret", "")
+	seg, err := svc.CreateSegment(1, "Paid", []byte(`{"plan_ids":[1]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := svc.CountSegment(1, seg.ID); err != nil || n != 2 {
+		t.Fatalf("count=%d err=%v, want 2 (users 1,3 on plan 1)", n, err)
+	}
+	if n, err := svc.PreviewSegment(1, `{"plan_ids":[2]}`); err != nil || n != 1 {
+		t.Fatalf("preview=%d err=%v, want 1", n, err)
+	}
+	updated, err := svc.UpdateSegment(1, seg.ID, "Free only", []byte(`{"plan_ids":[2]}`))
+	if err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if updated.Name != "Free only" {
+		t.Fatalf("name = %q", updated.Name)
+	}
+	if n, _ := svc.CountSegment(1, seg.ID); n != 1 {
+		t.Fatalf("updated count = %d, want 1", n)
+	}
+}
+
+func TestRecordOpen(t *testing.T) {
+	db := setupNewsletterDB(t)
+	svc := NewService(db, &fakeSender{}, "secret", "")
+	d := NewsletterDelivery{CampaignID: 1, TenantID: 1, UserID: 1, Email: "a@x.com", Status: "sent"}
+	if err := db.Create(&d).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RecordOpen(d.ID, "bad-token"); err == nil {
+		t.Fatal("bad token should fail")
+	}
+	if err := svc.RecordOpen(d.ID, svc.OpenToken(d.ID)); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	_ = svc.RecordOpen(d.ID, svc.OpenToken(d.ID))
+	var got NewsletterDelivery
+	db.First(&got, d.ID)
+	if got.OpenedAt == nil || got.OpenCount != 2 {
+		t.Fatalf("opened_at=%v open_count=%d", got.OpenedAt, got.OpenCount)
+	}
+}
+
+func TestMemberAnalytics(t *testing.T) {
+	db := setupNewsletterDB(t)
+	db.Exec(`UPDATE visitor_subscriptions SET source = 'gateway' WHERE tenant_id = 1`)
+	db.Exec(`INSERT INTO newsletter_deliveries (campaign_id,tenant_id,user_id,email,status,attempts,sent_at)
+		VALUES (1,1,1,'a@x.com','sent',1,CURRENT_TIMESTAMP),(1,1,2,'b@x.com','sent',1,CURRENT_TIMESTAMP)`)
+	db.Exec(`UPDATE newsletter_deliveries SET opened_at = CURRENT_TIMESTAMP WHERE user_id = 1`)
+	svc := NewService(db, &fakeSender{}, "secret", "")
+	stats, err := svc.MemberAnalytics(1, 30)
+	if err != nil {
+		t.Fatalf("analytics: %v", err)
+	}
+	if stats.TotalMembers != 3 || stats.ActiveMembers != 3 {
+		t.Fatalf("totals = %d/%d, want 3/3", stats.TotalMembers, stats.ActiveMembers)
+	}
+	if len(stats.Attribution) != 1 || stats.Attribution[0].Source != "gateway" || stats.Attribution[0].Count != 3 {
+		t.Fatalf("attribution = %+v", stats.Attribution)
+	}
+	if stats.Newsletter.Sent != 2 || stats.Newsletter.Opened != 1 {
+		t.Fatalf("newsletter = %+v", stats.Newsletter)
+	}
+	if stats.Newsletter.OpenRate != 0.5 {
+		t.Fatalf("open rate = %v", stats.Newsletter.OpenRate)
 	}
 }

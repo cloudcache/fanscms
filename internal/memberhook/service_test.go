@@ -105,3 +105,33 @@ func TestWebhookDeliveryRetry(t *testing.T) {
 		t.Fatalf("after second attempt: %+v", after)
 	}
 }
+
+func TestCleanupDeliveries(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&MemberWebhook{}, &MemberWebhookDelivery{}); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(db)
+	hook, err := svc.Create(1, "https://example.com/hook", "s", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().AddDate(0, 0, -40)
+	recent := time.Now()
+	db.Create(&MemberWebhookDelivery{WebhookID: hook.ID, TenantID: 1, Event: "e", Payload: "{}", Status: "success", CreatedAt: old})
+	db.Create(&MemberWebhookDelivery{WebhookID: hook.ID, TenantID: 1, Event: "e", Payload: "{}", Status: "failed", CreatedAt: old})
+	db.Create(&MemberWebhookDelivery{WebhookID: hook.ID, TenantID: 1, Event: "e", Payload: "{}", Status: "success", CreatedAt: recent})
+	db.Create(&MemberWebhookDelivery{WebhookID: hook.ID, TenantID: 1, Event: "e", Payload: "{}", Status: "pending", CreatedAt: old})
+	n, err := svc.CleanupDeliveries(context.Background(), time.Now().AddDate(0, 0, -30))
+	if err != nil || n != 2 {
+		t.Fatalf("cleanup n=%d err=%v, want 2", n, err)
+	}
+	var remaining int64
+	db.Model(&MemberWebhookDelivery{}).Count(&remaining)
+	if remaining != 2 {
+		t.Fatalf("remaining = %d, want 2 (recent success + old pending)", remaining)
+	}
+}

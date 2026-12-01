@@ -350,17 +350,22 @@ func (s *Service) SendQueued(ctx context.Context) (int, error) {
 			if processed >= maxPerRun {
 				break // throttle: continue on the next scheduler tick
 			}
-			attempts := 1
-			if found {
-				attempts = d.Attempts + 1
+			if !found {
+				d = NewsletterDelivery{
+					CampaignID: c.ID, TenantID: c.TenantID, UserID: r.UserID, Email: r.Email, Status: "pending",
+				}
+				if err := s.db.Create(&d).Error; err != nil {
+					continue
+				}
 			}
-			html := s.wrapEmail(c, r.UserID)
+			attempts := d.Attempts + 1
+			html := s.wrapEmail(c, r.UserID, d.ID)
 			sendErr := s.sender.Send(ctx, r.Email, c.Subject, html)
 			now := time.Now()
 			if sendErr != nil {
-				s.saveDelivery(c, r, "failed", sendErr.Error(), attempts, nil)
+				s.updateDelivery(d.ID, "failed", sendErr.Error(), attempts, nil)
 			} else {
-				s.saveDelivery(c, r, "sent", "", attempts, &now)
+				s.updateDelivery(d.ID, "sent", "", attempts, &now)
 			}
 			processed++
 		}
@@ -391,22 +396,14 @@ func (s *Service) SendQueued(ctx context.Context) (int, error) {
 	return handled, nil
 }
 
-func (s *Service) saveDelivery(c NewsletterCampaign, r recipient, status, errMsg string, attempts int, sentAt *time.Time) {
-	var d NewsletterDelivery
-	if err := s.db.Where("campaign_id = ? AND user_id = ?", c.ID, r.UserID).First(&d).Error; err != nil {
-		s.db.Create(&NewsletterDelivery{
-			CampaignID: c.ID, TenantID: c.TenantID, UserID: r.UserID, Email: r.Email,
-			Status: status, Attempts: attempts, Error: nilIfEmpty(errMsg), SentAt: sentAt,
-		})
-		return
-	}
+func (s *Service) updateDelivery(id uint64, status, errMsg string, attempts int, sentAt *time.Time) {
 	updates := map[string]interface{}{
 		"status":   status,
 		"attempts": attempts,
 		"sent_at":  sentAt,
 		"error":    nilIfEmpty(errMsg),
 	}
-	s.db.Model(&d).Updates(updates)
+	s.db.Model(&NewsletterDelivery{}).Where("id = ?", id).Updates(updates)
 }
 
 func nilIfEmpty(s string) *string {
@@ -416,11 +413,38 @@ func nilIfEmpty(s string) *string {
 	return &s
 }
 
-func (s *Service) wrapEmail(c NewsletterCampaign, userID uint64) string {
+func (s *Service) wrapEmail(c NewsletterCampaign, userID uint64, deliveryID uint64) string {
 	unsub := s.baseURL + "/api/v1/newsletters/unsubscribe?token=" + s.UnsubscribeToken(c.TenantID, userID)
+	pixel := ""
+	if s.baseURL != "" && deliveryID > 0 {
+		openURL := fmt.Sprintf("%s/api/v1/newsletters/open?d=%d&t=%s", s.baseURL, deliveryID, s.OpenToken(deliveryID))
+		pixel = fmt.Sprintf(`<img src="%s" width="1" height="1" alt="" style="display:block;border:0;outline:none;text-decoration:none">`, openURL)
+	}
 	return c.BodyHTML + fmt.Sprintf(
-		`<hr style="margin:32px 0;border:none;border-top:1px solid #eee"><p style="font-size:12px;color:#888">不想再收到此类邮件？<a href="%s">退订</a></p>`,
-		unsub)
+		`<hr style="margin:32px 0;border:none;border-top:1px solid #eee"><p style="font-size:12px;color:#888">不想再收到此类邮件？<a href="%s">退订</a></p>%s`,
+		unsub, pixel)
+}
+
+// OpenToken signs a newsletter open-tracking pixel URL.
+func (s *Service) OpenToken(deliveryID uint64) string {
+	mac := hmac.New(sha256.New, []byte(s.secret))
+	mac.Write([]byte(fmt.Sprintf("open:%d", deliveryID)))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// RecordOpen marks a delivery as opened (idempotent first-open timestamp).
+func (s *Service) RecordOpen(deliveryID uint64, token string) error {
+	if deliveryID == 0 {
+		return errors.New("invalid delivery")
+	}
+	if !hmac.Equal([]byte(s.OpenToken(deliveryID)), []byte(token)) {
+		return errors.New("invalid token")
+	}
+	now := time.Now()
+	return s.db.Model(&NewsletterDelivery{}).Where("id = ?", deliveryID).Updates(map[string]interface{}{
+		"opened_at":  gorm.Expr("COALESCE(opened_at, ?)", now),
+		"open_count": gorm.Expr("open_count + 1"),
+	}).Error
 }
 
 // ── Unsubscribe tokens ──────────────────────────────────────────────────────
@@ -701,8 +725,8 @@ func (s *Service) ensureMemberSubscription(tenantID, userID uint64, planID uint)
 		return nil
 	}
 	now := time.Now()
-	return s.db.Exec(`INSERT INTO visitor_subscriptions (tenant_id, user_id, plan_id, status, started_at, created_at, updated_at)
-		VALUES (?, ?, ?, 'active', ?, ?, ?)`, tenantID, userID, planID, now, now, now).Error
+	return s.db.Exec(`INSERT INTO visitor_subscriptions (tenant_id, user_id, plan_id, status, started_at, source, created_at, updated_at)
+		VALUES (?, ?, ?, 'active', ?, 'import', ?, ?)`, tenantID, userID, planID, now, now, now).Error
 }
 
 func (s *Service) ensureLabelAssignment(tenantID, userID uint64, name string) (int, error) {
@@ -941,4 +965,68 @@ func (s *Service) CreateSegment(tenantID uint64, name string, rules json.RawMess
 
 func (s *Service) DeleteSegment(tenantID, id uint64) error {
 	return s.db.Where("tenant_id = ? AND id = ?", tenantID, id).Delete(&MemberSegment{}).Error
+}
+
+// ── Segment counts / editing ────────────────────────────────────────────────
+
+func (s *Service) segmentCount(tenantID uint64, rulesJSON string) (int64, error) {
+	cond, condArgs, err := segmentConditions(rulesJSON)
+	if err != nil {
+		return 0, err
+	}
+	q := `SELECT COUNT(DISTINCT vs.user_id)
+		FROM visitor_subscriptions vs
+		JOIN users u ON u.id = vs.user_id
+		LEFT JOIN member_newsletter_prefs p ON p.tenant_id = vs.tenant_id AND p.user_id = vs.user_id
+		WHERE vs.tenant_id = ? AND vs.status IN ('active','trialing','grace_period')
+		  AND (p.opted_out IS NULL OR p.opted_out = FALSE)
+		  AND u.deleted_at IS NULL AND u.email <> ''`
+	args := []interface{}{tenantID}
+	if cond != "" {
+		q += " AND (" + cond + ")"
+		args = append(args, condArgs...)
+	}
+	var count int64
+	if err := s.db.Raw(q, args...).Scan(&count).Error; err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+// CountSegment returns the estimated audience size for a saved segment.
+func (s *Service) CountSegment(tenantID, id uint64) (int64, error) {
+	var seg MemberSegment
+	if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, id).First(&seg).Error; err != nil {
+		return 0, err
+	}
+	return s.segmentCount(tenantID, seg.RulesJSON)
+}
+
+// PreviewSegment counts an unsaved rules JSON.
+func (s *Service) PreviewSegment(tenantID uint64, rulesJSON string) (int64, error) {
+	return s.segmentCount(tenantID, rulesJSON)
+}
+
+// UpdateSegment edits a saved segment's name/rules.
+func (s *Service) UpdateSegment(tenantID, id uint64, name string, rules json.RawMessage) (*MemberSegmentView, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, errors.New("segment name is required")
+	}
+	if len(rules) == 0 {
+		rules = json.RawMessage("{}")
+	}
+	if _, _, err := segmentConditions(string(rules)); err != nil {
+		return nil, err
+	}
+	res := s.db.Model(&MemberSegment{}).Where("tenant_id = ? AND id = ?", tenantID, id).
+		Updates(map[string]interface{}{"name": name, "rules_json": string(rules)})
+	if res.Error != nil {
+		return nil, res.Error
+	}
+	var seg MemberSegment
+	if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, id).First(&seg).Error; err != nil {
+		return nil, err
+	}
+	return &MemberSegmentView{ID: seg.ID, Name: seg.Name, Slug: seg.Slug, Rules: json.RawMessage(seg.RulesJSON), CreatedAt: seg.CreatedAt}, nil
 }

@@ -222,6 +222,8 @@ func schemaAlreadyPresent(db *gorm.DB, name string) bool {
 		return db.Migrator().HasTable("gateway_subscriptions")
 	case strings.HasPrefix(name, "052_webhook_deliveries"):
 		return db.Migrator().HasTable("member_webhook_deliveries") && db.Migrator().HasTable("member_segments")
+	case strings.HasPrefix(name, "053_analytics"):
+		return db.Migrator().HasColumn("visitor_subscriptions", "source") && db.Migrator().HasColumn("newsletter_deliveries", "opened_at")
 	}
 	return false
 }

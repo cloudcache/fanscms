@@ -24,7 +24,7 @@ func setupGatewaySubDB(t *testing.T) *gorm.DB {
 		`CREATE TABLE visitor_plans (id INTEGER PRIMARY KEY, name TEXT, billing_cycle TEXT)`,
 		`CREATE TABLE visitor_subscriptions (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER, user_id INTEGER,
 			plan_id INTEGER, order_id INTEGER, status TEXT, started_at DATETIME, expires_at DATETIME,
-			cancel_at_period_end INTEGER DEFAULT 0, created_at DATETIME, updated_at DATETIME)`,
+			cancel_at_period_end INTEGER DEFAULT 0, source TEXT, created_at DATETIME, updated_at DATETIME)`,
 	} {
 		if err := db.Exec(stmt).Error; err != nil {
 			t.Fatalf("schema: %v", err)

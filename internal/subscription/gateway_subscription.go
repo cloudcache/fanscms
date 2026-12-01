@@ -361,8 +361,8 @@ func (s *Service) activateVisitorSubscriptionAt(tx *gorm.DB, order *Order, expir
 	}
 	now := time.Now()
 	if err := tx.Exec(
-		`INSERT INTO visitor_subscriptions (tenant_id, user_id, plan_id, order_id, status, started_at, expires_at, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?)`,
+		`INSERT INTO visitor_subscriptions (tenant_id, user_id, plan_id, order_id, status, started_at, expires_at, source, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, 'active', ?, ?, 'gateway', ?, ?)`,
 		extra.TenantID, order.UserID, extra.PlanID, order.ID, now, expiresAt, now, now,
 	).Error; err != nil {
 		return err

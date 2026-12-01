@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '@/lib/api';
-import type { ApiResponse, MemberLabel, MemberRow, NewsletterCampaign, MemberWebhook, MemberSegment, MemberWebhookDelivery } from '@/types';
-import { Download, Mail, Plus, Play, Send, Tags, Trash2, Upload, Users, Webhook } from 'lucide-react';
+import type { ApiResponse, MemberLabel, MemberRow, NewsletterCampaign, MemberWebhook, MemberSegment, MemberWebhookDelivery, MemberAnalytics } from '@/types';
+import { BarChart3, Download, Mail, Plus, Play, Send, Tags, Trash2, Upload, Users, Webhook } from 'lucide-react';
 
 const AUDIENCES = [
   { value: 'all', label: '全部会员' },
@@ -33,7 +33,7 @@ const STATUS_LABEL: Record<string, string> = {
 };
 
 export default function CreatorNewslettersPage() {
-  const [tab, setTab] = useState<'members' | 'newsletters' | 'webhooks'>('members');
+  const [tab, setTab] = useState<'members' | 'newsletters' | 'webhooks' | 'analytics'>('members');
   const [labels, setLabels] = useState<MemberLabel[]>([]);
   const [members, setMembers] = useState<MemberRow[]>([]);
   const [total, setTotal] = useState(0);
@@ -61,6 +61,11 @@ export default function CreatorNewslettersPage() {
   const [segRules, setSegRules] = useState('');
   const [campaignSegment, setCampaignSegment] = useState<number | ''>('');
   const [deliveries, setDeliveries] = useState<MemberWebhookDelivery[]>([]);
+  const [segCounts, setSegCounts] = useState<Record<number, number>>({});
+  const [editingSegment, setEditingSegment] = useState<number | null>(null);
+  const [segPreview, setSegPreview] = useState<number | null>(null);
+  const [analytics, setAnalytics] = useState<MemberAnalytics | null>(null);
+  const [analyticsDays, setAnalyticsDays] = useState(30);
 
   const loadLabels = useCallback(async () => {
     const res = (await api.creatorListMemberLabels()) as ApiResponse<MemberLabel[]>;
@@ -79,7 +84,23 @@ export default function CreatorNewslettersPage() {
 
   const loadSegments = useCallback(async () => {
     const res = (await api.creatorListMemberSegments()) as ApiResponse<MemberSegment[]>;
-    setSegments(res.data ?? []);
+    const items = res.data ?? [];
+    setSegments(items);
+    const counts: Record<number, number> = {};
+    await Promise.all(items.map(async (sg) => {
+      try {
+        const c = (await api.creatorCountMemberSegment(sg.id)) as ApiResponse<{ count: number }>;
+        counts[sg.id] = c.data?.count ?? 0;
+      } catch {
+        counts[sg.id] = 0;
+      }
+    }));
+    setSegCounts(counts);
+  }, []);
+
+  const loadAnalytics = useCallback(async (days: number) => {
+    const res = (await api.creatorMemberAnalytics(days)) as ApiResponse<MemberAnalytics>;
+    setAnalytics(res.data ?? null);
   }, []);
 
   const loadDeliveries = useCallback(async () => {
@@ -102,6 +123,10 @@ export default function CreatorNewslettersPage() {
       setError(e instanceof Error ? e.message : '加载失败'),
     );
   }, [loadLabels, loadMembers, loadCampaigns, loadWebhooks, loadSegments, loadDeliveries]);
+
+  useEffect(() => {
+    if (tab === 'analytics') loadAnalytics(analyticsDays).catch(() => setError('加载分析失败'));
+  }, [tab, analyticsDays, loadAnalytics]);
 
   const createLabel = async () => {
     if (!newLabel.trim()) return;
@@ -217,25 +242,52 @@ export default function CreatorNewslettersPage() {
     }
   };
 
-  const createSegment = async () => {
-    if (!segName.trim()) { setError('请填写分群名称'); return; }
-    let rules: Record<string, unknown> = {};
-    if (segRules.trim()) {
-      try {
-        rules = JSON.parse(segRules);
-      } catch {
-        setError('分群规则不是合法 JSON');
-        return;
-      }
-    }
+  const parseSegRules = (): Record<string, unknown> | null => {
+    if (!segRules.trim()) return {};
     try {
-      await api.creatorCreateMemberSegment({ name: segName.trim(), rules });
+      return JSON.parse(segRules);
+    } catch {
+      setError('分群规则不是合法 JSON');
+      return null;
+    }
+  };
+
+  const saveSegment = async () => {
+    if (!segName.trim()) { setError('请填写分群名称'); return; }
+    const rules = parseSegRules();
+    if (!rules) return;
+    try {
+      if (editingSegment) {
+        await api.creatorUpdateMemberSegment(editingSegment, { name: segName.trim(), rules });
+      } else {
+        await api.creatorCreateMemberSegment({ name: segName.trim(), rules });
+      }
       setSegName('');
       setSegRules('');
+      setEditingSegment(null);
+      setSegPreview(null);
       await loadSegments();
     } catch (e) {
-      setError(e instanceof Error ? e.message : '创建分群失败');
+      setError(e instanceof Error ? e.message : '保存分群失败');
     }
+  };
+
+  const previewSegment = async () => {
+    const rules = parseSegRules();
+    if (!rules) return;
+    try {
+      const res = (await api.creatorPreviewMemberSegment(rules)) as ApiResponse<{ count: number }>;
+      setSegPreview(res.data?.count ?? 0);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '预览失败');
+    }
+  };
+
+  const startEditSegment = (sg: MemberSegment) => {
+    setEditingSegment(sg.id);
+    setSegName(sg.name);
+    setSegRules(JSON.stringify(sg.rules));
+    setSegPreview(null);
   };
 
   const deleteSegment = async (id: number) => {
@@ -311,6 +363,9 @@ export default function CreatorNewslettersPage() {
         <button onClick={() => setTab('webhooks')} className={`px-4 py-2 rounded-lg text-sm ${tab === 'webhooks' ? 'bg-primary text-white' : 'border border-border'}`}>
           <Webhook className="inline w-4 h-4 mr-1" /> Webhooks
         </button>
+        <button onClick={() => setTab('analytics')} className={`px-4 py-2 rounded-lg text-sm ${tab === 'analytics' ? 'bg-primary text-white' : 'border border-border'}`}>
+          <BarChart3 className="inline w-4 h-4 mr-1" /> 分析
+        </button>
       </div>
 
       {tab === 'members' ? (
@@ -339,14 +394,23 @@ export default function CreatorNewslettersPage() {
               {segments.map((sg) => (
                 <div key={sg.id} className="flex items-center gap-2 text-sm">
                   <span className="font-medium">{sg.name}</span>
+                  <span className="text-xs text-text-secondary">{segCounts[sg.id] ?? '…'} 人</span>
                   <span className="text-xs text-text-secondary font-mono break-all">{JSON.stringify(sg.rules)}</span>
-                  <button onClick={() => deleteSegment(sg.id)} className="ml-auto text-red-500"><Trash2 className="w-3 h-3" /></button>
+                  <button onClick={() => startEditSegment(sg)} className="ml-auto text-primary text-xs">编辑</button>
+                  <button onClick={() => deleteSegment(sg.id)} className="text-red-500"><Trash2 className="w-3 h-3" /></button>
                 </div>
               ))}
             </div>
             <input value={segName} onChange={(e) => setSegName(e.target.value)} placeholder="分群名称" className="w-full px-3 py-2 border border-border rounded-lg text-sm bg-bg mb-2" />
             <textarea value={segRules} onChange={(e) => setSegRules(e.target.value)} placeholder='规则 JSON，例如 {"match":"all","statuses":["active"],"plan_ids":[],"label_ids":[],"has_purchase":true}' className="w-full px-3 py-2 border border-border rounded-lg text-sm bg-bg h-24 font-mono mb-2" />
-            <button onClick={createSegment} className="px-4 py-2 bg-primary text-white rounded-lg text-sm flex items-center gap-1"><Plus className="w-4 h-4" /> 保存分群</button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button onClick={saveSegment} className="px-4 py-2 bg-primary text-white rounded-lg text-sm flex items-center gap-1"><Plus className="w-4 h-4" /> {editingSegment ? '更新分群' : '保存分群'}</button>
+              <button onClick={previewSegment} className="px-4 py-2 border border-border rounded-lg text-sm">预览人数</button>
+              {segPreview !== null && <span className="text-sm text-text-secondary">预计 {segPreview} 人</span>}
+              {editingSegment && (
+                <button onClick={() => { setEditingSegment(null); setSegName(''); setSegRules(''); setSegPreview(null); }} className="px-3 py-2 text-sm text-text-secondary">取消编辑</button>
+              )}
+            </div>
           </section>
 
           <section className="border border-border rounded-xl p-4">
@@ -460,7 +524,7 @@ export default function CreatorNewslettersPage() {
             </div>
           </section>
         </div>
-      ) : (
+      ) : tab === 'webhooks' ? (
         <div className="space-y-6">
           <section className="border border-border rounded-xl p-4">
             <h2 className="font-semibold mb-3">新建 Webhook</h2>
@@ -522,6 +586,58 @@ export default function CreatorNewslettersPage() {
               {deliveries.length === 0 && <div className="py-6 text-center text-text-secondary">暂无投递记录</div>}
             </div>
           </section>
+        </div>
+      ) : (
+        <div className="space-y-6">
+          <div className="flex items-center gap-2">
+            <h2 className="font-semibold mr-auto">会员分析</h2>
+            <select value={analyticsDays} onChange={(e) => setAnalyticsDays(Number(e.target.value))} className="px-3 py-2 border border-border rounded-lg text-sm bg-bg">
+              <option value={7}>最近 7 天</option>
+              <option value={30}>最近 30 天</option>
+              <option value={90}>最近 90 天</option>
+            </select>
+          </div>
+          {!analytics ? (
+            <div className="py-10 text-center text-text-secondary">加载中…</div>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
+                <div className="border border-border rounded-xl p-4"><div className="text-text-secondary">会员总数</div><div className="text-2xl font-bold">{analytics.total_members}</div></div>
+                <div className="border border-border rounded-xl p-4"><div className="text-text-secondary">有效会员</div><div className="text-2xl font-bold">{analytics.active_members}</div></div>
+                <div className="border border-border rounded-xl p-4"><div className="text-text-secondary">新增（{analyticsDays} 天）</div><div className="text-2xl font-bold">{analytics.new_members}</div></div>
+                <div className="border border-border rounded-xl p-4"><div className="text-text-secondary">邮件打开率</div><div className="text-2xl font-bold">{(analytics.newsletter.open_rate * 100).toFixed(1)}%</div><div className="text-xs text-text-secondary">{analytics.newsletter.opened}/{analytics.newsletter.sent}</div></div>
+              </div>
+
+              <div className="grid sm:grid-cols-2 gap-4">
+                <section className="border border-border rounded-xl p-4">
+                  <h3 className="font-semibold mb-2">来源归因</h3>
+                  {analytics.attribution.length === 0 ? <p className="text-sm text-text-secondary">暂无数据</p> : analytics.attribution.map((a) => (
+                    <div key={a.source} className="flex justify-between text-sm py-1"><span>{a.source}</span><span>{a.count}</span></div>
+                  ))}
+                </section>
+                <section className="border border-border rounded-xl p-4">
+                  <h3 className="font-semibold mb-2">套餐分布（有效）</h3>
+                  {analytics.plans.length === 0 ? <p className="text-sm text-text-secondary">暂无数据</p> : analytics.plans.map((p) => (
+                    <div key={p.plan_name} className="flex justify-between text-sm py-1"><span>{p.plan_name}</span><span>{p.count}</span></div>
+                  ))}
+                </section>
+                <section className="border border-border rounded-xl p-4">
+                  <h3 className="font-semibold mb-2">订阅状态</h3>
+                  {analytics.statuses.map((st) => (
+                    <div key={st.status} className="flex justify-between text-sm py-1"><span>{st.status}</span><span>{st.count}</span></div>
+                  ))}
+                </section>
+                <section className="border border-border rounded-xl p-4">
+                  <h3 className="font-semibold mb-2">增长（新增会员）</h3>
+                  <div className="max-h-48 overflow-auto text-sm">
+                    {analytics.growth.length === 0 ? <p className="text-text-secondary">暂无数据</p> : analytics.growth.map((g) => (
+                      <div key={g.date} className="flex justify-between py-0.5"><span>{g.date}</span><span>{g.new}</span></div>
+                    ))}
+                  </div>
+                </section>
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>

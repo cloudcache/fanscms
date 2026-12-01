@@ -1000,3 +1000,15 @@ export interface MemberWebhookDelivery {
   delivered_at?: string;
   created_at: string;
 }
+
+export interface MemberAnalytics {
+  days: number;
+  total_members: number;
+  active_members: number;
+  new_members: number;
+  growth: Array<{ date: string; new: number }>;
+  attribution: Array<{ source: string; count: number }>;
+  plans: Array<{ plan_name: string; count: number }>;
+  statuses: Array<{ status: string; count: number }>;
+  newsletter: { sent: number; opened: number; open_rate: number; campaigns_sent: number };
+}

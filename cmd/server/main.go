@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -834,6 +835,15 @@ func main() {
 	})
 	sched.Register("newsletter_send", time.Minute, newsletterService.SendQueued)
 	sched.Register("member_webhook_retry", time.Minute, memberhookService.RetryPending)
+	webhookRetentionDays := 30
+	if v := strings.TrimSpace(os.Getenv("WEBHOOK_DELIVERY_RETENTION_DAYS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			webhookRetentionDays = n
+		}
+	}
+	sched.Register("member_webhook_cleanup", 6*time.Hour, func(ctx context.Context) (int, error) {
+		return memberhookService.CleanupDeliveries(ctx, time.Now().AddDate(0, 0, -webhookRetentionDays))
+	})
 	sched.Register("expire_published_content", 10*time.Minute, scheduler.ExpirePublishedContents(db, enqueueExpire))
 	sched.Start(signalCtx)
 

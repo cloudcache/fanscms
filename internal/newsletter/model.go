@@ -73,6 +73,8 @@ type NewsletterDelivery struct {
 	Attempts   int        `gorm:"default:0" json:"attempts"`
 	Error      *string    `gorm:"type:varchar(512)" json:"error,omitempty"`
 	SentAt     *time.Time `json:"sent_at,omitempty"`
+	OpenedAt   *time.Time `json:"opened_at,omitempty"`
+	OpenCount  int        `gorm:"default:0" json:"open_count"`
 }
 
 func (NewsletterDelivery) TableName() string { return "newsletter_deliveries" }

@@ -368,3 +368,15 @@ func (s *Service) sendBody(ctx context.Context, h *MemberWebhook, body []byte, e
 	}
 	return nil
 }
+
+// CleanupDeliveries deletes terminal (success/failed) delivery records older than
+// the cutoff. Pending/retrying rows are retained.
+func (s *Service) CleanupDeliveries(ctx context.Context, cutoff time.Time) (int, error) {
+	if s == nil || s.db == nil {
+		return 0, nil
+	}
+	res := s.db.WithContext(ctx).
+		Where("status IN ? AND created_at < ?", []string{"success", "failed"}, cutoff).
+		Delete(&MemberWebhookDelivery{})
+	return int(res.RowsAffected), res.Error
+}

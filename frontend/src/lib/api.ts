@@ -29,6 +29,7 @@ import type {
   MemberImportSummary,
   MemberWebhook,
   MemberSegment,
+  MemberAnalytics,
   MemberWebhookDelivery,
   DashboardStats,
   BuildJob,
@@ -2188,6 +2189,28 @@ class ApiClient {
 
   async creatorRetryMemberWebhookDelivery(id: number) {
     return this.request<ApiResponse<{ message: string }>>(`/creator/member-webhook-deliveries/${id}/retry`, { method: 'POST' });
+  }
+
+  async creatorUpdateMemberSegment(id: number, data: { name: string; rules: Record<string, unknown> }) {
+    return this.request<ApiResponse<MemberSegment>>(`/creator/member-segments/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async creatorCountMemberSegment(id: number) {
+    return this.request<ApiResponse<{ count: number }>>(`/creator/member-segments/${id}/count`);
+  }
+
+  async creatorPreviewMemberSegment(rules: Record<string, unknown>) {
+    return this.request<ApiResponse<{ count: number }>>('/creator/member-segments/preview', {
+      method: 'POST',
+      body: JSON.stringify({ rules }),
+    });
+  }
+
+  async creatorMemberAnalytics(days = 30) {
+    return this.request<ApiResponse<MemberAnalytics>>(`/creator/member-analytics?days=${days}`);
   }
 
 }

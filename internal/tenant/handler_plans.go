@@ -830,6 +830,7 @@ func (h *Handler) VisitorSubscribe(c *gin.Context) {
 			PlanID:    vp.ID,
 			Status:    "active",
 			StartedAt: now,
+			Source:    "free",
 		}
 		if err := h.db.Create(&sub).Error; err != nil {
 			response.InternalError(c, "创建订阅失败")
@@ -867,6 +868,7 @@ func (h *Handler) VisitorSubscribe(c *gin.Context) {
 				StartedAt:   now,
 				TrialEndsAt: &trialEnd,
 				ExpiresAt:   &trialEnd,
+				Source:      "trial",
 			}
 			if err := h.db.Create(&sub).Error; err != nil {
 				response.InternalError(c, "创建试用订阅失败")
@@ -906,6 +908,7 @@ func (h *Handler) VisitorSubscribe(c *gin.Context) {
 				PlanID:    vp.ID,
 				Status:    "pending_payment",
 				StartedAt: now,
+				Source:    "ling",
 			}
 			if err := h.db.Create(&pendingSub).Error; err != nil {
 				response.InternalError(c, "创建订阅记录失败")
