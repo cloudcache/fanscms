@@ -1070,6 +1070,7 @@ CREATE TABLE IF NOT EXISTS `newsletter_deliveries` (
     `user_id`     BIGINT          NOT NULL,
     `email`       VARCHAR(255)    NOT NULL,
     `status`      VARCHAR(20)     NOT NULL DEFAULT 'pending',
+    `attempts`    INT             NOT NULL DEFAULT 0,
     `error`       VARCHAR(512)    NULL,
     `sent_at`     DATETIME        NULL,
     PRIMARY KEY (`id`),

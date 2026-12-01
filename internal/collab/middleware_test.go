@@ -119,12 +119,9 @@ func TestCreatorAccess_PlatformAdminOverride(t *testing.T) {
 	}
 }
 
-func TestCreatorAccess_BootstrapCreatorNoTenant(t *testing.T) {
+func TestCreatorAccess_CreatorWithoutTenantDenied(t *testing.T) {
 	r := runAccess(newAccessDB(t), 60, "creator", "") // creator role, no owned tenant
-	if !r.nexted {
-		t.Fatalf("creator bootstrap should pass: %+v", r)
-	}
-	if r.tenantID != 0 {
-		t.Fatalf("bootstrap should carry no tenant, got %d", r.tenantID)
+	if r.nexted || r.status != 403 {
+		t.Fatalf("creator without a site must be denied until they apply: %+v", r)
 	}
 }

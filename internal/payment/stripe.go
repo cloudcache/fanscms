@@ -67,8 +67,11 @@ func (g *StripeGateway) CreateCheckoutSession(params *CheckoutParams) (*Checkout
 		sessionParams.CustomerEmail = stripe.String(params.CustomerEmail)
 	}
 
-	// Add metadata
+	// Add metadata to the session AND the underlying PaymentIntent, so refund and
+	// dispute webhooks (which carry the charge/PaymentIntent) can be matched back
+	// to our order_no.
 	sessionParams.Metadata = meta
+	sessionParams.PaymentIntentData = &stripe.CheckoutSessionPaymentIntentDataParams{Metadata: meta}
 
 	// Use an explicit client key to avoid relying on global stripe.Key state.
 	client := session.Client{
@@ -190,6 +193,12 @@ func (g *StripeGateway) VerifyWebhook(payload []byte, signature string) (*Webhoo
 		} else if charge, ok := raw["charge"].(map[string]interface{}); ok {
 			if pi, ok := charge["payment_intent"].(string); ok {
 				result.TradeNo = pi
+			}
+		}
+		// Preferred: order_no copied onto the charge/PaymentIntent metadata.
+		if meta, ok := raw["metadata"].(map[string]interface{}); ok {
+			if orderNo, ok := meta["order_no"].(string); ok {
+				result.OrderNo = orderNo
 			}
 		}
 		if amt, ok := raw["amount_refunded"].(float64); ok {

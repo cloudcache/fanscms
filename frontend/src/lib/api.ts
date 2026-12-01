@@ -396,6 +396,10 @@ class ApiClient {
     });
   }
 
+  async becomeCreator() {
+    return this.request<ApiResponse<AuthTokens>>('/users/me/become-creator', { method: 'POST' });
+  }
+
   async logout() {
     const rt = typeof window !== 'undefined' ? localStorage.getItem('refresh_token') : null;
     return this.request<ApiResponse<null>>('/auth/logout', {

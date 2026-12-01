@@ -591,6 +591,8 @@ func main() {
 	// Register routes via each handler's RegisterRoutes
 	authHandler.RegisterRoutes(v1, cfg.JWT.Secret)
 	userHandler.RegisterRoutes(authedGroup, publicGroup)
+	// Members may explicitly opt in to becoming a creator (creates their site).
+	authedGroup.POST("/users/me/become-creator", middleware.RequireRole("member"), authHandler.BecomeCreatorHandler)
 	contentHandler.RegisterRoutes(adminGroup, publicGroup)
 	markdownHandler.RegisterRoutes(adminGroup, publicGroup)
 	mediaHandler.RegisterRoutes(authedGroup, publicGroup)

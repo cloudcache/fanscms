@@ -110,17 +110,11 @@ func (s *AuthService) Register(ctx context.Context, req *RegisterRequest) (*User
 			return err
 		}
 
-		// Keep member role for backward compatibility.
 		memberRoleID, err := s.ensureRoleTx(tx, "member", "Member", "Default member role")
 		if err != nil {
 			return err
 		}
-		if err := s.ensureUserRoleTx(tx, user.ID, memberRoleID); err != nil {
-			return err
-		}
-
-		// New rule: every registered user is a creator on free plan.
-		return s.ensureCreatorBootstrapTx(tx, user)
+		return s.ensureUserRoleTx(tx, user.ID, memberRoleID)
 	})
 
 	if err != nil {
@@ -178,14 +172,6 @@ func (s *AuthService) Login(ctx context.Context, req *LoginRequest) (*TokenRespo
 		"last_login_at":    now,
 	})
 
-	// Backward compatibility:
-	// old members are auto-bootstrapped as creators on first login.
-	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		return s.ensureCreatorBootstrapTx(tx, &user)
-	}); err != nil {
-		return nil, newServiceError(ErrCodeInternal, "初始化创作者身份失败")
-	}
-
 	return s.issueTokens(ctx, &user)
 }
 
@@ -213,6 +199,25 @@ func (s *AuthService) issueTokens(ctx context.Context, user *User) (*TokenRespon
 		RefreshToken: refreshToken,
 		ExpiresIn:    int(s.cfg.JWT.AccessTokenTTL.Seconds()),
 	}, nil
+}
+
+// BecomeCreator upgrades a member to a creator: it ensures the creator role and
+// tenant, then issues fresh tokens (the current access token still carries the old
+// role). Idempotent for users who already own a site.
+func (s *AuthService) BecomeCreator(ctx context.Context, userID uint64) (*TokenResponse, error) {
+	var user User
+	if err := s.db.WithContext(ctx).First(&user, userID).Error; err != nil {
+		return nil, newServiceError(ErrCodeUnauthorized, "用户不存在")
+	}
+	if user.Status != "" && user.Status != "active" {
+		return nil, newServiceError(ErrCodeLocked, "账户已被禁用")
+	}
+	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return s.ensureCreatorBootstrapTx(tx, &user)
+	}); err != nil {
+		return nil, newServiceError(ErrCodeInternal, "开通创作者站点失败")
+	}
+	return s.issueTokens(ctx, &user)
 }
 
 // RefreshToken validates an existing refresh token and issues new tokens.

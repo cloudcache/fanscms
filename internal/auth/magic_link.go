@@ -106,10 +106,5 @@ func (s *AuthService) VerifyMagicLink(ctx context.Context, token string) (*Token
 		return nil, newServiceError(ErrCodeLocked, "账户已被禁用，请联系管理员")
 	}
 	s.db.WithContext(ctx).Model(&user).Update("last_login_at", now)
-	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		return s.ensureCreatorBootstrapTx(tx, &user)
-	}); err != nil {
-		return nil, newServiceError(ErrCodeInternal, "初始化创作者身份失败")
-	}
 	return s.issueTokens(ctx, &user)
 }

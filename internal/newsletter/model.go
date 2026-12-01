@@ -66,6 +66,7 @@ type NewsletterDelivery struct {
 	UserID     uint64     `json:"user_id"`
 	Email      string     `gorm:"type:varchar(255)" json:"email"`
 	Status     string     `gorm:"type:varchar(20)" json:"status"`
+	Attempts   int        `gorm:"default:0" json:"attempts"`
 	Error      *string    `gorm:"type:varchar(512)" json:"error,omitempty"`
 	SentAt     *time.Time `json:"sent_at,omitempty"`
 }

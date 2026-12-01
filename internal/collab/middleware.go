@@ -40,7 +40,6 @@ func CreatorAccess(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 		role := middleware.GetRole(c)
-		isCreatorRole := middleware.HasMinRole(role, "creator")
 		isPlatformAdmin := middleware.HasMinRole(role, "admin")
 
 		var owned uint64
@@ -75,10 +74,11 @@ func CreatorAccess(db *gorm.DB) gin.HandlerFunc {
 		case owned > 0:
 			tid, memberRole = owned, "owner"
 		default:
-			// No owned tenant and no valid membership. Allow platform creator+ for
-			// bootstrap (e.g. before a site exists); deny everyone else.
-			if !isCreatorRole {
-				response.Forbidden(c, "无可访问的站点")
+			// No owned tenant and no valid membership. Members/creators must create a
+			// site first (POST /users/me/become-creator). Platform admins may pass
+			// through without a tenant for cross-tenant admin tooling.
+			if !isPlatformAdmin {
+				response.Forbidden(c, "请先开通创作者站点")
 				c.Abort()
 				return
 			}

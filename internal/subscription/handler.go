@@ -436,13 +436,20 @@ func (h *Handler) processGatewayWebhook(c *gin.Context, gw payment.Gateway, prov
 		response.Success(c, nil)
 		return
 	}
-	// Refund / chargeback: reverse entitlement by payment reference.
+	// Refund / chargeback: reverse entitlement. Prefer the order_no carried in
+	// metadata (works for all new orders); fall back to the provider trade no.
 	if event.Status == "refunded" {
-		if event.TradeNo == "" {
+		var refundErr error
+		switch {
+		case event.OrderNo != "":
+			refundErr = h.svc.ApplyRefund(c.Request.Context(), event.OrderNo)
+		case event.TradeNo != "":
+			refundErr = h.svc.ApplyRefundByTradeNo(c.Request.Context(), event.TradeNo)
+		default:
 			response.Success(c, nil)
 			return
 		}
-		if err := h.svc.ApplyRefundByTradeNo(c.Request.Context(), event.TradeNo); err != nil && !errors.Is(err, ErrOrderNotFound) {
+		if refundErr != nil && !errors.Is(refundErr, ErrOrderNotFound) {
 			response.InternalError(c, "处理退款回调失败")
 			return
 		}

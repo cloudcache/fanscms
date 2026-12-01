@@ -289,11 +289,19 @@ func (s *Service) SendQueued(ctx context.Context) (int, error) {
 	if s.sender == nil || !s.sender.Enabled() {
 		return 0, errors.New("newsletter: mailer not configured")
 	}
+	const maxPerRun = 500
+	const maxAttempts = 3
+
+	// Recover campaigns stuck in 'sending' after a crash/timeout.
+	s.db.Model(&NewsletterCampaign{}).
+		Where("status = ? AND updated_at < ?", "sending", time.Now().Add(-30*time.Minute)).
+		Update("status", "queued")
+
 	var campaigns []NewsletterCampaign
 	if err := s.db.Where("status = ?", "queued").Order("id ASC").Limit(10).Find(&campaigns).Error; err != nil {
 		return 0, err
 	}
-	processed := 0
+	handled := 0
 	for _, c := range campaigns {
 		// Atomically claim the campaign so the scheduler and an immediate send
 		// cannot both deliver the same newsletter.
@@ -305,64 +313,82 @@ func (s *Service) SendQueued(ctx context.Context) (int, error) {
 		}
 		recips, err := s.audience(c.TenantID, c.AudienceType, c.LabelID)
 		if err != nil {
-			s.db.Model(&NewsletterCampaign{}).Where("id = ?", c.ID).Updates(map[string]interface{}{"status": "failed"})
+			s.db.Model(&NewsletterCampaign{}).Where("id = ?", c.ID).Update("status", "failed")
 			continue
 		}
-		sent, failed := 0, 0
+
+		processed := 0
 		for _, r := range recips {
-			var existing NewsletterDelivery
-			if err := s.db.Where("campaign_id = ? AND user_id = ?", c.ID, r.UserID).First(&existing).Error; err == nil && existing.Status == "sent" {
-				sent++
-				continue
+			var d NewsletterDelivery
+			found := s.db.Where("campaign_id = ? AND user_id = ?", c.ID, r.UserID).First(&d).Error == nil
+			if found {
+				if d.Status == "sent" {
+					continue
+				}
+				if d.Status == "failed" && d.Attempts >= maxAttempts {
+					continue // exhausted retries
+				}
+			}
+			if processed >= maxPerRun {
+				break // throttle: continue on the next scheduler tick
+			}
+			attempts := 1
+			if found {
+				attempts = d.Attempts + 1
 			}
 			html := s.wrapEmail(c, r.UserID)
 			sendErr := s.sender.Send(ctx, r.Email, c.Subject, html)
 			now := time.Now()
 			if sendErr != nil {
-				failed++
-				s.saveDelivery(c, r, "failed", sendErr.Error(), nil)
+				s.saveDelivery(c, r, "failed", sendErr.Error(), attempts, nil)
 			} else {
-				sent++
-				s.saveDelivery(c, r, "sent", "", &now)
+				s.saveDelivery(c, r, "sent", "", attempts, &now)
 			}
+			processed++
 		}
+
+		var sent, terminalFailed, retryable int64
+		s.db.Model(&NewsletterDelivery{}).Where("campaign_id = ? AND status = 'sent'", c.ID).Count(&sent)
+		s.db.Model(&NewsletterDelivery{}).Where("campaign_id = ? AND status = 'failed' AND attempts >= ?", c.ID, maxAttempts).Count(&terminalFailed)
+		s.db.Model(&NewsletterDelivery{}).Where("campaign_id = ? AND status = 'failed' AND attempts < ?", c.ID, maxAttempts).Count(&retryable)
+		pending := int64(len(recips)) - (sent + terminalFailed + retryable)
+
 		status := "sent"
-		if sent == 0 && failed > 0 {
+		if retryable > 0 || pending > 0 {
+			status = "queued" // retry on the next tick (bounded by maxAttempts / throttle)
+		} else if sent == 0 && terminalFailed > 0 {
 			status = "failed"
 		}
-		now := time.Now()
-		s.db.Model(&NewsletterCampaign{}).Where("id = ?", c.ID).Updates(map[string]interface{}{
+		updates := map[string]interface{}{
 			"status":       status,
 			"sent_count":   sent,
-			"failed_count": failed,
-			"sent_at":      now,
-		})
-		processed++
+			"failed_count": terminalFailed,
+		}
+		if status != "queued" {
+			updates["sent_at"] = time.Now()
+		}
+		s.db.Model(&NewsletterCampaign{}).Where("id = ?", c.ID).Updates(updates)
+		handled++
 	}
-	return processed, nil
+	return handled, nil
 }
 
-func (s *Service) saveDelivery(c NewsletterCampaign, r recipient, status, errMsg string, sentAt *time.Time) {
+func (s *Service) saveDelivery(c NewsletterCampaign, r recipient, status, errMsg string, attempts int, sentAt *time.Time) {
 	var d NewsletterDelivery
-	fields := map[string]interface{}{
-		"campaign_id": c.ID,
-		"tenant_id":   c.TenantID,
-		"user_id":     r.UserID,
-		"email":       r.Email,
-		"status":      status,
-		"sent_at":     sentAt,
-	}
-	if errMsg != "" {
-		fields["error"] = errMsg
-	}
 	if err := s.db.Where("campaign_id = ? AND user_id = ?", c.ID, r.UserID).First(&d).Error; err != nil {
 		s.db.Create(&NewsletterDelivery{
 			CampaignID: c.ID, TenantID: c.TenantID, UserID: r.UserID, Email: r.Email,
-			Status: status, Error: nilIfEmpty(errMsg), SentAt: sentAt,
+			Status: status, Attempts: attempts, Error: nilIfEmpty(errMsg), SentAt: sentAt,
 		})
 		return
 	}
-	s.db.Model(&d).Updates(fields)
+	updates := map[string]interface{}{
+		"status":   status,
+		"attempts": attempts,
+		"sent_at":  sentAt,
+		"error":    nilIfEmpty(errMsg),
+	}
+	s.db.Model(&d).Updates(updates)
 }
 
 func nilIfEmpty(s string) *string {

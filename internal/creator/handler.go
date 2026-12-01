@@ -1823,10 +1823,9 @@ func (h *CreatorHandler) getCreatorTenantID(c *gin.Context, userID uint64) uint6
 	}
 	var tenantID uint64
 	h.db.Table("tenants").
-		Where("creator_id = ?", userID).
+		Where("creator_id = ? AND deleted_at IS NULL", userID).
 		Pluck("id", &tenantID)
-	if tenantID == 0 {
-		tenantID = 1 // fallback to main site
-	}
+	// No fallback to the platform tenant: members without a site must explicitly
+	// become creators before using creator endpoints.
 	return tenantID
 }

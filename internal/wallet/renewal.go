@@ -61,6 +61,7 @@ func (s *Service) RenewDueVisitorSubscriptions(ctx context.Context) (int, error)
 		  JOIN visitor_plans vp ON vp.id = vs.plan_id
 		  JOIN tenants t ON t.id = vs.tenant_id
 		 WHERE vs.auto_renew = TRUE
+		   AND vs.cancel_at_period_end = FALSE
 		   AND vs.status IN ('active','grace_period','past_due')
 		   AND vs.expires_at IS NOT NULL
 		   AND vs.expires_at <= ?`, now).Scan(&rows).Error; err != nil {

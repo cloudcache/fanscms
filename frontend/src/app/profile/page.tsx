@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
 import { api } from '@/lib/api';
-import type { Subscription, UserAccessInfo, ApiResponse } from '@/types';
+import type { Subscription, UserAccessInfo, ApiResponse, AuthTokens } from '@/types';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import ProtectedRoute from '@/components/ProtectedRoute';
@@ -56,6 +56,7 @@ function ProfileContent() {
   const [passwordSaving, setPasswordSaving] = useState(false);
   const [passwordError, setPasswordError] = useState('');
   const [passwordSuccess, setPasswordSuccess] = useState('');
+  const [becomeCreatorLoading, setBecomeCreatorLoading] = useState(false);
 
   const fetchSubscriptionData = useCallback(async () => {
     setLoadingSubs(true);
@@ -96,6 +97,20 @@ function ProfileContent() {
       setSaveError(err.message || '保存失败');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleBecomeCreator = async () => {
+    setBecomeCreatorLoading(true);
+    try {
+      const res = (await api.becomeCreator()) as ApiResponse<AuthTokens>;
+      api.setToken(res.data.access_token);
+      if (typeof window !== 'undefined') localStorage.setItem('refresh_token', res.data.refresh_token);
+      window.location.href = '/creator';
+    } catch (err: any) {
+      alert(err?.message || '开通创作者站点失败');
+    } finally {
+      setBecomeCreatorLoading(false);
     }
   };
 
@@ -255,6 +270,20 @@ function ProfileContent() {
               </div>
             )}
           </div>
+
+          {user && !(user.roles || []).includes('creator') && (
+            <div className="bg-bg border border-border rounded-2xl p-6 mb-6">
+              <h2 className="text-lg font-semibold text-text mb-2">开通创作者站点</h2>
+              <p className="text-sm text-text-secondary mb-4">注册账号默认是会员。如果你要发布内容、开通独立站点并变现，可以一键开通创作者站点。</p>
+              <button
+                onClick={handleBecomeCreator}
+                disabled={becomeCreatorLoading}
+                className="px-5 py-2 bg-primary text-white rounded-full text-sm font-medium hover:bg-primary-hover transition-colors disabled:opacity-60"
+              >
+                {becomeCreatorLoading ? '开通中...' : '开通创作者站点'}
+              </button>
+            </div>
+          )}
 
           {/* Subscriptions Section */}
           <div className="bg-bg border border-border rounded-2xl p-6 mb-6">

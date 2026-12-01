@@ -38,6 +38,8 @@ func setupRenewalDB(t *testing.T) *gorm.DB {
 		`CREATE TABLE visitor_plans (id INTEGER PRIMARY KEY, name TEXT, price INTEGER, currency TEXT, billing_cycle TEXT)`,
 		`CREATE TABLE visitor_subscriptions (id INTEGER PRIMARY KEY, tenant_id INTEGER, user_id INTEGER, plan_id INTEGER,
 			status TEXT, expires_at DATETIME, auto_renew INTEGER, renewal_reminder_sent_at DATETIME, cancel_at_period_end INTEGER, canceled_at DATETIME)`,
+		`CREATE TABLE tenants (id INTEGER PRIMARY KEY, creator_id INTEGER, name TEXT, deleted_at DATETIME)`,
+		`CREATE TABLE site_configs (config_key TEXT PRIMARY KEY, config_value TEXT, value_type TEXT, description TEXT)`,
 	} {
 		if err := db.Exec(stmt).Error; err != nil {
 			t.Fatalf("schema: %v", err)
@@ -90,5 +92,24 @@ func TestSendVisitorRenewalReminders(t *testing.T) {
 	n, err = svc.SendVisitorRenewalReminders(context.Background())
 	if err != nil || n != 0 {
 		t.Fatalf("second run n=%d err=%v", n, err)
+	}
+}
+
+func TestRenewDueSkipsCancelAtPeriodEnd(t *testing.T) {
+	db := setupRenewalDB(t)
+	db.Exec(`INSERT INTO site_configs (config_key,config_value) VALUES ('platform.ling.visitor_pay_with_ling','true')`)
+	db.Exec(`INSERT INTO tenants (id,creator_id,name) VALUES (1,8,'Site')`)
+	db.Exec(`INSERT INTO visitor_plans (id,name,price,currency,billing_cycle) VALUES (2,'Gold',1000,'CNY','monthly')`)
+	db.Exec(`INSERT INTO visitor_subscriptions (id,tenant_id,user_id,plan_id,status,expires_at,auto_renew,cancel_at_period_end)
+		VALUES (1,1,9,2,'active',?,1,1)`, time.Now().Add(-time.Hour))
+	svc := NewService(db)
+	n, err := svc.RenewDueVisitorSubscriptions(context.Background())
+	if err != nil || n != 0 {
+		t.Fatalf("renew n=%d err=%v, want 0 (cancel-at-period-end)", n, err)
+	}
+	var orders int64
+	db.Table("orders").Count(&orders)
+	if orders != 0 {
+		t.Fatalf("no renewal order should be created, got %d", orders)
 	}
 }

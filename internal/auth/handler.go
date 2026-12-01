@@ -175,6 +175,21 @@ func (h *AuthHandler) VerifyMagicLinkHandler(c *gin.Context) {
 	response.Success(c, tokenResp)
 }
 
+// BecomeCreatorHandler upgrades the authenticated member to a creator.
+func (h *AuthHandler) BecomeCreatorHandler(c *gin.Context) {
+	uid, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	tokenResp, err := h.svc.BecomeCreator(c.Request.Context(), uid)
+	if err != nil {
+		handleServiceError(c, err)
+		return
+	}
+	response.Success(c, tokenResp)
+}
+
 // LoginHandler handles POST /auth/login.
 func (h *AuthHandler) LoginHandler(c *gin.Context) {
 	var req LoginRequest

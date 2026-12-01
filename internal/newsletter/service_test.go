@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -206,5 +207,53 @@ func TestImportExportMembers(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("new member missing from export")
+	}
+}
+
+type flakySender struct{ fails int }
+
+func (f *flakySender) Send(context.Context, string, string, string) error {
+	if f.fails > 0 {
+		f.fails--
+		return errors.New("temporary failure")
+	}
+	return nil
+}
+func (f *flakySender) Enabled() bool { return true }
+
+func TestNewsletterRetriesFailedDelivery(t *testing.T) {
+	db := setupNewsletterDB(t)
+	sender := &flakySender{fails: 1}
+	svc := NewService(db, sender, "secret", "")
+	label, _ := svc.CreateLabel(1, "Only1", nil)
+	svc.SetMemberLabels(1, 1, []uint64{label.ID})
+	camp, err := svc.CreateCampaign(1, 9, "Hello", "<p>hi</p>", "label", &label.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.QueueCampaign(1, camp.ID); err != nil {
+		t.Fatal(err)
+	}
+	// First run fails and requeues for retry.
+	if _, err := svc.SendQueued(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	db.Raw(`SELECT status FROM newsletter_campaigns WHERE id=?`, camp.ID).Scan(&status)
+	if status != "queued" {
+		t.Fatalf("after failure status = %q, want queued", status)
+	}
+	// Second run succeeds.
+	if _, err := svc.SendQueued(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	db.Raw(`SELECT status FROM newsletter_campaigns WHERE id=?`, camp.ID).Scan(&status)
+	if status != "sent" {
+		t.Fatalf("after retry status = %q, want sent", status)
+	}
+	var attempts int
+	db.Raw(`SELECT attempts FROM newsletter_deliveries WHERE campaign_id=? AND user_id=1`, camp.ID).Scan(&attempts)
+	if attempts != 2 {
+		t.Fatalf("attempts = %d, want 2", attempts)
 	}
 }
