@@ -77,7 +77,7 @@ func buildSite(t *testing.T, b *SSGBuilder, contents []ContentRecord, preFetched
 
 	_ = os.MkdirAll(b.outputDir, 0o755)
 
-	if err := b.buildSinglePages(site, contents); err != nil {
+	if _, err := b.buildSinglePages(site, contents); err != nil {
 		t.Fatalf("buildSinglePages: %v", err)
 	}
 	if err := b.buildListPages(site, contents); err != nil {

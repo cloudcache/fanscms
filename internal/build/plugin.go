@@ -119,6 +119,10 @@ type PluginBuildResult struct {
 	// PagesBuilt is the number of HTML pages written.
 	PagesBuilt int
 
+	// Quarantined is the number of content files skipped because they broke the
+	// build (Hugo fault isolation).
+	Quarantined int
+
 	// Warnings is a list of non-fatal issues encountered during the build.
 	// These are shown in the tenant's build log.
 	Warnings []string

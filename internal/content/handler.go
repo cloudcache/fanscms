@@ -421,7 +421,7 @@ func (h *ContentHandler) UpdateContentStatus(c *gin.Context) {
 		}
 	}
 
-	response.Success(c, content)
+	response.Success(c, gin.H{"content": content, "build_queued": buildQueued(c)})
 }
 
 // BatchUpdateContentStatus handles PUT /admin/contents/batch/status.
@@ -528,9 +528,10 @@ func (h *ContentHandler) BatchUpdateContentStatus(c *gin.Context) {
 	}
 
 	response.Success(c, gin.H{
-		"total":   len(req.IDs),
-		"success": success,
-		"failed":  failed,
+		"total":        len(req.IDs),
+		"success":      success,
+		"failed":       failed,
+		"build_queued": buildQueued(c),
 	})
 }
 
@@ -991,6 +992,14 @@ func (h *ContentHandler) publishWorkspaceBuild(c *gin.Context, tenantID uint64, 
 	}
 }
 
+// buildQueued reports whether the rebuild for this request enqueued successfully.
+// Callers surface it so a stale live site is never reported as a clean success.
+func buildQueued(c *gin.Context) bool {
+	failed, _ := c.Get("build_enqueue_failed")
+	b, _ := failed.(bool)
+	return !b
+}
+
 func (h *ContentHandler) ensureWorkspaceEditable(c *gin.Context, tenantID uint64) bool {
 	editable, err := h.workspaceEditableForTenant(c.Request.Context(), tenantID)
 	if err != nil {
@@ -1145,6 +1154,13 @@ func (h *ContentHandler) GetDynamicBlock(c *gin.Context) {
 			return
 		}
 		response.InternalError(c, "获取内容失败")
+		return
+	}
+
+	// Do not reveal the existence of draft/hidden/scheduled/expired content through
+	// the dynamic-block endpoint.
+	if !contentpolicy.Visible(content.Status, content.Visibility, content.DeletedAt.Valid, content.ScheduledAt, content.ExpiredAt, time.Now()) {
+		response.NotFound(c, "内容不存在")
 		return
 	}
 

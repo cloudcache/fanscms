@@ -225,6 +225,7 @@ func TestRollbackToRevisionReactivatesTarget(t *testing.T) {
 	mustLifecycleExec(t, db, `INSERT INTO tenant_site_workspaces (id, tenant_id, active_revision_id, mode, source_type, workspace_status) VALUES (5, 5, 51, 'managed_theme', 'platform_theme', 'active')`)
 	mustLifecycleExec(t, db, `INSERT INTO tenant_workspace_revisions (id, workspace_id, tenant_id, revision_no, source, storage_path, status) VALUES (50, 5, 5, 1, 'bootstrap', '/tmp/rev50', 'archived')`)
 	mustLifecycleExec(t, db, `INSERT INTO tenant_workspace_revisions (id, workspace_id, tenant_id, revision_no, source, storage_path, status) VALUES (51, 5, 5, 2, 'editor', '/tmp/rev51', 'published')`)
+	mustLifecycleExec(t, db, `INSERT INTO contents (id, tenant_id, slug, status, workspace_revision_id) VALUES (900, 5, 'live-article', 'published', 51)`)
 
 	if err := svc.RollbackToRevision(context.Background(), ptrUint64(50)); err != nil {
 		t.Fatalf("RollbackToRevision: %v", err)
@@ -252,6 +253,14 @@ func TestRollbackToRevisionReactivatesTarget(t *testing.T) {
 	}
 	if rev51.Status != RevisionStatusArchived {
 		t.Fatalf("rev51 status = %q, want archived", rev51.Status)
+	}
+
+	var contentRevisionID uint64
+	if err := db.Table("contents").Select("workspace_revision_id").Where("id = ?", 900).Scan(&contentRevisionID).Error; err != nil {
+		t.Fatalf("load content revision: %v", err)
+	}
+	if contentRevisionID != 50 {
+		t.Fatalf("content workspace_revision_id = %d, want 50 (re-pointed from archived revision)", contentRevisionID)
 	}
 }
 

@@ -33,7 +33,7 @@ func TestWebhookTestSignature(t *testing.T) {
 	if err := db.AutoMigrate(&MemberWebhook{}); err != nil {
 		t.Fatal(err)
 	}
-	svc := NewService(db)
+	svc := NewServiceWithClient(db, srv.Client())
 	w, err := svc.Create(1, srv.URL, "topsecret", []string{"member.subscribed"})
 	if err != nil {
 		t.Fatal(err)
@@ -71,7 +71,7 @@ func TestWebhookDeliveryRetry(t *testing.T) {
 	if err := db.AutoMigrate(&MemberWebhook{}, &MemberWebhookDelivery{}); err != nil {
 		t.Fatal(err)
 	}
-	svc := NewService(db)
+	svc := NewServiceWithClient(db, srv.Client())
 	hook, err := svc.Create(1, srv.URL, "secret", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -114,7 +114,7 @@ func TestCleanupDeliveries(t *testing.T) {
 	if err := db.AutoMigrate(&MemberWebhook{}, &MemberWebhookDelivery{}); err != nil {
 		t.Fatal(err)
 	}
-	svc := NewService(db)
+	svc := NewServiceWithClient(db, http.DefaultClient)
 	hook, err := svc.Create(1, "https://example.com/hook", "s", nil)
 	if err != nil {
 		t.Fatal(err)

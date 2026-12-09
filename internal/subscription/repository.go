@@ -156,13 +156,13 @@ func (r *Repository) UpdateSubscription(sub *Subscription) error {
 	return r.db.Save(sub).Error
 }
 
-// FindActiveByUserID retrieves all active, trialing, or grace_period subscriptions
-// for a given user, with the associated product preloaded.
+// FindActiveByUserID retrieves all active, trialing, grace_period, or past_due
+// subscriptions for a given user, with the associated product preloaded.
 func (r *Repository) FindActiveByUserID(userID uint64) ([]Subscription, error) {
 	var subs []Subscription
 	err := r.db.
 		Preload("Product").
-		Where("user_id = ? AND status IN ?", userID, []string{"active", "trialing", "grace_period"}).
+		Where("user_id = ? AND status IN ?", userID, []string{"active", "trialing", "grace_period", "past_due"}).
 		Order("created_at DESC").
 		Find(&subs).Error
 	return subs, err

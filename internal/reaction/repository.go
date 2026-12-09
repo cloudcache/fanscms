@@ -1,7 +1,10 @@
 package reaction
 
 import (
+	"time"
+
 	"cms/internal/content"
+	"cms/pkg/contentpolicy"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -70,10 +73,14 @@ func (r *ReactionRepository) GetCount(contentID uint64) (*ReactionCount, error) 
 	return &rc, nil
 }
 
-// FindContentBySlug retrieves a content item by slug.
+// FindContentBySlug retrieves a publicly-visible content item by slug.
 func (r *ReactionRepository) FindContentBySlug(slug string) (*content.Content, error) {
 	var c content.Content
-	if err := r.db.Where("slug = ?", slug).First(&c).Error; err != nil {
+	now := time.Now()
+	if err := r.db.
+		Where("slug = ?", slug).
+		Where(contentpolicy.SQLPredicate(""), now, now).
+		First(&c).Error; err != nil {
 		return nil, err
 	}
 	return &c, nil

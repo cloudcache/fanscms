@@ -11,6 +11,8 @@ import (
 
 	"cms/internal/media"
 	"cms/internal/moderation"
+	"cms/pkg/contentpolicy"
+	"cms/pkg/entitlement"
 	"cms/pkg/utils"
 
 	"github.com/google/uuid"
@@ -946,45 +948,29 @@ func (s *ContentService) ListPublished(params PublishedContentListParams) ([]Con
 // CheckAccess determines whether a user can view a content based on visibility settings.
 // Returns true if access is allowed.
 func (s *ContentService) CheckAccess(content *Content, userID uint64, role string) bool {
-	switch content.Visibility {
-	case "public":
-		return true
-	case "login_required":
-		return userID > 0
-	case "hidden":
-		return isEditorOrAbove(role)
-	case "subscribed", "subscribers_only", "subscription_required":
-		if userID == 0 {
-			return false
-		}
-		// Check visitor subscription for creator site content
-		if content.TenantID > 0 {
-			return s.hasActiveVisitorSubscription(userID, content.TenantID)
-		}
-		return userID > 0
-	case "tier_required":
-		if userID == 0 {
-			return false
-		}
-		if content.TenantID > 0 {
-			return s.hasActiveVisitorSubscription(userID, content.TenantID)
-		}
-		return userID > 0
-	default:
-		return userID > 0
+	if content == nil {
+		return false
 	}
-}
-
-// hasActiveVisitorSubscription checks if a user has an active visitor subscription for a tenant.
-func (s *ContentService) hasActiveVisitorSubscription(userID uint64, tenantID uint64) bool {
-	var count int64
-	s.db.Raw(
-		`SELECT COUNT(*) FROM visitor_subscriptions
-		 WHERE user_id = ? AND tenant_id = ? AND status IN ('active','trialing','grace_period','past_due')
-		 AND (status IN ('grace_period','past_due') OR expires_at IS NULL OR expires_at > ?)`,
-		userID, tenantID, time.Now(),
-	).Scan(&count)
-	return count > 0
+	// Hidden content is readable by editors (preview/editor surfaces only).
+	if content.Visibility == "hidden" && isEditorOrAbove(role) {
+		return true
+	}
+	accessPolicy, pricingRule := "", ""
+	if content.AccessPolicy != nil {
+		accessPolicy = *content.AccessPolicy
+	}
+	if content.PricingRule != nil {
+		pricingRule = *content.PricingRule
+	}
+	allowed, _ := entitlement.CanAccessVisibility(
+		s.db,
+		content.Visibility,
+		content.TenantID,
+		content.ID,
+		userID,
+		contentpolicy.ParseRequirement(accessPolicy, pricingRule),
+	)
+	return allowed
 }
 
 // isValidTransition checks if the status transition is allowed.

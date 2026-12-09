@@ -13,6 +13,9 @@ type BuildMessage struct {
 	Reason      string   `json:"reason"`
 	ContentIDs  []uint64 `json:"content_ids"`
 	FullRebuild bool     `json:"full_rebuild"`
+	// Generation is the build_jobs.generation this message was published for. A
+	// worker skips the message when the job has since moved to a newer generation.
+	Generation uint64 `json:"generation,omitempty"`
 	// WorkspaceRevisionID pins the build to a specific workspace revision when
 	// the builder is running in workspace-aware mode.
 	WorkspaceRevisionID *uint64 `json:"workspace_revision_id,omitempty"`

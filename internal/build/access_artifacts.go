@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"cms/internal/render"
+	"cms/pkg/contentpolicy"
 	"cms/pkg/manifest"
 )
 
@@ -177,6 +178,23 @@ func (f *BuildFramework) writeAccessArtifacts(req FrameworkBuildRequest, plan *B
 		routes = append(routes, enrichedRoute)
 	}
 	routes = hydrateRoutesFromBuiltArtifacts(plan.FinalOutputDir, routes)
+	// Drop content routes whose page artifact was never produced (e.g. Hugo
+	// quarantined a malformed article). Otherwise routes.json/manifest/access-rules
+	// advertise a URL that 404s on the live site.
+	routes = pruneMissingContentRoutes(plan.FinalOutputDir, routes)
+	if len(accessDoc.Rules) > 0 {
+		liveRoutes := make(map[string]bool, len(routes))
+		for _, route := range routes {
+			liveRoutes[route.RoutePath] = true
+		}
+		filtered := make([]accessRuleRecord, 0, len(accessDoc.Rules))
+		for _, rule := range accessDoc.Rules {
+			if rule.RoutePath == "" || liveRoutes[rule.RoutePath] {
+				filtered = append(filtered, rule)
+			}
+		}
+		accessDoc.Rules = filtered
+	}
 	routeDoc := routesDocument{
 		WorkspaceRevisionID: plan.WorkspaceRevisionID,
 		GeneratedAt:         time.Now(),
@@ -448,26 +466,13 @@ func writeArtifactJSON(path string, v any) error {
 }
 
 func accessModeForContent(c render.ContentRecord, protected bool) string {
-	switch strings.TrimSpace(c.Visibility) {
-	case "", "public":
-		if protected {
-			return "mixed_blocks"
-		}
-		return "public"
-	case "login_required":
-		return "login_required"
-	case "subscribed", "subscribers_only", "subscription_required":
-		return "subscription_required"
-	case "tier_required":
-		return "tier_required"
-	case "purchased":
-		return "paid_once"
-	default:
-		if protected {
-			return strings.TrimSpace(c.Visibility)
-		}
-		return "public"
+	if p := contentpolicy.ProtectionFor(c.Visibility); p.Protected {
+		return p.Mode
 	}
+	if protected {
+		return "mixed_blocks"
+	}
+	return "public"
 }
 
 func ctaPolicyForAccess(mode string, supportsPaidOnce bool) string {
@@ -555,6 +560,38 @@ func hydrateRoutesFromBuiltArtifacts(outputRoot string, routes []routeEntry) []r
 		}
 	}
 	return hydrated
+}
+
+// pruneMissingContentRoutes removes content routes whose built page artifact is
+// absent. A quarantined/skipped article must not appear in routes.json, the
+// legacy manifest, or access-rules.json.
+func pruneMissingContentRoutes(outputRoot string, routes []routeEntry) []routeEntry {
+	if len(routes) == 0 {
+		return routes
+	}
+	kept := make([]routeEntry, 0, len(routes))
+	for _, route := range routes {
+		if route.RouteKind != "content" || routeArtifactBuilt(outputRoot, route) {
+			kept = append(kept, route)
+		}
+	}
+	return kept
+}
+
+func routeArtifactBuilt(outputRoot string, route routeEntry) bool {
+	if route.Protected {
+		return artifactExists(outputRoot, route.BlurPath) || artifactExists(outputRoot, route.FullPath)
+	}
+	if artifactExists(outputRoot, route.PublicPath) {
+		return true
+	}
+	rel := strings.Trim(strings.TrimSpace(route.RoutePath), "/")
+	if rel == "" {
+		return artifactExists(outputRoot, "index.html") ||
+			artifactExists(outputRoot, "public/index.html")
+	}
+	rel = filepath.ToSlash(filepath.Join(rel, "index.html"))
+	return artifactExists(outputRoot, rel) || artifactExists(outputRoot, filepath.ToSlash(filepath.Join("public", rel)))
 }
 
 func contentRelPath(section, slug string) string {

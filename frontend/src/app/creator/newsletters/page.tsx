@@ -171,9 +171,9 @@ export default function CreatorNewslettersPage() {
     setError('');
     setNotice('');
     try {
-      const res = (await api.creatorImportMembers(file)) as ApiResponse<{ created: number; updated: number; subscribed: number; labels_assigned: number; skipped: number }>;
+      const res = (await api.creatorImportMembers(file)) as ApiResponse<{ imported: number; subscribed: number; labels_assigned: number; skipped: number }>;
       const d = res.data;
-      setNotice(`导入完成：新增 ${d.created}，更新 ${d.updated}，订阅 ${d.subscribed}，标签 ${d.labels_assigned}，跳过 ${d.skipped}`);
+      setNotice(`导入完成：处理 ${d.imported}，订阅 ${d.subscribed}，标签 ${d.labels_assigned}，跳过 ${d.skipped}`);
       await Promise.all([loadMembers(), loadLabels()]);
     } catch (e) {
       setError(e instanceof Error ? e.message : '导入失败');

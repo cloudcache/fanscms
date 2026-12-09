@@ -24,6 +24,7 @@ type BuildJob struct {
 	WorkspaceHash       *string    `gorm:"type:varchar(128)" json:"workspace_hash,omitempty"`
 	ContentIDs          UintSlice  `gorm:"type:json" json:"content_ids"`
 	FullRebuild         bool       `gorm:"default:false" json:"full_rebuild"`
+	Generation          uint64     `gorm:"not null;default:1" json:"generation"` // bumped when a queued job is merged
 	WorkerID            *string    `gorm:"type:varchar(128)" json:"worker_id,omitempty"`
 	StartedAt           *time.Time `json:"started_at,omitempty"`
 	FinishedAt          *time.Time `json:"finished_at,omitempty"`

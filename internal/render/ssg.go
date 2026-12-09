@@ -165,11 +165,12 @@ func normalizeContentRecordKind(kind string) string {
 
 // BuildResult summarises the outcome of a build run.
 type BuildResult struct {
-	BuildID    string        `json:"build_id"`
-	PagesBuilt int           `json:"pages_built"`
-	Duration   time.Duration `json:"duration"`
-	OutputDir  string        `json:"output_dir"`
-	Errors     []string      `json:"errors,omitempty"`
+	BuildID      string        `json:"build_id"`
+	PagesBuilt   int           `json:"pages_built"`
+	SkippedPages int           `json:"skipped_pages,omitempty"`
+	Duration     time.Duration `json:"duration"`
+	OutputDir    string        `json:"output_dir"`
+	Errors       []string      `json:"errors,omitempty"`
 }
 
 // ---------------------------------------------------------------------------
@@ -630,10 +631,40 @@ func (b *SSGBuilder) Build(req BuildRequest) (*BuildResult, error) {
 
 	// Single pages: only re-render the changed subset (renderContents).
 	// For full builds renderContents == allContents.
-	if err := b.buildSinglePages(site, renderContents); err != nil {
-		result.Errors = append(result.Errors, "single pages: "+err.Error())
+	failedSingle, singleErr := b.buildSinglePages(site, renderContents)
+	if singleErr != nil {
+		result.Errors = append(result.Errors, "single pages: "+singleErr.Error())
 	} else {
-		pagesBuilt += len(renderContents)
+		pagesBuilt += len(renderContents) - len(failedSingle)
+	}
+	// A page whose single template failed to render has no HTML on disk. Remove it
+	// from the content set used by lists/taxonomy/sitemap/RSS/access-rules so the
+	// site never links to a page that 404s.
+	if len(failedSingle) > 0 {
+		live := make([]ContentRecord, 0, len(allContents))
+		for _, c := range allContents {
+			if !failedSingle[c.ID] {
+				live = append(live, c)
+			}
+		}
+		allContents = live
+		// Rebuild structural indexes without the failed pages so section lists and
+		// ref/GetPage lookups do not point at pages that were never written.
+		b.sectionTree = b.buildSectionTree(allContents)
+		for _, cat := range site.Categories {
+			slug := strings.ToLower(strings.TrimSpace(cat.Slug))
+			if slug == "" {
+				continue
+			}
+			if _, ok := b.sectionTree[slug]; !ok {
+				b.sectionTree[slug] = &sectionNode{Slug: slug, Title: cat.Name}
+			}
+		}
+		b.pageIndex = b.buildPageIndex(allContents)
+		site.SetPageIndex(b.pageIndex)
+		result.SkippedPages = len(failedSingle)
+		result.Errors = append(result.Errors, fmt.Sprintf(
+			"single pages: %d page(s) failed to render and were excluded from lists/sitemap/feed", len(failedSingle)))
 	}
 
 	// List, section, taxonomy pages always use allContents so they reflect the
@@ -693,6 +724,15 @@ func (b *SSGBuilder) Build(req BuildRequest) (*BuildResult, error) {
 
 	if err := b.generateRSSFeed(site, summaries); err != nil {
 		result.Errors = append(result.Errors, "rss: "+err.Error())
+	}
+
+	// Access rules are the router's source of truth for gated pages. The Go engine
+	// must emit them too; otherwise protected pages are denied to subscribers (and
+	// page-level gating cannot be enforced).
+	if b.tenantID > 0 {
+		if err := b.writeAccessRules(allContents); err != nil {
+			return result, fmt.Errorf("access rules: %w", err)
+		}
 	}
 
 	// Write manifest.json for tenant builds
@@ -1486,7 +1526,8 @@ func parseRequiredPlanSlugsFromPricingRule(raw string) []string {
 // Single pages
 // ---------------------------------------------------------------------------
 
-func (b *SSGBuilder) buildSinglePages(site *template.SiteContext, contents []ContentRecord) error {
+func (b *SSGBuilder) buildSinglePages(site *template.SiteContext, contents []ContentRecord) (map[uint64]bool, error) {
+	failed := make(map[uint64]bool)
 	for i, c := range contents {
 		// Skip Hugo branch bundles (_index.md / index.md used as section metadata).
 		// They are never rendered as standalone pages — only list/home contexts use
@@ -1497,11 +1538,13 @@ func (b *SSGBuilder) buildSinglePages(site *template.SiteContext, contents []Con
 			continue
 		}
 		if err := b.buildOneSinglePage(site, contents, i, c); err != nil {
-			// Log but continue — one page failure must not halt the build.
+			// Log but continue — one page failure must not halt the build. The page
+			// is recorded so callers can drop it from lists/sitemap/feed.
 			log.Printf("[ssg] warn: failed to build page %q (tenant %d): %v", c.Slug, b.tenantID, err)
+			failed[c.ID] = true
 		}
 	}
-	return nil
+	return failed, nil
 }
 
 // renderPageHTML is the core of the single-page rendering pipeline.
@@ -1902,7 +1945,8 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 	}
 
 	// Determine if this page needs dual (blur/full) versions
-	needsDual := hasPaidBlocks || isPageProtected(c.Visibility)
+	pageProt := contentpolicy.ProtectionFor(c.Visibility)
+	needsDual := hasPaidBlocks || pageProt.Protected
 
 	// Render full HTML: all sections, including paid ones
 	fullHTML := b.renderSectionsToHTML(parsed.Sections, false)
@@ -2076,8 +2120,19 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 		return err
 	}
 
-	// 2. Blur version — render sections with paid blocks obfuscated
-	blurHTML := b.renderSectionsToHTML(parsed.Sections, true)
+	// 2. Blur version. Page-level gating blurs the WHOLE page (inline block blur
+	// only protects marked sections and would leak the rest of a gated page).
+	var blurHTML string
+	if pageProt.Protected {
+		blurCfg := blur.DefaultConfig()
+		blurCfg.PreviewChars = 0
+		blurHTML = `<div class="cms-paid-section cms-blurred">` +
+			blur.HTML(fullHTML, blurCfg) +
+			b.buildPaidCTA(c.RequiredTier) +
+			`</div>`
+	} else {
+		blurHTML = b.renderSectionsToHTML(parsed.Sections, true)
+	}
 	blurCtx := *ctx // shallow copy
 	blurCtx.Content = htmltemplate.HTML(blurHTML)
 	blurCtx.HasBlurredContent = true
@@ -2101,11 +2156,7 @@ func (b *SSGBuilder) buildOneSinglePage(site *template.SiteContext, contents []C
 
 // isPageProtected returns true if the page-level visibility requires a subscription.
 func isPageProtected(visibility string) bool {
-	switch visibility {
-	case "subscribed", "subscribers_only", "subscription_required", "tier_required":
-		return true
-	}
-	return false
+	return contentpolicy.ProtectionFor(visibility).Protected
 }
 
 // renderSectionsToHTML renders parsed markdown sections to HTML.
@@ -2154,6 +2205,100 @@ func (b *SSGBuilder) buildPaidCTA(tierSlug string) string {
     <a href="%s" class="cms-btn cms-btn--secondary">已有账号？登录</a>
   </div>
 </div>`, tierLabel, subscribeURL, loginURL)
+}
+
+// tierLevelForSlug resolves a visitor plan tier level by slug.
+func (b *SSGBuilder) tierLevelForSlug(slug string) uint {
+	slug = strings.TrimSpace(slug)
+	if slug == "" {
+		return 0
+	}
+	if b.preFetched != nil && b.preFetched.TierLevels != nil {
+		if lvl, ok := b.preFetched.TierLevels[slug]; ok {
+			return lvl
+		}
+	}
+	if b.db == nil || b.tenantID == 0 {
+		return 0
+	}
+	var lvl uint
+	b.db.Raw(`SELECT COALESCE(tier_level, 0) FROM visitor_plans
+		WHERE tenant_id = ? AND slug = ? AND status = 'active' LIMIT 1`, b.tenantID, slug).Scan(&lvl)
+	return lvl
+}
+
+// writeAccessRules emits access-rules.json for the Go engine so the router can
+// enforce page/block gating exactly like the Hugo build.
+func (b *SSGBuilder) writeAccessRules(contents []ContentRecord) error {
+	if b.outputDir == "" || b.tenantID == 0 {
+		return nil
+	}
+	rules := make([]map[string]interface{}, 0)
+	for _, c := range contents {
+		if isBranchBundle(c) {
+			continue
+		}
+		pageProt := contentpolicy.ProtectionFor(c.Visibility)
+		rawMD, _ := b.readContentFile(c)
+		parsed := block.ParseAccessTags(rawMD)
+		blocks := make([]map[string]interface{}, 0)
+		hasPaidOnce := false
+		maxBlockTier := uint(0)
+		for i, sec := range parsed.Sections {
+			mode := ""
+			switch sec.Access.Type {
+			case "paid":
+				mode = "subscription_required"
+			case "paid_once":
+				mode = "paid_once"
+				hasPaidOnce = true
+			default:
+				continue
+			}
+			level := b.tierLevelForSlug(sec.Access.Tier)
+			if level > maxBlockTier {
+				maxBlockTier = level
+			}
+			blocks = append(blocks, map[string]interface{}{
+				"block_id":            fmt.Sprintf("block-%d-%d", c.ID, i),
+				"mode":                mode,
+				"required_tier_level": level,
+				"required_plan_ids":   []uint64{},
+				"supports_paid_once":  mode == "paid_once",
+			})
+		}
+		if !pageProt.Protected && len(blocks) == 0 {
+			continue
+		}
+		pageMode := pageProt.Mode
+		if !pageProt.Protected {
+			pageMode = "mixed_blocks"
+		}
+		requiredTierLevel := uint(0)
+		if pageProt.Mode == "tier_required" {
+			requiredTierLevel = b.tierLevelForSlug(c.RequiredTier)
+			if requiredTierLevel == 0 {
+				requiredTierLevel = maxBlockTier
+			}
+		}
+		rules = append(rules, map[string]interface{}{
+			"rule_id":    fmt.Sprintf("route-%d", c.ID),
+			"route_path": "/" + strings.Trim(c.Slug, "/") + "/",
+			"content_id": c.ID,
+			"page_access": map[string]interface{}{
+				"mode":                pageMode,
+				"required_tier_level": requiredTierLevel,
+				"required_plan_ids":   []uint64{},
+				"supports_paid_once":  pageProt.SupportsPaidOnce || hasPaidOnce,
+			},
+			"blocks": blocks,
+		})
+	}
+	data, err := json.Marshal(map[string]interface{}{"rules": rules})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(b.outputDir, "access-rules.json"), data, 0o644)
 }
 
 // ---------------------------------------------------------------------------

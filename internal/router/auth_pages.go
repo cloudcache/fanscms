@@ -505,7 +505,7 @@ var ORDER_NO = (new URLSearchParams(window.location.search)).get('order_no') || 
 var RETURN_TO = (new URLSearchParams(window.location.search)).get('return_to') || '/_cms/account/subscriptions';
 var CYCLE_LABELS = {monthly:'月',quarterly:'季',yearly:'年',lifetime:'终身',free:'免费'};
 var ORDER_STATUS_LABELS = {pending:'待处理',pending_payment:'待支付',paid:'已支付',failed:'支付失败',cancelled:'已取消',refunded:'已退款'};
-var SUBSCRIPTION_STATUS_LABELS = {active:'有效',trialing:'试用中',pending_payment:'待支付',canceled:'已取消',expired:'已过期',grace_period:'宽限期'};
+var SUBSCRIPTION_STATUS_LABELS = {active:'有效',trialing:'试用中',pending_payment:'待支付',canceled:'已取消',expired:'已过期',grace_period:'宽限期',past_due:'已逾期'};
 
 function getToken() {
   var m = document.cookie.match(/(?:^|;\s*)access_token=([^;]*)/);
@@ -597,7 +597,7 @@ function confirmSubscriptionReady(){
         return false;
       }
       renderSubscriptionConfirmation(matched);
-      return matched.status==="active" || matched.status==="trialing" || matched.status==="grace_period";
+      return matched.status==="active" || matched.status==="trialing" || matched.status==="grace_period" || matched.status==="past_due";
     });
 }
 
@@ -848,7 +848,7 @@ function showErr(msg){var el=document.getElementById("err");el.style.display="bl
 function fmtLing(v){return (v==null?"0":String(v))+" 灵";}
 function renderSubs(items){
   items=items||[];
-  var active=(items||[]).filter(function(it){return it.status==="active"||it.status==="trialing"||it.status==="grace_period";});
+  var active=(items||[]).filter(function(it){return it.status==="active"||it.status==="trialing"||it.status==="grace_period"||it.status==="past_due";});
   var pending=items.filter(function(it){return it.status==="pending_payment" && it.order && it.order.order_no;});
   var pendingWrap=document.getElementById("subsPendingLinks");
   pendingWrap.style.display="none";
@@ -984,7 +984,7 @@ function authHeaders(){var token=getToken();return token?{"Authorization":"Beare
 function ensureLogin(){if(!getToken()){window.location.href="/_cms/login?return_to=/_cms/account/subscriptions";return false;}return true;}
 function fmtDate(v){if(!v)return "—";var d=new Date(v);if(isNaN(d.getTime()))return v;return d.toLocaleString();}
 function esc(v){return String(v==null?"":v).replace(/[&<>"]/g,function(s){return({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"})[s];});}
-function statusLabel(v){var m={active:"有效",trialing:"试用中",pending_payment:"待支付",canceled:"已取消",expired:"已过期",grace_period:"宽限期"};return m[v]||v||"未知";}
+function statusLabel(v){var m={active:"有效",trialing:"试用中",pending_payment:"待支付",canceled:"已取消",expired:"已过期",grace_period:"宽限期",past_due:"已逾期"};return m[v]||v||"未知";}
 function renderList(items){
   var el=document.getElementById("list");
   if(!items||!items.length){
@@ -993,12 +993,12 @@ function renderList(items){
   }
   el.innerHTML=items.map(function(item){
     var plan=item.plan||{};
-    var canCancel=item.status==="active"||item.status==="trialing"||item.status==="grace_period";
+    var canCancel=item.status==="active"||item.status==="trialing"||item.status==="grace_period"||item.status==="past_due";
     var canResume=!!item.cancel_at_period_end && canCancel;
-    var canRenew=item.status==="active"||item.status==="trialing"||item.status==="grace_period";
+    var canRenew=item.status==="active"||item.status==="trialing"||item.status==="grace_period"||item.status==="past_due";
     var statusText=statusLabel(item.status);
     if(item.auto_renew && canRenew){statusText+=" · 自动续费";}
-    if(item.cancel_at_period_end && (item.status==="active"||item.status==="trialing"||item.status==="grace_period")){statusText+="（到期取消）";}
+    if(item.cancel_at_period_end && (item.status==="active"||item.status==="trialing"||item.status==="grace_period"||item.status==="past_due")){statusText+="（到期取消）";}
     var order=item.order||{};
     var pendingLink=(item.status==="pending_payment"&&order.order_no)
       ? '<a class="btn secondary" href="/_cms/subscribe?order_no='+esc(order.order_no)+'">查看状态</a>'
@@ -1128,8 +1128,6 @@ button.secondary,a.secondary{background:#fff;color:#111}
     <div class="row">
       <label for="channel">支付方式</label>
       <select id="channel">
-        <option value="alipay">支付宝</option>
-        <option value="wechat">微信支付</option>
         <option value="stripe">Stripe</option>
         <option value="paypal">PayPal</option>
       </select>
@@ -1223,7 +1221,7 @@ document.getElementById("payBtn").addEventListener("click",function(){
   hideMessages();
   var btn=this;
   var ling=parseInt(document.getElementById("lingAmount").value||"0",10);
-  var channel=document.getElementById("channel").value||"alipay";
+  var channel=document.getElementById("channel").value||"stripe";
   if(!(ling>0)){showErr("请输入有效的充值数量");return;}
   btn.disabled=true;btn.textContent="处理中…";
   fetch("/api/v1/wallet/recharge",{

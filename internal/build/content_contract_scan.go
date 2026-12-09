@@ -57,7 +57,15 @@ func (f *BuildFramework) buildContentContractsFromWorkspace(req FrameworkBuildRe
 			if d.IsDir() {
 				return nil
 			}
-			if strings.ToLower(filepath.Base(path)) != "index.md" {
+			lowerBase := strings.ToLower(filepath.Base(path))
+			// Branch bundles (_index.md) are section/taxonomy metadata, not pages.
+			if lowerBase == "_index.md" || lowerBase == "_index.markdown" {
+				return nil
+			}
+			// Accept both leaf bundles (foo/index.md) and single files (foo.md).
+			// Only scanning index.md would skip page-level access rules for
+			// standalone markdown pages, leaking paid content.
+			if !strings.HasSuffix(lowerBase, ".md") && !strings.HasSuffix(lowerBase, ".markdown") {
 				return nil
 			}
 			rel, err := filepath.Rel(contentRoot, path)
@@ -65,9 +73,6 @@ func (f *BuildFramework) buildContentContractsFromWorkspace(req FrameworkBuildRe
 				return err
 			}
 			rel = filepath.ToSlash(rel)
-			if strings.HasSuffix(rel, "/_index.md") || rel == "_index.md" {
-				return nil
-			}
 			raw, err := os.ReadFile(path)
 			if err != nil {
 				return err
@@ -136,13 +141,16 @@ func workspaceHomeLayout(plan *BuildWorkspacePlan) string {
 
 func (f *BuildFramework) buildScannedContentContract(req FrameworkBuildRequest, relPath string, meta map[string]interface{}, body string) scannedContentContract {
 	relPath = filepath.ToSlash(strings.TrimSpace(relPath))
+	base := strings.ToLower(filepath.Base(relPath))
 	dir := filepath.ToSlash(filepath.Dir(relPath))
 	if dir == "." {
 		dir = ""
 	}
-	logicalPath := strings.TrimSuffix(relPath, "/index.md")
-	if logicalPath == relPath {
-		logicalPath = strings.TrimSuffix(relPath, "index.md")
+	// Leaf bundles map to their directory (foo/index.md → /foo/); standalone
+	// files map to their extension-less path (foo.md → /foo/).
+	logicalPath := dir
+	if base != "index.md" && base != "index.markdown" {
+		logicalPath = strings.TrimSuffix(relPath, filepath.Ext(relPath))
 	}
 	logicalPath = strings.Trim(logicalPath, "/")
 	routePath := routePathFromRel(filepath.ToSlash(filepath.Join(logicalPath, "index.html")))

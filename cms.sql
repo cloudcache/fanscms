@@ -77,6 +77,7 @@ CREATE TABLE `build_jobs` (
   `git_branch` varchar(128) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '分支名 (remote 模式)',
   `content_ids` json DEFAULT NULL COMMENT 'null=全量重建, [id,...]=增量',
   `full_rebuild` tinyint(1) NOT NULL DEFAULT '0',
+  `generation` bigint unsigned NOT NULL DEFAULT '1' COMMENT '同 job 合并时递增，用于丢弃过期构建消息',
   `worker_id` varchar(128) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT 'hostname:pid',
   `started_at` datetime(3) DEFAULT NULL,
   `finished_at` datetime(3) DEFAULT NULL,

@@ -199,10 +199,29 @@ func (s *Service) RollbackToRevision(ctx context.Context, revisionID *uint64) er
 			return err
 		}
 
+		// Collect the currently-live revisions that this rollback archives. Their
+		// published content must be re-pointed to the target revision; otherwise the
+		// next build (scoped to the active revision chain) drops those articles and
+		// they become "published but 404" on the static site.
+		var archivedIDs []uint64
+		if err := tx.Model(&WorkspaceRevision{}).
+			Where("workspace_id = ? AND id <> ? AND status = ?", target.WorkspaceID, target.ID, RevisionStatusPublished).
+			Pluck("id", &archivedIDs).Error; err != nil {
+			return err
+		}
+
 		if err := tx.Model(&WorkspaceRevision{}).
 			Where("workspace_id = ? AND id <> ? AND status = ?", target.WorkspaceID, target.ID, RevisionStatusPublished).
 			Update("status", RevisionStatusArchived).Error; err != nil {
 			return err
+		}
+
+		if len(archivedIDs) > 0 && target.TenantID > 0 {
+			if err := tx.Table("contents").
+				Where("tenant_id = ? AND status = 'published' AND workspace_revision_id IN ?", target.TenantID, archivedIDs).
+				Update("workspace_revision_id", target.ID).Error; err != nil && !isMissingContentsTableErr(err) {
+				return err
+			}
 		}
 
 		if err := tx.Model(&WorkspaceRevision{}).

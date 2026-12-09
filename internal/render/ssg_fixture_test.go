@@ -79,7 +79,7 @@ func buildFullSite(t *testing.T, b *SSGBuilder, preFetched *PreFetchedData) *tem
 	b.loadThemeMenus(site)
 	b.buildContentMenus(site, contents)
 
-	if err := b.buildSinglePages(site, contents); err != nil {
+	if _, err := b.buildSinglePages(site, contents); err != nil {
 		t.Fatalf("buildSinglePages: %v", err)
 	}
 	if err := b.buildListPages(site, contents); err != nil {

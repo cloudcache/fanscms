@@ -560,92 +560,137 @@ func earningTypeFromRef(refType string) string {
 
 // FreezeEarnings moves ling from available_ling → frozen_ling on withdrawal apply.
 func (s *Service) FreezeEarnings(ctx context.Context, tenantID, amount uint64) (*CreatorEarnings, error) {
-	if tenantID == 0 || amount == 0 {
-		return nil, fmt.Errorf("wallet.FreezeEarnings: invalid args")
-	}
-	var out CreatorEarnings
+	var out *CreatorEarnings
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var e CreatorEarnings
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("tenant_id = ?", tenantID).First(&e).Error; err != nil {
-			return err
-		}
-		if e.AvailableLing < amount {
-			return ErrInsufficientEarnings
-		}
-		e.AvailableLing -= amount
-		e.FrozenLing += amount
-		e.UpdatedAt = time.Now()
-		if err := tx.Save(&e).Error; err != nil {
+		e, err := s.FreezeEarningsTx(tx, tenantID, amount)
+		if err != nil {
 			return err
 		}
 		out = e
 		return nil
 	})
-	if err != nil {
+	return out, err
+}
+
+// FreezeEarningsTx moves ling from available_ling → frozen_ling inside the
+// caller's transaction so a withdrawal row and its freeze commit atomically.
+func (s *Service) FreezeEarningsTx(tx *gorm.DB, tenantID, amount uint64) (*CreatorEarnings, error) {
+	if tx == nil || tenantID == 0 || amount == 0 {
+		return nil, fmt.Errorf("wallet.FreezeEarningsTx: invalid args")
+	}
+	var e CreatorEarnings
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("tenant_id = ?", tenantID).First(&e).Error; err != nil {
 		return nil, err
 	}
-	return &out, nil
+	if e.AvailableLing < amount {
+		return nil, ErrInsufficientEarnings
+	}
+	e.AvailableLing -= amount
+	e.FrozenLing += amount
+	e.UpdatedAt = time.Now()
+	if err := tx.Save(&e).Error; err != nil {
+		return nil, err
+	}
+	return &e, nil
 }
 
 // UnfreezeEarnings returns frozen ling back to available (e.g. withdrawal rejected).
 func (s *Service) UnfreezeEarnings(ctx context.Context, tenantID, amount uint64) (*CreatorEarnings, error) {
-	if tenantID == 0 || amount == 0 {
-		return nil, fmt.Errorf("wallet.UnfreezeEarnings: invalid args")
-	}
-	var out CreatorEarnings
+	var out *CreatorEarnings
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var e CreatorEarnings
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("tenant_id = ?", tenantID).First(&e).Error; err != nil {
-			return err
-		}
-		if e.FrozenLing < amount {
-			return ErrInsufficientFreeze
-		}
-		e.FrozenLing -= amount
-		e.AvailableLing += amount
-		e.UpdatedAt = time.Now()
-		if err := tx.Save(&e).Error; err != nil {
+		e, err := s.UnfreezeEarningsTx(tx, tenantID, amount)
+		if err != nil {
 			return err
 		}
 		out = e
 		return nil
 	})
-	if err != nil {
+	return out, err
+}
+
+// UnfreezeEarningsTx returns frozen ling to available inside the caller's tx.
+func (s *Service) UnfreezeEarningsTx(tx *gorm.DB, tenantID, amount uint64) (*CreatorEarnings, error) {
+	if tx == nil || tenantID == 0 || amount == 0 {
+		return nil, fmt.Errorf("wallet.UnfreezeEarningsTx: invalid args")
+	}
+	var e CreatorEarnings
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("tenant_id = ?", tenantID).First(&e).Error; err != nil {
 		return nil, err
 	}
-	return &out, nil
+	if e.FrozenLing < amount {
+		return nil, ErrInsufficientFreeze
+	}
+	e.FrozenLing -= amount
+	e.AvailableLing += amount
+	e.UpdatedAt = time.Now()
+	if err := tx.Save(&e).Error; err != nil {
+		return nil, err
+	}
+	return &e, nil
 }
 
 // FinalizeWithdrawal consumes frozen ling on successful payout.
 func (s *Service) FinalizeWithdrawal(ctx context.Context, tenantID, amount uint64) (*CreatorEarnings, error) {
-	if tenantID == 0 || amount == 0 {
-		return nil, fmt.Errorf("wallet.FinalizeWithdrawal: invalid args")
-	}
-	var out CreatorEarnings
+	var out *CreatorEarnings
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var e CreatorEarnings
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("tenant_id = ?", tenantID).First(&e).Error; err != nil {
-			return err
-		}
-		if e.FrozenLing < amount {
-			return ErrInsufficientFreeze
-		}
-		e.FrozenLing -= amount
-		e.TotalWithdrawnLing += amount
-		e.UpdatedAt = time.Now()
-		if err := tx.Save(&e).Error; err != nil {
+		e, err := s.FinalizeWithdrawalTx(tx, tenantID, amount)
+		if err != nil {
 			return err
 		}
 		out = e
 		return nil
 	})
-	if err != nil {
+	return out, err
+}
+
+// FinalizeWithdrawalTx consumes frozen ling inside the caller's transaction so a
+// withdrawal status transition and its balance mutation commit atomically.
+func (s *Service) FinalizeWithdrawalTx(tx *gorm.DB, tenantID, amount uint64) (*CreatorEarnings, error) {
+	if tx == nil || tenantID == 0 || amount == 0 {
+		return nil, fmt.Errorf("wallet.FinalizeWithdrawalTx: invalid args")
+	}
+	var e CreatorEarnings
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("tenant_id = ?", tenantID).First(&e).Error; err != nil {
 		return nil, err
 	}
-	return &out, nil
+	if e.FrozenLing < amount {
+		return nil, ErrInsufficientFreeze
+	}
+	e.FrozenLing -= amount
+	e.TotalWithdrawnLing += amount
+	e.UpdatedAt = time.Now()
+	if err := tx.Save(&e).Error; err != nil {
+		return nil, err
+	}
+	return &e, nil
+}
+
+// RecordCreatorLedgerTx appends a wallet-ledger entry for a creator withdrawal
+// movement (freeze/unfreeze/withdraw) inside the caller's transaction, so the
+// funds flow is auditable alongside the earnings mutation. balanceAfter is the
+// creator's available ling after the change.
+func (s *Service) RecordCreatorLedgerTx(tx *gorm.DB, creatorID uint64, txType string, amount int64, balanceAfter uint64, withdrawalID uint64, remark string) error {
+	if tx == nil || creatorID == 0 || txType == "" || withdrawalID == 0 {
+		return fmt.Errorf("wallet.RecordCreatorLedgerTx: invalid args")
+	}
+	rt := RefTypeWithdrawalRequest
+	rid := withdrawalID
+	entry := Transaction{
+		UserID:       creatorID,
+		Type:         txType,
+		Amount:       amount,
+		BalanceAfter: balanceAfter,
+		RefType:      &rt,
+		RefID:        &rid,
+	}
+	if remark != "" {
+		r := remark
+		entry.Remark = &r
+	}
+	return tx.Create(&entry).Error
 }
 
 // GetOrCreateEarnings ensures a creator_earnings row exists for a tenant.
@@ -700,11 +745,14 @@ func (s *Service) ReverseOrderEarnings(tx *gorm.DB, orderID uint64) error {
 		}
 		return err
 	}
-	if earn.AvailableLing >= rec.NetLing {
-		earn.AvailableLing -= rec.NetLing
-	} else {
-		earn.AvailableLing = 0
+	// Claw back up to the available balance. The shortfall (earnings already
+	// withdrawn) is recorded as the actual reversed amount rather than dropping
+	// the ledger to zero, so the audit trail reflects what was truly recovered.
+	reversed := rec.NetLing
+	if earn.AvailableLing < rec.NetLing {
+		reversed = earn.AvailableLing
 	}
+	earn.AvailableLing -= reversed
 	if earn.TotalEarnedLing >= rec.NetLing {
 		earn.TotalEarnedLing -= rec.NetLing
 	} else {
@@ -717,14 +765,13 @@ func (s *Service) ReverseOrderEarnings(tx *gorm.DB, orderID uint64) error {
 
 	rt := refundRefType
 	rid := orderID
-	zero := uint64(0)
 	return tx.Create(&EarningRecord{
 		TenantID:  rec.TenantID,
 		CreatorID: rec.CreatorID,
 		Type:      EarningTypeRefund,
-		GrossLing: zero,
-		FeeLing:   zero,
-		NetLing:   zero,
+		GrossLing: reversed,
+		FeeLing:   0,
+		NetLing:   reversed,
 		RefType:   &rt,
 		RefID:     &rid,
 	}).Error

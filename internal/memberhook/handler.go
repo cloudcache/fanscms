@@ -21,13 +21,16 @@ type Handler struct {
 func NewHandler(svc *Service, db *gorm.DB) *Handler { return &Handler{svc: svc, db: db} }
 
 func (h *Handler) RegisterRoutes(creator *gin.RouterGroup) {
-	creator.GET("/member-webhooks", h.List)
-	creator.POST("/member-webhooks", h.Create)
-	creator.PUT("/member-webhooks/:id", h.Update)
-	creator.DELETE("/member-webhooks/:id", h.Delete)
-	creator.POST("/member-webhooks/:id/test", h.Test)
-	creator.GET("/member-webhook-deliveries", h.ListDeliveries)
-	creator.POST("/member-webhook-deliveries/:id/retry", h.RetryDelivery)
+	// Webhook endpoints deliver member PII to arbitrary URLs and can be abused to
+	// probe internal networks; restrict to owner/admin collaborators.
+	adminOnly := middleware.RequireMemberRole("admin")
+	creator.GET("/member-webhooks", adminOnly, h.List)
+	creator.POST("/member-webhooks", adminOnly, h.Create)
+	creator.PUT("/member-webhooks/:id", adminOnly, h.Update)
+	creator.DELETE("/member-webhooks/:id", adminOnly, h.Delete)
+	creator.POST("/member-webhooks/:id/test", adminOnly, h.Test)
+	creator.GET("/member-webhook-deliveries", adminOnly, h.ListDeliveries)
+	creator.POST("/member-webhook-deliveries/:id/retry", adminOnly, h.RetryDelivery)
 }
 
 func (h *Handler) tenantID(c *gin.Context) uint64 {
@@ -166,7 +169,8 @@ func (h *Handler) Test(c *gin.Context) {
 	}
 	id, _ := strconv.ParseUint(c.Param("id"), 10, 64)
 	if err := h.svc.Test(c.Request.Context(), tid, id); err != nil {
-		response.BadRequest(c, "测试发送失败: "+err.Error())
+		// Do not echo dial/DNS details (used as a network oracle).
+		response.BadRequest(c, "测试发送失败，请检查 webhook 地址与网络")
 		return
 	}
 	response.Success(c, gin.H{"message": "已发送测试事件"})

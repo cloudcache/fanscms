@@ -9,8 +9,6 @@ import { Zap, ArrowLeft, ExternalLink } from 'lucide-react';
 const CHANNELS = [
   { value: 'stripe', label: 'Stripe (信用卡/借记卡)' },
   { value: 'paypal', label: 'PayPal' },
-  { value: 'alipay', label: '支付宝' },
-  { value: 'wechatpay', label: '微信支付' },
 ];
 
 function RechargePageContent() {

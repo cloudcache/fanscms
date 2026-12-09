@@ -90,14 +90,15 @@ type PaymentWebhookPayload struct {
 
 // Service error sentinels.
 var (
-	ErrProductNotFound      = errors.New("product not found")
-	ErrOrderNotFound        = errors.New("order not found")
-	ErrDuplicatePending     = errors.New("duplicate pending order exists")
-	ErrInvalidTransition    = errors.New("invalid order status transition")
-	ErrInvalidSignature     = errors.New("invalid payment signature")
-	ErrOrderAlreadyHandled  = errors.New("order already processed")
-	ErrGatewayNotConfigured = errors.New("payment gateway not configured")
-	ErrAmountMismatch       = errors.New("payment amount does not match order")
+	ErrProductNotFound       = errors.New("product not found")
+	ErrOrderNotFound         = errors.New("order not found")
+	ErrDuplicatePending      = errors.New("duplicate pending order exists")
+	ErrInvalidTransition     = errors.New("invalid order status transition")
+	ErrInvalidSignature      = errors.New("invalid payment signature")
+	ErrOrderAlreadyHandled   = errors.New("order already processed")
+	ErrGatewayNotConfigured  = errors.New("payment gateway not configured")
+	ErrAmountMismatch        = errors.New("payment amount does not match order")
+	ErrWebhookTenantMismatch = errors.New("webhook event does not belong to this tenant")
 )
 
 // RechargeProcessor is an optional hook invoked from processPayment when the
@@ -109,6 +110,8 @@ type RechargeProcessor interface {
 	// order_no was a recharge and has been processed (successfully or not);
 	// handled=false means the caller should fall back to its normal lookup.
 	HandleRechargeWebhook(ctx context.Context, payload *PaymentWebhookPayload) (bool, error)
+	// HandleRechargeRefund reverses a recharge on refund/chargeback.
+	HandleRechargeRefundWebhook(ctx context.Context, orderNo string) (bool, error)
 }
 
 // EarningsCreditor credits a creator's earnings for a paid FIAT order, within the given
@@ -711,7 +714,7 @@ func HasMinTier(userTier, requiredTier string) bool {
 }
 
 // GetUserAccessInfo builds a UserAccessInfo for the given user by inspecting
-// their active subscriptions (active / trialing / grace_period).
+// their active subscriptions (active / trialing / grace_period / past_due).
 func (s *Service) GetUserAccessInfo(_ context.Context, userID uint64) (*UserAccessInfo, error) {
 	subs, err := s.repo.FindActiveByUserID(userID)
 	if err != nil {
@@ -1025,6 +1028,50 @@ func isValidOrderTransition(from, to string) bool {
 	return false
 }
 
+// AuthorizeGatewayWebhook ensures a per-tenant (creator gateway) webhook event
+// refers to an order/subscription owned by that tenant with gateway_scope=creator.
+// A zero tenantID means the platform webhook (trusted platform secret).
+func (s *Service) AuthorizeGatewayWebhook(ctx context.Context, provider string, ev *payment.WebhookEvent, tenantID uint64) error {
+	if ev == nil || tenantID == 0 {
+		return nil
+	}
+	if ev.OrderNo != "" {
+		order, err := s.repo.FindOrderByOrderNo(ev.OrderNo)
+		if err != nil {
+			return ErrOrderNotFound
+		}
+		if order.TenantID == nil || *order.TenantID != tenantID || orderGatewayScope(order) != "creator" {
+			return ErrWebhookTenantMismatch
+		}
+		if order.PaymentChannel != nil && strings.TrimSpace(*order.PaymentChannel) != "" &&
+			!strings.EqualFold(strings.TrimSpace(*order.PaymentChannel), provider) {
+			return ErrWebhookTenantMismatch
+		}
+		return nil
+	}
+	if ev.SubscriptionID != "" {
+		g, err := s.findGatewaySubscription(provider, ev.SubscriptionID)
+		if err != nil {
+			return ErrWebhookTenantMismatch
+		}
+		if g.TenantID != tenantID {
+			return ErrWebhookTenantMismatch
+		}
+		return nil
+	}
+	if ev.TradeNo != "" {
+		order, err := s.repo.FindOrderByTradeNo(ev.TradeNo)
+		if err != nil || order == nil {
+			return ErrWebhookTenantMismatch
+		}
+		if order.TenantID == nil || *order.TenantID != tenantID || orderGatewayScope(order) != "creator" {
+			return ErrWebhookTenantMismatch
+		}
+		return nil
+	}
+	return ErrWebhookTenantMismatch
+}
+
 // RefundOrder refunds a paid order through its original gateway and then reverses
 // the entitlement + creator earnings. Idempotent for already-refunded orders.
 func (s *Service) RefundOrder(ctx context.Context, orderNo string) error {
@@ -1064,6 +1111,11 @@ func (s *Service) ApplyRefundByTradeNo(ctx context.Context, tradeNo string) erro
 // ApplyRefund reverses an order's entitlement and earnings without calling the
 // gateway (used by admin-initiated refunds after Refund(), and by refund webhooks).
 func (s *Service) ApplyRefund(ctx context.Context, orderNo string) error {
+	if s.rechargeProcessor != nil && strings.TrimSpace(orderNo) != "" {
+		if handled, rErr := s.rechargeProcessor.HandleRechargeRefundWebhook(ctx, orderNo); handled {
+			return rErr
+		}
+	}
 	order, err := s.repo.FindOrderByOrderNo(orderNo)
 	if err != nil {
 		return ErrOrderNotFound
@@ -1153,6 +1205,31 @@ func (s *Service) applyRefund(ctx context.Context, order *Order) error {
 					return err
 				}
 			}
+		case "visitor_subscription":
+			// Renewal invoice: cancel the linked local membership and provider subscription.
+			var sub struct {
+				PlanID         uint   `json:"plan_id"`
+				SubscriptionID string `json:"subscription_id"`
+			}
+			if locked.Extra != nil {
+				_ = json.Unmarshal([]byte(*locked.Extra), &sub)
+			}
+			if sub.SubscriptionID != "" {
+				var g GatewaySubscription
+				if err := tx.Where("subscription_id = ? AND tenant_id = ?", sub.SubscriptionID, tenantID).First(&g).Error; err == nil {
+					if g.VisitorSubscriptionID != nil {
+						if err := tx.Exec(`UPDATE visitor_subscriptions SET status = 'canceled', cancel_at_period_end = FALSE, canceled_at = ?, expires_at = ? WHERE id = ?`,
+							now, now, *g.VisitorSubscriptionID).Error; err != nil {
+							return err
+						}
+					}
+					if err := tx.Model(&GatewaySubscription{}).Where("id = ?", g.ID).Updates(map[string]interface{}{
+						"status": "canceled", "cancel_at_period_end": false,
+					}).Error; err != nil {
+						return err
+					}
+				}
+			}
 		case "recharge":
 			return fmt.Errorf("recharge refunds must be handled by the wallet service")
 		}
@@ -1170,6 +1247,18 @@ func (s *Service) applyRefund(ctx context.Context, order *Order) error {
 	// Stop the provider recurring subscription (if any) so a refunded member is not
 	// charged again by the gateway.
 	s.cancelGatewaySubscriptionForOrder(ctx, order.ID)
+	if s.getOrderSource(order) == "visitor_subscription" && order.Extra != nil {
+		var sub struct {
+			SubscriptionID string `json:"subscription_id"`
+			Scope          string `json:"gateway_scope"`
+		}
+		_ = json.Unmarshal([]byte(*order.Extra), &sub)
+		provider := ""
+		if order.PaymentChannel != nil {
+			provider = strings.TrimSpace(*order.PaymentChannel)
+		}
+		s.cancelProviderSubscription(ctx, provider, sub.SubscriptionID, sub.Scope, orderTenantID(order))
+	}
 	if s.memberNotifier != nil && order != nil {
 		s.memberNotifier.Refunded(ctx, order.UserID, order.OrderNo, order.Amount, order.Currency)
 	}
@@ -1183,6 +1272,28 @@ func (s *Service) applyRefund(ctx context.Context, order *Order) error {
 
 // cancelGatewaySubscriptionForOrder cancels the provider-side recurring subscription
 // linked to a refunded order (best-effort; failures are logged).
+// cancelProviderSubscription cancels a provider subscription by provider id.
+func (s *Service) cancelProviderSubscription(ctx context.Context, provider, subscriptionID, scope string, tenantID uint64) {
+	if s.registry == nil || strings.TrimSpace(subscriptionID) == "" {
+		return
+	}
+	var gw payment.Gateway
+	var err error
+	if scope == "creator" {
+		gw, err = s.registry.GetCreatorGateway(tenantID, provider)
+	} else {
+		gw, err = s.registry.GetPlatformGateway(provider)
+	}
+	if err != nil || gw == nil {
+		return
+	}
+	if mgr, ok := gw.(payment.SubscriptionManager); ok {
+		if err := mgr.CancelSubscription(subscriptionID); err != nil {
+			log.Printf("[refund] cancel provider subscription %s failed: %v", subscriptionID, err)
+		}
+	}
+}
+
 func (s *Service) cancelGatewaySubscriptionForOrder(ctx context.Context, orderID uint64) {
 	if s.registry == nil || orderID == 0 {
 		return

@@ -40,7 +40,7 @@ func setupRenewalDB(t *testing.T) *gorm.DB {
 			status TEXT, expires_at DATETIME, auto_renew INTEGER, renewal_reminder_sent_at DATETIME, cancel_at_period_end INTEGER, canceled_at DATETIME)`,
 		`CREATE TABLE tenants (id INTEGER PRIMARY KEY, creator_id INTEGER, name TEXT, deleted_at DATETIME)`,
 		`CREATE TABLE site_configs (config_key TEXT PRIMARY KEY, config_value TEXT, value_type TEXT, description TEXT)`,
-		`CREATE TABLE gateway_subscriptions (id INTEGER PRIMARY KEY, visitor_subscription_id INTEGER)`,
+		`CREATE TABLE gateway_subscriptions (id INTEGER PRIMARY KEY, visitor_subscription_id INTEGER, status TEXT)`,
 	} {
 		if err := db.Exec(stmt).Error; err != nil {
 			t.Fatalf("schema: %v", err)
@@ -93,6 +93,46 @@ func TestSendVisitorRenewalReminders(t *testing.T) {
 	n, err = svc.SendVisitorRenewalReminders(context.Background())
 	if err != nil || n != 0 {
 		t.Fatalf("second run n=%d err=%v", n, err)
+	}
+}
+
+func TestRenewDueCanceledGatewayRowDoesNotBlockLingRenewal(t *testing.T) {
+	db := setupRenewalDB(t)
+	db.Exec(`INSERT INTO site_configs (config_key,config_value) VALUES ('platform.ling.visitor_pay_with_ling','true')`)
+	db.Exec(`INSERT INTO tenants (id,creator_id,name) VALUES (1,8,'Site')`)
+	db.Exec(`INSERT INTO visitor_plans (id,name,price,currency,billing_cycle) VALUES (2,'Gold',1000,'CNY','monthly')`)
+	db.Exec(`INSERT INTO visitor_subscriptions (id,tenant_id,user_id,plan_id,status,expires_at,auto_renew,cancel_at_period_end)
+		VALUES (1,1,9,2,'active',?,1,0)`, time.Now().Add(-time.Hour))
+	db.Exec(`INSERT INTO gateway_subscriptions (id,visitor_subscription_id,status) VALUES (1,1,'canceled')`)
+
+	svc := NewService(db)
+	if _, err := svc.RenewDueVisitorSubscriptions(context.Background()); err != nil {
+		t.Fatalf("renew err=%v", err)
+	}
+	var orders int64
+	db.Table("orders").Count(&orders)
+	if orders == 0 {
+		t.Fatalf("a canceled gateway_subscriptions row must not block Ling renewal")
+	}
+}
+
+func TestRenewDueActiveGatewayRowBlocksLingRenewal(t *testing.T) {
+	db := setupRenewalDB(t)
+	db.Exec(`INSERT INTO site_configs (config_key,config_value) VALUES ('platform.ling.visitor_pay_with_ling','true')`)
+	db.Exec(`INSERT INTO tenants (id,creator_id,name) VALUES (1,8,'Site')`)
+	db.Exec(`INSERT INTO visitor_plans (id,name,price,currency,billing_cycle) VALUES (2,'Gold',1000,'CNY','monthly')`)
+	db.Exec(`INSERT INTO visitor_subscriptions (id,tenant_id,user_id,plan_id,status,expires_at,auto_renew,cancel_at_period_end)
+		VALUES (1,1,9,2,'active',?,1,0)`, time.Now().Add(-time.Hour))
+	db.Exec(`INSERT INTO gateway_subscriptions (id,visitor_subscription_id,status) VALUES (1,1,'active')`)
+
+	svc := NewService(db)
+	if _, err := svc.RenewDueVisitorSubscriptions(context.Background()); err != nil {
+		t.Fatalf("renew err=%v", err)
+	}
+	var orders int64
+	db.Table("orders").Count(&orders)
+	if orders != 0 {
+		t.Fatalf("an active gateway subscription must be left to the gateway, got %d Ling orders", orders)
 	}
 }
 

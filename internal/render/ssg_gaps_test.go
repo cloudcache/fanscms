@@ -306,7 +306,7 @@ func TestIncrementalBuild_StructuralDataUsesAllContent(t *testing.T) {
 	// Incremental: only render page ID=1.
 	renderContents := filterContentsByIDs(contents, []uint64{1})
 
-	if err := b.buildSinglePages(site, renderContents); err != nil {
+	if _, err := b.buildSinglePages(site, renderContents); err != nil {
 		t.Fatalf("buildSinglePages: %v", err)
 	}
 

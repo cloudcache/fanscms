@@ -540,8 +540,13 @@ func (h *Handler) CreatorCreateVisitorPlan(c *gin.Context) {
 		return
 	}
 
-	// Plan gate: check visitor_plans quota
-	if result, err := h.gate.CheckQuota(c.Request.Context(), t.ID, "visitor_plans"); err == nil && !result.Allowed {
+	// Plan gate: check visitor_plans quota (fail closed).
+	result, gerr := h.gate.CheckQuota(c.Request.Context(), t.ID, "visitor_plans")
+	if gerr != nil || result == nil {
+		response.InternalError(c, "读取套餐配额失败")
+		return
+	}
+	if !result.Allowed {
 		gateError(c, result)
 		return
 	}
@@ -700,7 +705,7 @@ func (h *Handler) CreatorDeleteVisitorPlan(c *gin.Context) {
 	// Check for active subscribers
 	var activeCount int64
 	h.db.Model(&plangate.VisitorSubscription{}).
-		Where("plan_id = ? AND tenant_id = ? AND status IN ('active','trialing','grace_period')", id, t.ID).
+		Where("plan_id = ? AND tenant_id = ? AND status IN ('active','trialing','grace_period','past_due')", id, t.ID).
 		Count(&activeCount)
 	if activeCount > 0 {
 		response.BadRequest(c, "该计划仍有活跃订阅者，无法删除")
@@ -813,7 +818,7 @@ func (h *Handler) VisitorSubscribe(c *gin.Context) {
 	// Check if user already has active subscription for this tenant
 	var existingCount int64
 	h.db.Model(&plangate.VisitorSubscription{}).
-		Where("user_id = ? AND tenant_id = ? AND status IN ('active','trialing','grace_period')", userID, t.ID).
+		Where("user_id = ? AND tenant_id = ? AND status IN ('active','trialing','grace_period','past_due')", userID, t.ID).
 		Count(&existingCount)
 	if existingCount > 0 {
 		response.BadRequest(c, "你已订阅该站点，如需更换计划请先取消当前订阅")
@@ -1227,7 +1232,7 @@ func (h *Handler) VisitorCancelSubscription(c *gin.Context) {
 		return
 	}
 
-	if sub.Status != "active" && sub.Status != "trialing" && sub.Status != "grace_period" {
+	if sub.Status != "active" && sub.Status != "trialing" && sub.Status != "grace_period" && sub.Status != "past_due" {
 		response.BadRequest(c, "当前订阅状态无法取消")
 		return
 	}
@@ -1296,7 +1301,7 @@ func (h *Handler) VisitorResumeSubscription(c *gin.Context) {
 		response.BadRequest(c, "该订阅未设置到期取消")
 		return
 	}
-	if sub.Status != "active" && sub.Status != "trialing" && sub.Status != "grace_period" {
+	if sub.Status != "active" && sub.Status != "trialing" && sub.Status != "grace_period" && sub.Status != "past_due" {
 		response.BadRequest(c, "当前订阅状态无法恢复")
 		return
 	}
@@ -1345,7 +1350,7 @@ func (h *Handler) VisitorSetAutoRenew(c *gin.Context) {
 		response.NotFound(c, "订阅不存在")
 		return
 	}
-	if sub.Status != "active" && sub.Status != "trialing" && sub.Status != "grace_period" {
+	if sub.Status != "active" && sub.Status != "trialing" && sub.Status != "grace_period" && sub.Status != "past_due" {
 		response.BadRequest(c, "当前订阅状态无法修改自动续费")
 		return
 	}
@@ -1472,8 +1477,13 @@ func (h *Handler) CreatorGetPaymentSettings(c *gin.Context) {
 		return
 	}
 
-	// Plan gate: check custom_payment
-	if result, err := h.gate.CanUseFeature(c.Request.Context(), t.ID, "custom_payment"); err == nil && !result.Allowed {
+	// Plan gate: check custom_payment (fail closed on lookup errors).
+	result, gerr := h.gate.CanUseFeature(c.Request.Context(), t.ID, "custom_payment")
+	if gerr != nil || result == nil {
+		response.InternalError(c, "读取套餐能力失败")
+		return
+	}
+	if !result.Allowed {
 		gateError(c, result)
 		return
 	}
@@ -1515,8 +1525,13 @@ func (h *Handler) CreatorUpdatePaymentSettings(c *gin.Context) {
 		return
 	}
 
-	// Plan gate: check custom_payment
-	if result, err := h.gate.CanUseFeature(c.Request.Context(), t.ID, "custom_payment"); err == nil && !result.Allowed {
+	// Plan gate: check custom_payment (fail closed on lookup errors).
+	result, gerr := h.gate.CanUseFeature(c.Request.Context(), t.ID, "custom_payment")
+	if gerr != nil || result == nil {
+		response.InternalError(c, "读取套餐能力失败")
+		return
+	}
+	if !result.Allowed {
 		gateError(c, result)
 		return
 	}

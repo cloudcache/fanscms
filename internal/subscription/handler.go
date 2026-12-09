@@ -380,7 +380,7 @@ func (h *Handler) PaymentWebhook(c *gin.Context) {
 		response.BadRequest(c, "支付网关未配置")
 		return
 	}
-	h.processGatewayWebhook(c, gw, provider, body)
+	h.processGatewayWebhook(c, gw, provider, body, 0)
 }
 
 // TenantPaymentWebhook handles POST /webhooks/payment/tenant/:tenant_id — for sales a
@@ -412,12 +412,12 @@ func (h *Handler) TenantPaymentWebhook(c *gin.Context) {
 		response.BadRequest(c, "创作者支付网关未配置")
 		return
 	}
-	h.processGatewayWebhook(c, gw, provider, body)
+	h.processGatewayWebhook(c, gw, provider, body, tenantID)
 }
 
 // processGatewayWebhook verifies the signature with the given gateway and processes the
 // event. Shared by the platform and per-tenant webhook endpoints.
-func (h *Handler) processGatewayWebhook(c *gin.Context, gw payment.Gateway, provider string, body []byte) {
+func (h *Handler) processGatewayWebhook(c *gin.Context, gw payment.Gateway, provider string, body []byte, tenantID uint64) {
 	var event *payment.WebhookEvent
 	var err error
 	switch g := gw.(type) {
@@ -430,6 +430,18 @@ func (h *Handler) processGatewayWebhook(c *gin.Context, gw payment.Gateway, prov
 	if err != nil {
 		response.Unauthorized(c, "签名验证失败: "+err.Error())
 		return
+	}
+	// A creator webhook secret must only mutate that tenant's own creator-scope
+	// orders/subscriptions. Skip informational-only events (e.g. PayPal approval,
+	// which carries no order binding yet) — they do not grant entitlement here.
+	actionable := event.Status != "" || strings.HasPrefix(event.Type, "invoice.") ||
+		strings.HasPrefix(event.Type, "customer.subscription.") ||
+		(event.Type == "checkout.session.completed" && event.Mode == "subscription")
+	if actionable {
+		if err := h.svc.AuthorizeGatewayWebhook(c.Request.Context(), provider, event, tenantID); err != nil {
+			response.BadRequest(c, "事件与站点订单不匹配")
+			return
+		}
 	}
 	// Recurring subscription lifecycle (Stripe Subscription + invoices).
 	if strings.HasPrefix(event.Type, "invoice.") || strings.HasPrefix(event.Type, "customer.subscription.") {

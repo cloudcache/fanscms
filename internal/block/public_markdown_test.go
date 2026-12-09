@@ -24,13 +24,20 @@ func setupMarkdownDB(t *testing.T) *gorm.DB {
 			block_file_path TEXT, content_hash TEXT, version INTEGER DEFAULT 1,
 			tenant_id INTEGER DEFAULT 0, author_id INTEGER DEFAULT 0,
 			status TEXT, visibility TEXT DEFAULT 'public',
+			access_policy TEXT, pricing_rule TEXT,
 			scheduled_at DATETIME, expired_at DATETIME, deleted_at DATETIME
 		)`,
 		`CREATE TABLE visitor_subscriptions (
-			id INTEGER PRIMARY KEY, user_id INTEGER, tenant_id INTEGER, status TEXT, expires_at DATETIME
+			id INTEGER PRIMARY KEY, user_id INTEGER, tenant_id INTEGER, plan_id INTEGER, status TEXT, expires_at DATETIME
+		)`,
+		`CREATE TABLE visitor_plans (
+			id INTEGER PRIMARY KEY, tenant_id INTEGER, slug TEXT, tier_level INTEGER, status TEXT
 		)`,
 		`CREATE TABLE content_purchases (
 			id INTEGER PRIMARY KEY, user_id INTEGER, content_id INTEGER, status TEXT
+		)`,
+		`CREATE TABLE subscriptions (
+			id INTEGER PRIMARY KEY, user_id INTEGER, status TEXT, expires_at DATETIME
 		)`,
 		`CREATE TABLE tenants (id INTEGER PRIMARY KEY, creator_id INTEGER, deleted_at DATETIME)`,
 		`CREATE TABLE tenant_members (

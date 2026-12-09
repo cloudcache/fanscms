@@ -219,6 +219,61 @@ func TestBuildContractDocumentsScansBaseAndOverlaySources(t *testing.T) {
 	}
 }
 
+func TestBuildContractDocumentsScansStandaloneMarkdownPages(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	plan := &BuildWorkspacePlan{
+		BuildInputMode:   BuildInputModeOverlay,
+		BaseSourceDir:    filepath.Join(root, "base"),
+		OverlaySourceDir: filepath.Join(root, "overlay"),
+	}
+	if err := writeFrontMatter(filepath.Join(plan.OverlaySourceDir, "content", "posts", "plain.md"), map[string]interface{}{
+		"title":         "Plain Page",
+		"slug":          "plain",
+		"content_id":    77,
+		"language":      "zh",
+		"access_policy": "subscription_required",
+	}, "secret body"); err != nil {
+		t.Fatalf("write plain page: %v", err)
+	}
+
+	framework := NewBuildFramework(FrameworkConfig{})
+	routesDoc, accessDoc, err := framework.buildContractDocuments(FrameworkBuildRequest{}, plan, nil)
+	if err != nil {
+		t.Fatalf("buildContractDocuments: %v", err)
+	}
+
+	var foundRoute bool
+	for _, route := range routesDoc.Routes {
+		if route.RoutePath == "/posts/plain/" {
+			foundRoute = true
+			if route.ContentID != 77 {
+				t.Fatalf("content_id = %d, want 77", route.ContentID)
+			}
+			if !route.Protected {
+				t.Fatalf("standalone protected page must be marked protected")
+			}
+		}
+	}
+	if !foundRoute {
+		t.Fatalf("expected standalone .md page route /posts/plain/")
+	}
+
+	var foundRule bool
+	for _, rule := range accessDoc.Rules {
+		if rule.RoutePath == "/posts/plain/" {
+			foundRule = true
+			if rule.PageAccess.Mode != "subscription_required" {
+				t.Fatalf("mode = %q, want subscription_required", rule.PageAccess.Mode)
+			}
+		}
+	}
+	if !foundRule {
+		t.Fatalf("expected access rule for standalone .md page")
+	}
+}
+
 func TestBuildContractDocumentsOverlayModeRequiresWorkspaceContentScan(t *testing.T) {
 	t.Parallel()
 

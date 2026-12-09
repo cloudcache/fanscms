@@ -498,3 +498,30 @@ func TestWriteAccessArtifactsWritesContracts(t *testing.T) {
 		t.Fatalf("expected materialized_hash in build-summary.json")
 	}
 }
+
+func TestPruneMissingContentRoutesDropsUnbuiltPages(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "public", "built"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "public", "built", "index.html"), []byte("<html></html>"), 0o644); err != nil {
+		t.Fatalf("write built page: %v", err)
+	}
+
+	routes := []routeEntry{
+		{RoutePath: "/built/", RouteKind: "content", PublicPath: "public/built/index.html"},
+		{RoutePath: "/quarantined/", RouteKind: "content", PublicPath: "public/quarantined/index.html"},
+		{RoutePath: "/", RouteKind: "system"},
+	}
+	got := pruneMissingContentRoutes(root, routes)
+	if len(got) != 2 {
+		t.Fatalf("kept %d routes, want 2: %#v", len(got), got)
+	}
+	for _, route := range got {
+		if route.RoutePath == "/quarantined/" {
+			t.Fatalf("quarantined content route must be pruned")
+		}
+	}
+}

@@ -56,11 +56,19 @@ func init() {
 // AuthHandler holds HTTP handlers for authentication endpoints.
 type AuthHandler struct {
 	svc *AuthService
+	// frontendBaseURL is the canonical frontend origin (from config/env). When set
+	// it is used for emailed links instead of trusting request headers.
+	frontendBaseURL string
 }
 
-// NewAuthHandler creates a new AuthHandler.
-func NewAuthHandler(svc *AuthService) *AuthHandler {
-	return &AuthHandler{svc: svc}
+// NewAuthHandler creates a new AuthHandler. The optional frontendBaseURL is the
+// canonical frontend origin; when empty, the env/request fallback is used.
+func NewAuthHandler(svc *AuthService, frontendBaseURL ...string) *AuthHandler {
+	h := &AuthHandler{svc: svc}
+	if len(frontendBaseURL) > 0 {
+		h.frontendBaseURL = strings.TrimRight(strings.TrimSpace(frontendBaseURL[0]), "/")
+	}
+	return h
 }
 
 // RegisterRoutes registers auth routes on the given router group.
@@ -102,7 +110,7 @@ func (h *AuthHandler) RegisterHandler(c *gin.Context) {
 
 	// Send the verification email (best-effort — a mail outage must not fail signup;
 	// the user can resend). Hard gate on mutations is enforced elsewhere. report 12 §P1.
-	_ = h.svc.SendVerificationEmail(c.Request.Context(), user.ID, user.Email, verifyBaseURL(c))
+	_ = h.svc.SendVerificationEmail(c.Request.Context(), user.ID, user.Email, h.verifyBaseURL(c))
 
 	c.JSON(http.StatusCreated, response.Response{
 		Code:    0,
@@ -141,7 +149,7 @@ func (h *AuthHandler) ResendVerificationHandler(c *gin.Context) {
 		response.BadRequest(c, "参数校验失败: "+err.Error())
 		return
 	}
-	_ = h.svc.ResendVerification(c.Request.Context(), req.Email, verifyBaseURL(c))
+	_ = h.svc.ResendVerification(c.Request.Context(), req.Email, h.verifyBaseURL(c))
 	response.Success(c, gin.H{"message": "若该邮箱存在且未验证，验证邮件已发送"})
 }
 
@@ -154,7 +162,7 @@ func (h *AuthHandler) RequestMagicLinkHandler(c *gin.Context) {
 		response.BadRequest(c, "请输入有效的邮箱地址")
 		return
 	}
-	_ = h.svc.RequestMagicLink(c.Request.Context(), req.Email, frontendBaseURL(c)+"/auth/magic")
+	_ = h.svc.RequestMagicLink(c.Request.Context(), req.Email, h.baseURL(c)+"/auth/magic")
 	response.Success(c, gin.H{"message": "如果该邮箱已注册，我们已发送登录链接"})
 }
 
@@ -254,7 +262,7 @@ func (h *AuthHandler) ForgotPasswordHandler(c *gin.Context) {
 		return
 	}
 	// Best-effort; errors are logged inside the service, never surfaced to the caller.
-	_ = h.svc.RequestPasswordReset(c.Request.Context(), req.Email, resetBaseURL(c))
+	_ = h.svc.RequestPasswordReset(c.Request.Context(), req.Email, h.resetBaseURL(c))
 	response.Success(c, gin.H{"message": "如果该邮箱已注册，我们已发送密码重置链接"})
 }
 
@@ -276,31 +284,31 @@ func (h *AuthHandler) ResetPasswordHandler(c *gin.Context) {
 }
 
 // resetBaseURL builds the frontend reset-password page URL.
-func resetBaseURL(c *gin.Context) string {
-	return frontendBaseURL(c) + "/reset-password"
+func (h *AuthHandler) resetBaseURL(c *gin.Context) string {
+	return h.baseURL(c) + "/reset-password"
 }
 
 // verifyBaseURL builds the frontend email-verification page URL.
-func verifyBaseURL(c *gin.Context) string {
-	return frontendBaseURL(c) + "/verify-email"
+func (h *AuthHandler) verifyBaseURL(c *gin.Context) string {
+	return h.baseURL(c) + "/verify-email"
 }
 
-// frontendBaseURL returns the canonical frontend origin. Prefer an explicitly
-// configured FRONTEND_BASE_URL so emailed links cannot be poisoned by a spoofed
-// Host/X-Forwarded-Host header; fall back to the request origin for dev/local.
-func frontendBaseURL(c *gin.Context) string {
+// baseURL returns the canonical frontend origin. Priority: configured handler
+// value > FRONTEND_BASE_URL env > request Host. X-Forwarded-Host is deliberately
+// NOT trusted: it is user-controllable and would let an attacker poison emailed
+// magic-link / reset / verify URLs.
+func (h *AuthHandler) baseURL(c *gin.Context) string {
+	if h != nil && h.frontendBaseURL != "" {
+		return h.frontendBaseURL
+	}
 	if base := strings.TrimRight(strings.TrimSpace(os.Getenv("FRONTEND_BASE_URL")), "/"); base != "" {
 		return base
 	}
-	scheme := "https"
-	if p := c.GetHeader("X-Forwarded-Proto"); p != "" {
-		scheme = p
+	scheme := "http"
+	if c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https") {
+		scheme = "https"
 	}
-	host := c.GetHeader("X-Forwarded-Host")
-	if host == "" {
-		host = c.Request.Host
-	}
-	return scheme + "://" + host
+	return scheme + "://" + c.Request.Host
 }
 
 // handleServiceError maps service-layer errors to HTTP responses.

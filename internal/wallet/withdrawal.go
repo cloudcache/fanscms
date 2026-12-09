@@ -12,6 +12,8 @@ import (
 	"cms/pkg/response"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -35,6 +37,7 @@ var (
 	ErrWithdrawalBelowMin    = errors.New("withdrawal: amount below minimum")
 	ErrWithdrawalNotFound    = errors.New("withdrawal: request not found")
 	ErrWithdrawalWrongStatus = errors.New("withdrawal: cannot operate on this status")
+	ErrWithdrawalSelfReview  = errors.New("withdrawal: cannot review own request")
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -114,7 +117,8 @@ func (h *Handler) CreateWithdrawal(c *gin.Context) {
 	fiatFee := int64(math.Round(float64(fiatGross) * feeRate))
 	fiatNet := fiatGross - fiatFee
 
-	// Create the withdrawal request row.
+	// Create the withdrawal request row and freeze earnings atomically. If the
+	// freeze fails the row insert rolls back with it.
 	wr := WithdrawalRequest{
 		CreatorID:         uid,
 		TenantID:          tenantID,
@@ -129,37 +133,45 @@ func (h *Handler) CreateWithdrawal(c *gin.Context) {
 		PaymentAccount:    req.PaymentAccount,
 		Status:            WithdrawalStatusPending,
 	}
-	if err := h.db.WithContext(c.Request.Context()).Create(&wr).Error; err != nil {
-		response.InternalError(c, "创建提现申请失败")
-		return
-	}
 
-	// Freeze earnings atomically.
-	if _, err := h.svc.FreezeEarnings(c.Request.Context(), tenantID, req.LingAmount); err != nil {
-		// Roll back the DB row if freeze fails.
-		h.db.Delete(&wr)
+	// Auto-approval: no manual approval required AND amount within threshold.
+	autoApprove := !cfg.WithdrawalRequireApproval &&
+		(cfg.WithdrawalAutoThreshold == 0 || req.LingAmount <= cfg.WithdrawalAutoThreshold)
+
+	err = h.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&wr).Error; err != nil {
+			return err
+		}
+		earn, err := h.svc.FreezeEarningsTx(tx, tenantID, req.LingAmount)
+		if err != nil {
+			return err
+		}
+		if err := h.svc.RecordCreatorLedgerTx(tx, uid, TxTypeFreeze, -int64(req.LingAmount), earn.AvailableLing, wr.ID, "withdrawal freeze"); err != nil {
+			return err
+		}
+		if autoApprove {
+			// Auto-approval only moves the request to "processing"; the earnings stay
+			// frozen until an operator confirms the payout via mark-paid.
+			now := time.Now()
+			if err := tx.Model(&wr).Updates(map[string]interface{}{
+				"status":        WithdrawalStatusProcessing,
+				"auto_approved": true,
+				"processed_at":  now,
+			}).Error; err != nil {
+				return err
+			}
+			wr.Status = WithdrawalStatusProcessing
+			wr.AutoApproved = true
+		}
+		return nil
+	})
+	if err != nil {
 		if errors.Is(err, ErrInsufficientEarnings) {
 			response.BadRequest(c, "可提现灵不足")
 			return
 		}
 		response.InternalError(c, "冻结收益失败: "+err.Error())
 		return
-	}
-
-	// Auto-approval: no manual approval required AND amount within threshold.
-	autoApprove := !cfg.WithdrawalRequireApproval &&
-		(cfg.WithdrawalAutoThreshold == 0 || req.LingAmount <= cfg.WithdrawalAutoThreshold)
-	if autoApprove {
-		// Auto-approval only moves the request to "processing"; the earnings stay
-		// frozen until an operator confirms the payout via mark-paid.
-		now := time.Now()
-		h.db.Model(&wr).Updates(map[string]interface{}{
-			"status":        WithdrawalStatusProcessing,
-			"auto_approved": true,
-			"processed_at":  now,
-		})
-		wr.Status = WithdrawalStatusProcessing
-		wr.AutoApproved = true
 	}
 
 	c.JSON(http.StatusCreated, response.Response{
@@ -268,6 +280,10 @@ func (h *Handler) AdminApproveWithdrawal(c *gin.Context) {
 		response.NotFound(c, "提现申请不存在")
 		return
 	}
+	if wr.CreatorID == adminUID {
+		response.Forbidden(c, "不能审批自己的提现申请")
+		return
+	}
 	if wr.Status != WithdrawalStatusPending {
 		response.BadRequest(c, fmt.Sprintf("当前状态 %s 无法审批", wr.Status))
 		return
@@ -311,32 +327,55 @@ func (h *Handler) AdminMarkWithdrawalPaid(c *gin.Context) {
 	}
 
 	var wr WithdrawalRequest
-	if err := h.db.First(&wr, id).Error; err != nil {
-		response.NotFound(c, "提现申请不存在")
-		return
-	}
-	if wr.Status != WithdrawalStatusProcessing {
-		response.BadRequest(c, fmt.Sprintf("当前状态 %s 无法确认打款（需先审批为 processing）", wr.Status))
-		return
-	}
-
-	if _, err := h.svc.FinalizeWithdrawal(c.Request.Context(), wr.TenantID, wr.LingAmount); err != nil {
-		response.InternalError(c, "结算失败: "+err.Error())
-		return
-	}
-
 	now := time.Now()
-	updates := map[string]interface{}{
-		"status":           WithdrawalStatusCompleted,
-		"processed_by":     adminUID,
-		"processed_at":     now,
-		"paid_at":          now,
-		"payout_reference": req.PayoutReference,
+	err = h.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		q := tx
+		if tx.Dialector.Name() == "mysql" {
+			q = tx.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		if err := q.First(&wr, id).Error; err != nil {
+			return err
+		}
+		if wr.CreatorID == adminUID {
+			return ErrWithdrawalSelfReview
+		}
+		if wr.Status != WithdrawalStatusProcessing {
+			return ErrWithdrawalWrongStatus
+		}
+		earn, err := h.svc.FinalizeWithdrawalTx(tx, wr.TenantID, wr.LingAmount)
+		if err != nil {
+			return err
+		}
+		if err := h.svc.RecordCreatorLedgerTx(tx, wr.CreatorID, TxTypeWithdraw, -int64(wr.LingAmount), earn.AvailableLing, wr.ID, "withdrawal paid"); err != nil {
+			return err
+		}
+		updates := map[string]interface{}{
+			"status":           WithdrawalStatusCompleted,
+			"processed_by":     adminUID,
+			"processed_at":     now,
+			"paid_at":          now,
+			"payout_reference": req.PayoutReference,
+		}
+		if req.PayoutProof != "" {
+			updates["payout_proof"] = req.PayoutProof
+		}
+		return tx.Model(&wr).Updates(updates).Error
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			response.NotFound(c, "提现申请不存在")
+		case errors.Is(err, ErrWithdrawalWrongStatus):
+			response.BadRequest(c, fmt.Sprintf("当前状态 %s 无法确认打款（需先审批为 processing）", wr.Status))
+		case errors.Is(err, ErrWithdrawalSelfReview):
+			response.Forbidden(c, "不能确认自己提现申请的打款")
+		case errors.Is(err, ErrInsufficientFreeze):
+			response.BadRequest(c, "冻结额不足，可能已结算")
+		default:
+			response.InternalError(c, "结算失败: "+err.Error())
+		}
+		return
 	}
-	if req.PayoutProof != "" {
-		updates["payout_proof"] = req.PayoutProof
-	}
-	h.db.Model(&wr).Updates(updates)
 
 	wr.Status = WithdrawalStatusCompleted
 	wr.ProcessedBy = &adminUID
@@ -370,31 +409,54 @@ func (h *Handler) AdminRejectWithdrawal(c *gin.Context) {
 	_ = c.ShouldBindJSON(&req) // note optional; ignore bind error
 
 	var wr WithdrawalRequest
-	if err := h.db.First(&wr, id).Error; err != nil {
-		response.NotFound(c, "提现申请不存在")
-		return
-	}
-	if wr.Status != WithdrawalStatusPending && wr.Status != WithdrawalStatusProcessing {
-		response.BadRequest(c, fmt.Sprintf("当前状态 %s 无法拒绝", wr.Status))
-		return
-	}
-
-	// Return frozen ling to available.
-	if _, err := h.svc.UnfreezeEarnings(c.Request.Context(), wr.TenantID, wr.LingAmount); err != nil {
-		response.InternalError(c, "解冻失败: "+err.Error())
-		return
-	}
-
 	now := time.Now()
-	updates := map[string]interface{}{
-		"status":       WithdrawalStatusRejected,
-		"processed_by": adminUID,
-		"processed_at": now,
+	err = h.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		q := tx
+		if tx.Dialector.Name() == "mysql" {
+			q = tx.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		if err := q.First(&wr, id).Error; err != nil {
+			return err
+		}
+		if wr.CreatorID == adminUID {
+			return ErrWithdrawalSelfReview
+		}
+		if wr.Status != WithdrawalStatusPending && wr.Status != WithdrawalStatusProcessing {
+			return ErrWithdrawalWrongStatus
+		}
+		earn, err := h.svc.UnfreezeEarningsTx(tx, wr.TenantID, wr.LingAmount)
+		if err != nil {
+			return err
+		}
+		if err := h.svc.RecordCreatorLedgerTx(tx, wr.CreatorID, TxTypeUnfreeze, int64(wr.LingAmount), earn.AvailableLing, wr.ID, "withdrawal rejected"); err != nil {
+			return err
+		}
+		updates := map[string]interface{}{
+			"status":       WithdrawalStatusRejected,
+			"processed_by": adminUID,
+			"processed_at": now,
+		}
+		if req.AdminNote != "" {
+			updates["admin_note"] = req.AdminNote
+		}
+		return tx.Model(&wr).Updates(updates).Error
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			response.NotFound(c, "提现申请不存在")
+		case errors.Is(err, ErrWithdrawalWrongStatus):
+			response.BadRequest(c, fmt.Sprintf("当前状态 %s 无法拒绝", wr.Status))
+		case errors.Is(err, ErrWithdrawalSelfReview):
+			response.Forbidden(c, "不能拒绝自己的提现申请")
+		case errors.Is(err, ErrInsufficientFreeze):
+			response.BadRequest(c, "冻结额不足，可能已结算")
+		default:
+			response.InternalError(c, "解冻失败: "+err.Error())
+		}
+		return
 	}
-	if req.AdminNote != "" {
-		updates["admin_note"] = req.AdminNote
-	}
-	h.db.Model(&wr).Updates(updates)
+
 	wr.Status = WithdrawalStatusRejected
 	wr.ProcessedBy = &adminUID
 	wr.ProcessedAt = &now

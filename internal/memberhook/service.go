@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -20,12 +21,66 @@ import (
 
 // Service manages member webhooks and delivers events with HMAC signatures.
 type Service struct {
-	db     *gorm.DB
-	client *http.Client
+	db           *gorm.DB
+	client       *http.Client
+	allowPrivate bool
 }
 
+// NewService builds a webhook service whose HTTP client refuses private/loopback
+// targets (SSRF protection).
 func NewService(db *gorm.DB) *Service {
-	return &Service{db: db, client: &http.Client{Timeout: 5 * time.Second}}
+	return &Service{db: db, client: safeHTTPClient()}
+}
+
+// NewServiceWithClient is used by tests to inject a client that may reach
+// loopback (httptest) servers.
+func NewServiceWithClient(db *gorm.DB, client *http.Client) *Service {
+	return &Service{db: db, client: client, allowPrivate: true}
+}
+
+func isBlockedIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
+}
+
+// safeHTTPClient resolves each dial target and refuses private/loopback addresses,
+// including after redirects (redirects are also capped).
+func safeHTTPClient() *http.Client {
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			for _, ip := range ips {
+				if isBlockedIP(ip.IP) {
+					return nil, fmt.Errorf("blocked webhook target address")
+				}
+			}
+			if len(ips) == 0 {
+				return nil, fmt.Errorf("webhook target could not be resolved")
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+		},
+	}
+	return &http.Client{
+		Timeout:   5 * time.Second,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 {
+				return errors.New("too many redirects")
+			}
+			return nil
+		},
+	}
 }
 
 var validEvents = map[string]bool{
@@ -75,10 +130,22 @@ func normalizeEvents(events []string) (string, error) {
 	return strings.Join(out, ","), nil
 }
 
-func validateURL(raw string) error {
+func (s *Service) validateURL(raw string) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return errors.New("invalid webhook url")
+	}
+	if s != nil && s.allowPrivate {
+		return nil
+	}
+	ips, err := net.LookupIP(u.Hostname())
+	if err != nil || len(ips) == 0 {
+		return errors.New("webhook host could not be resolved")
+	}
+	for _, ip := range ips {
+		if isBlockedIP(ip) {
+			return errors.New("webhook url must not target a private or local address")
+		}
 	}
 	return nil
 }
@@ -96,7 +163,7 @@ func (s *Service) List(tenantID uint64) ([]MemberWebhookView, error) {
 }
 
 func (s *Service) Create(tenantID uint64, rawURL, secret string, events []string) (*MemberWebhookView, error) {
-	if err := validateURL(rawURL); err != nil {
+	if err := s.validateURL(rawURL); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(secret) == "" {
@@ -120,7 +187,7 @@ func (s *Service) Update(tenantID, id uint64, rawURL, secret string, events []st
 	}
 	updates := map[string]interface{}{}
 	if strings.TrimSpace(rawURL) != "" {
-		if err := validateURL(rawURL); err != nil {
+		if err := s.validateURL(rawURL); err != nil {
 			return nil, err
 		}
 		updates["url"] = strings.TrimSpace(rawURL)

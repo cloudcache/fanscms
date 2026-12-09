@@ -3,6 +3,8 @@ package block
 import (
 	"time"
 
+	"cms/pkg/contentpolicy"
+	"cms/pkg/entitlement"
 	"cms/pkg/middleware"
 	"cms/pkg/response"
 
@@ -13,11 +15,13 @@ import (
 // PublicAccessInput describes the content fields needed to decide whether an
 // anonymous/authenticated visitor may read its body via a public endpoint.
 type PublicAccessInput struct {
-	ContentID   uint64
-	TenantID    uint64
-	Visibility  string
-	ScheduledAt *time.Time
-	ExpiredAt   *time.Time
+	ContentID    uint64
+	TenantID     uint64
+	Visibility   string
+	AccessPolicy string
+	PricingRule  string
+	ScheduledAt  *time.Time
+	ExpiredAt    *time.Time
 }
 
 // CheckPublicAccess enforces page-level access for public body delivery. It is the
@@ -34,96 +38,43 @@ func CheckPublicAccess(db *gorm.DB, in PublicAccessInput, userID uint64) (bool, 
 	if in.ExpiredAt != nil && !in.ExpiredAt.After(now) {
 		return false, "expired"
 	}
-
-	switch in.Visibility {
-	case "", "public":
-		return true, ""
-	case "hidden":
-		// Not readable through public endpoints; editors use the editor APIs.
-		return false, "hidden"
-	case "login_required":
-		if userID == 0 {
-			return false, "login_required"
-		}
-		return true, ""
-	case "subscribed", "subscribers_only", "subscription_required", "tier_required":
-		if userID == 0 {
-			return false, "subscription_required"
-		}
-		if in.TenantID == 0 || !hasActiveVisitorSubscription(db, userID, in.TenantID) {
-			return false, "subscription_required"
-		}
-		return true, ""
-	case "purchased":
-		if userID == 0 {
-			return false, "purchase_required"
-		}
-		if !hasCompletedPurchase(db, userID, in.ContentID) && !hasActiveVisitorSubscription(db, userID, in.TenantID) {
-			return false, "purchase_required"
-		}
-		return true, ""
-	default:
-		if userID == 0 {
-			return false, "login_required"
-		}
-		return true, ""
-	}
-}
-
-func hasActiveVisitorSubscription(db *gorm.DB, userID, tenantID uint64) bool {
-	if userID == 0 || tenantID == 0 {
-		return false
-	}
-	var count int64
-	if err := db.Raw(
-		`SELECT COUNT(*) FROM visitor_subscriptions
-		 WHERE user_id = ? AND tenant_id = ? AND status IN ('active','trialing','grace_period','past_due')
-		 AND (status IN ('grace_period','past_due') OR expires_at IS NULL OR expires_at > ?)`,
-		userID, tenantID, time.Now(),
-	).Scan(&count).Error; err != nil {
-		return false
-	}
-	return count > 0
-}
-
-func hasCompletedPurchase(db *gorm.DB, userID, contentID uint64) bool {
-	if userID == 0 || contentID == 0 {
-		return false
-	}
-	var count int64
-	if err := db.Raw(
-		`SELECT COUNT(*) FROM content_purchases
-		 WHERE user_id = ? AND content_id = ? AND status = 'completed'`,
-		userID, contentID,
-	).Scan(&count).Error; err != nil {
-		return false
-	}
-	return count > 0
+	return entitlement.CanAccessVisibility(
+		db,
+		in.Visibility,
+		in.TenantID,
+		in.ContentID,
+		userID,
+		contentpolicy.ParseRequirement(in.AccessPolicy, in.PricingRule),
+	)
 }
 
 // enforcePublicAccess loads the content's access metadata and responds 404/403 when
 // the caller may not read the body. It returns true when reading may proceed.
 func (h *MarkdownHandler) enforcePublicAccess(c *gin.Context, contentID, tenantID uint64) bool {
 	var row struct {
-		ID          uint64     `gorm:"column:id"`
-		TenantID    uint64     `gorm:"column:tenant_id"`
-		Visibility  string     `gorm:"column:visibility"`
-		ScheduledAt *time.Time `gorm:"column:scheduled_at"`
-		ExpiredAt   *time.Time `gorm:"column:expired_at"`
+		ID           uint64     `gorm:"column:id"`
+		TenantID     uint64     `gorm:"column:tenant_id"`
+		Visibility   string     `gorm:"column:visibility"`
+		AccessPolicy string     `gorm:"column:access_policy"`
+		PricingRule  string     `gorm:"column:pricing_rule"`
+		ScheduledAt  *time.Time `gorm:"column:scheduled_at"`
+		ExpiredAt    *time.Time `gorm:"column:expired_at"`
 	}
 	if err := h.svc.db.Table("contents").
-		Select("id, tenant_id, visibility, scheduled_at, expired_at").
+		Select("id, tenant_id, visibility, COALESCE(access_policy,'') AS access_policy, COALESCE(pricing_rule,'') AS pricing_rule, scheduled_at, expired_at").
 		Where("id = ?", contentID).Take(&row).Error; err != nil {
 		response.NotFound(c, "content not found")
 		return false
 	}
 	userID, _ := middleware.GetUserID(c)
 	allowed, reason := CheckPublicAccess(h.svc.db, PublicAccessInput{
-		ContentID:   row.ID,
-		TenantID:    row.TenantID,
-		Visibility:  row.Visibility,
-		ScheduledAt: row.ScheduledAt,
-		ExpiredAt:   row.ExpiredAt,
+		ContentID:    row.ID,
+		TenantID:     row.TenantID,
+		Visibility:   row.Visibility,
+		AccessPolicy: row.AccessPolicy,
+		PricingRule:  row.PricingRule,
+		ScheduledAt:  row.ScheduledAt,
+		ExpiredAt:    row.ExpiredAt,
 	}, userID)
 	if allowed {
 		return true

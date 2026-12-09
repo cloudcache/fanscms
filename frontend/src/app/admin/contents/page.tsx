@@ -123,8 +123,14 @@ export default function ContentsPage() {
 
   const handleStatusChange = async (id: string, newStatus: string) => {
     try {
-      await api.adminUpdateStatus(id, newStatus);
+      const res = (await api.adminUpdateStatus(id, newStatus)) as ApiResponse<{
+        content: Content;
+        build_queued?: boolean;
+      }>;
       setStatusDropdownId(null);
+      if (res.data?.build_queued === false) {
+        setBatchMessage('内容状态已更新，但构建未入队，线上站点可能仍是旧内容，请稍后重试或检查消息队列');
+      }
       fetchContents();
     } catch (err) {
       console.error('Failed to update status:', err);
@@ -165,9 +171,11 @@ export default function ContentsPage() {
         total: number;
         success: number;
         failed: Array<{ id: string; error: string }>;
+        build_queued?: boolean;
       }>;
       const failed = res.data.failed?.length ?? 0;
-      setBatchMessage(`批量更新完成：成功 ${res.data.success}，失败 ${failed}`);
+      const queuedNote = res.data.build_queued === false ? '（构建未入队，线上可能仍是旧内容）' : '';
+      setBatchMessage(`批量更新完成：成功 ${res.data.success}，失败 ${failed}${queuedNote}`);
       setSelectedIds(new Set());
       fetchContents();
     } catch (err) {

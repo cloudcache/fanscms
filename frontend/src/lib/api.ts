@@ -425,6 +425,20 @@ class ApiClient {
     });
   }
 
+  async verifyEmail(token: string) {
+    return this.request<ApiResponse<{ message: string }>>('/auth/verify-email', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    });
+  }
+
+  async resendVerification(email: string) {
+    return this.request<ApiResponse<{ message: string }>>('/auth/resend-verification', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+  }
+
   // ─────────────────────────── User (self) ───────────────────────────
 
   async getMe() {
@@ -443,6 +457,10 @@ class ApiClient {
       method: 'PUT',
       body: JSON.stringify({ old_password: oldPassword, new_password: newPassword }),
     });
+  }
+
+  async closeAccount() {
+    return this.request<ApiResponse<{ message: string }>>('/users/me/close', { method: 'POST' });
   }
 
   // ─────────────────────────── Public Contents ───────────────────────────
@@ -720,7 +738,7 @@ class ApiClient {
   }
 
   async adminUpdateStatus(id: string, status: string, scheduledAt?: string) {
-    return this.request<ApiResponse<Content>>(`/admin/contents/${id}/status`, {
+    return this.request<ApiResponse<{ content: Content; build_queued?: boolean }>>(`/admin/contents/${id}/status`, {
       method: 'PUT',
       body: JSON.stringify({ status, scheduled_at: scheduledAt }),
     });
@@ -731,6 +749,7 @@ class ApiClient {
       total: number;
       success: number;
       failed: Array<{ id: string; error: string }>;
+      build_queued?: boolean;
     }>>('/admin/contents/batch/status', {
       method: 'PUT',
       body: JSON.stringify({
@@ -915,7 +934,7 @@ class ApiClient {
 
   async adminBatchUpdateUserStatus(ids: string[], status: string) {
     return this.request<ApiResponse<{ total: number; success: number; failed: Array<{ id: string; error: string }> }>>(
-      '/admin/users/batch/status',
+      '/users/batch/status',
       { method: 'PUT', body: JSON.stringify({ ids: ids.map(Number), status }) }
     );
   }
@@ -982,6 +1001,13 @@ class ApiClient {
 
   async adminGetOrder(id: number) {
     return this.request<ApiResponse<Order>>(`/admin/orders/${id}`);
+  }
+
+  async adminRefundOrder(orderNo: string) {
+    return this.request<ApiResponse<{ order_no: string; status: string }>>(
+      `/admin/orders/${encodeURIComponent(orderNo)}/refund`,
+      { method: 'POST' }
+    );
   }
 
   // ─────────────────────────── Admin Audit Logs ───────────────────────────

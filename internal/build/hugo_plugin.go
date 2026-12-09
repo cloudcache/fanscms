@@ -352,6 +352,7 @@ func (h *HugoPlugin) Build(ctx PluginBuildContext) (*PluginBuildResult, error) {
 
 	return &PluginBuildResult{
 		PagesBuilt:      pagesBuilt,
+		Quarantined:     len(quarantined),
 		Warnings:        warnings,
 		TemplateMetrics: templateMetrics,
 		Duration:        time.Since(start),

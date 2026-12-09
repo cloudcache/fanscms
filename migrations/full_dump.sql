@@ -774,6 +774,7 @@ CREATE TABLE IF NOT EXISTS `build_jobs` (
     -- 构建参数
     `content_ids`     JSON         NULL COMMENT 'null=全量重建, [id,...]=增量',
     `full_rebuild`    TINYINT(1)   NOT NULL DEFAULT 0,
+    `generation`      BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '同 job 合并时递增，用于丢弃过期构建消息',
 
     -- Worker 信息
     `worker_id`       VARCHAR(128) NULL COMMENT 'hostname:pid',

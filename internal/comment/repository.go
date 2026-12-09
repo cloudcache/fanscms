@@ -2,8 +2,10 @@ package comment
 
 import (
 	"context"
+	"time"
 
 	"cms/internal/content"
+	"cms/pkg/contentpolicy"
 
 	"gorm.io/gorm"
 )
@@ -85,10 +87,16 @@ func (r *CommentRepository) Delete(id uint64) error {
 	return r.db.Delete(&Comment{}, id).Error
 }
 
-// FindContentBySlug retrieves a content item by slug.
+// FindContentBySlug retrieves a publicly-visible content item by slug. Hidden,
+// draft, scheduled-future and expired content must not be resolvable through the
+// public comment endpoints (it would leak the existence of unpublished drafts).
 func (r *CommentRepository) FindContentBySlug(slug string) (*content.Content, error) {
 	var c content.Content
-	if err := r.db.Where("slug = ?", slug).First(&c).Error; err != nil {
+	now := time.Now()
+	if err := r.db.
+		Where("slug = ?", slug).
+		Where(contentpolicy.SQLPredicate(""), now, now).
+		First(&c).Error; err != nil {
 		return nil, err
 	}
 	return &c, nil

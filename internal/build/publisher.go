@@ -422,6 +422,9 @@ func (p *BuildPublisher) PublishBuild(ctx context.Context, tenantID uint64, reas
 	// effective workspace/build-input lane AND the same reason. Preview and live
 	// publish share a draft revision/overlay lane, so omitting reason would let a
 	// preview job absorb (and then drop) the live publish.
+	//
+	// Every merge bumps `generation`; the MQ message carries that generation so a
+	// worker can discard an older payload that arrives/finishes after a newer one.
 	var existing BuildJob
 	query := p.db.Where("tenant_id = ? AND status = ? AND reason = ?", tenantID, StatusQueued, reason)
 	if workspaceRevisionID != nil {
@@ -432,26 +435,36 @@ func (p *BuildPublisher) PublishBuild(ctx context.Context, tenantID uint64, reas
 	query = query.Where("build_input_mode = ?", buildInputMode)
 	err := query.First(&existing).Error
 	if err == nil {
-		// Merge content IDs
 		merged := mergeContentIDs([]uint64(existing.ContentIDs), o.contentIDs)
+		fullRebuild := o.fullRebuild || existing.FullRebuild
+		if fullRebuild {
+			merged = nil
+		}
 		updates := map[string]interface{}{
 			"content_ids":           UintSlice(merged),
 			"reason":                reason,
 			"build_input_mode":      buildInputMode,
 			"workspace_revision_id": workspaceRevisionID,
+			"full_rebuild":          fullRebuild,
+			"generation":            gorm.Expr("generation + 1"),
 		}
 		if o.commitHash != nil {
 			updates["commit_hash"] = o.commitHash
 		}
-		if o.fullRebuild {
-			updates["full_rebuild"] = true
-			updates["content_ids"] = nil
+		if err := p.db.Model(&existing).Updates(updates).Error; err != nil {
+			return 0, fmt.Errorf("update merged build job: %w", err)
 		}
-		p.db.Model(&existing).Updates(updates)
+		// Reload so the message carries the bumped generation and merged fields.
+		if err := p.db.Where("id = ?", existing.ID).First(&existing).Error; err != nil {
+			return 0, fmt.Errorf("reload merged build job: %w", err)
+		}
 		job = &existing
-		job.ContentIDs = UintSlice(merged)
-		log.Printf("[build] merged build for tenant %d into job %d", tenantID, existing.ID)
+		log.Printf("[build] merged build for tenant %d into job %d (generation %d)", tenantID, existing.ID, existing.Generation)
 	} else {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return 0, fmt.Errorf("query queued build: %w", err)
+		}
+		job.Generation = 1
 		if err := p.db.Create(job).Error; err != nil {
 			return 0, fmt.Errorf("create build job: %w", err)
 		}
@@ -461,8 +474,9 @@ func (p *BuildPublisher) PublishBuild(ctx context.Context, tenantID uint64, reas
 		// Do not report a queued build that will never run. Mark the job failed and
 		// surface a concrete error so handlers/clients know the site was not rebuilt.
 		p.db.Model(job).Updates(map[string]interface{}{
-			"status":    StatusMQFailed,
-			"error_log": ErrBuildQueueDisabled.Error(),
+			"status":      StatusMQFailed,
+			"error_log":   ErrBuildQueueDisabled.Error(),
+			"retry_count": gorm.Expr("retry_count + 1"),
 		})
 		log.Printf("[build] MQ disabled, build job %d not enqueued", job.ID)
 		return job.ID, ErrBuildQueueDisabled
@@ -477,8 +491,9 @@ func (p *BuildPublisher) PublishBuild(ctx context.Context, tenantID uint64, reas
 		if prefetchErr != nil {
 			errMsg := fmt.Sprintf("prefetch build payload failed: %v", prefetchErr)
 			p.db.Model(job).Updates(map[string]interface{}{
-				"status":    StatusFailed,
-				"error_log": errMsg,
+				"status":      StatusMQFailed,
+				"error_log":   errMsg,
+				"retry_count": gorm.Expr("retry_count + 1"),
 			})
 			return job.ID, fmt.Errorf("%s", errMsg)
 		}
@@ -491,8 +506,9 @@ func (p *BuildPublisher) PublishBuild(ctx context.Context, tenantID uint64, reas
 		TenantID:            tenantID,
 		Priority:            priority,
 		Reason:              reason,
-		ContentIDs:          o.contentIDs,
-		FullRebuild:         o.fullRebuild,
+		ContentIDs:          []uint64(job.ContentIDs),
+		FullRebuild:         job.FullRebuild,
+		Generation:          job.Generation,
 		WorkspaceRevisionID: job.WorkspaceRevisionID,
 		BuildInputMode:      strOrEmpty(job.BuildInputMode),
 		GitMode:             gitMode,
@@ -505,12 +521,87 @@ func (p *BuildPublisher) PublishBuild(ctx context.Context, tenantID uint64, reas
 	}
 
 	if err := p.publisher.Publish(ctx, msg); err != nil {
-		// Mark as mq_failed for compensation
-		p.db.Model(job).Update("status", StatusMQFailed)
+		// Mark as mq_failed for compensation; the retry sweep re-enqueues while
+		// retry_count < max_retry.
+		p.db.Model(job).Updates(map[string]interface{}{
+			"status":      StatusMQFailed,
+			"error_log":   fmt.Sprintf("publish to MQ failed: %v", err),
+			"retry_count": gorm.Expr("retry_count + 1"),
+		})
 		return job.ID, fmt.Errorf("publish to MQ: %w", err)
 	}
 
 	return job.ID, nil
+}
+
+// RequeueMQFailed re-publishes jobs that failed to enqueue (or whose prefetch
+// failed) and still have retry budget left. Called periodically by the scheduler
+// so a transient MQ / DB outage does not leave published content permanently
+// missing from the live site.
+func (p *BuildPublisher) RequeueMQFailed(ctx context.Context, limit int) (int, error) {
+	if p == nil || p.db == nil || !p.enabled || p.publisher == nil {
+		return 0, nil
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	var jobs []BuildJob
+	if err := p.db.WithContext(ctx).
+		Where("status = ? AND retry_count < max_retry", StatusMQFailed).
+		Order("id ASC").Limit(limit).Find(&jobs).Error; err != nil {
+		return 0, err
+	}
+	requeued := 0
+	for i := range jobs {
+		job := jobs[i]
+		mode := BuildInputModeLegacy
+		if job.BuildInputMode != nil && strings.TrimSpace(*job.BuildInputMode) != "" {
+			mode = strings.TrimSpace(*job.BuildInputMode)
+		}
+		payload, err := prefetchBuildPayload(p.db, job.TenantID, job.WorkspaceRevisionID, mode)
+		if err != nil {
+			p.db.Model(&BuildJob{}).Where("id = ?", job.ID).Updates(map[string]interface{}{
+				"retry_count": gorm.Expr("retry_count + 1"),
+				"error_log":   fmt.Sprintf("prefetch retry failed: %v", err),
+			})
+			continue
+		}
+		msg := &mq.BuildMessage{
+			BuildJobID:          job.ID,
+			TenantID:            job.TenantID,
+			Priority:            mq.PriorityForReason(job.Reason),
+			Reason:              job.Reason,
+			ContentIDs:          []uint64(job.ContentIDs),
+			FullRebuild:         job.FullRebuild,
+			Generation:          job.Generation,
+			WorkspaceRevisionID: job.WorkspaceRevisionID,
+			BuildInputMode:      mode,
+			GitMode:             job.GitMode,
+			CommitHash:          strOrEmpty(job.CommitHash),
+			GitRepoURL:          strOrEmpty(job.GitRepoURL),
+			GitBranch:           strOrEmpty(job.GitBranch),
+			MaxRetry:            3,
+			EnqueuedAt:          time.Now(),
+			Payload:             payload,
+		}
+		if err := p.publisher.Publish(ctx, msg); err != nil {
+			p.db.Model(&BuildJob{}).Where("id = ?", job.ID).Updates(map[string]interface{}{
+				"retry_count": gorm.Expr("retry_count + 1"),
+				"error_log":   fmt.Sprintf("requeue failed: %v", err),
+			})
+			continue
+		}
+		if err := p.db.Model(&BuildJob{}).Where("id = ?", job.ID).Updates(map[string]interface{}{
+			"status":    StatusQueued,
+			"error_log": "",
+		}).Error; err != nil {
+			log.Printf("[build] requeued job %d but failed to reset status: %v", job.ID, err)
+			continue
+		}
+		requeued++
+		log.Printf("[build] requeued mq_failed job %d for tenant %d", job.ID, job.TenantID)
+	}
+	return requeued, nil
 }
 
 // BuildOption configures a PublishBuild call.

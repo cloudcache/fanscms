@@ -396,7 +396,11 @@ func main() {
 	buildPublisher.SetWorkspaceService(workspaceService)
 
 	// Init handlers
-	authHandler := auth.NewAuthHandler(authService)
+	frontendBase := strings.TrimSpace(os.Getenv("FRONTEND_BASE_URL"))
+	if frontendBase == "" {
+		frontendBase = strings.TrimSpace(cfg.Template.PlatformURL)
+	}
+	authHandler := auth.NewAuthHandler(authService, frontendBase)
 	userHandler := user.NewUserHandler(userService, cfg.Security.BcryptCost)
 	contentHandler := content.NewContentHandler(db, buildPublisher, markdownService, workspaceService)
 	markdownHandler := block.NewMarkdownHandler(markdownService, func(ctx context.Context, tenantID uint64, reason string, contentIDs []uint64, revisionID *uint64) {
@@ -569,16 +573,19 @@ func main() {
 	// Authenticated group
 	authedGroup := v1.Group("")
 	authedGroup.Use(middleware.Auth(cfg.JWT.Secret))
+	authedGroup.Use(middleware.RequireActiveUser(db))
 
 	// Admin group
 	adminGroup := v1.Group("/admin")
 	adminGroup.Use(middleware.Auth(cfg.JWT.Secret))
+	adminGroup.Use(middleware.RequireActiveUser(db))
 	// Audit every admin mutation (report 12 §P0-4).
 	adminGroup.Use(auditService.Middleware())
 
 	// Creator group (creator, editor, admin, super_admin)
 	creatorGroup := v1.Group("/creator")
 	creatorGroup.Use(middleware.Auth(cfg.JWT.Secret))
+	creatorGroup.Use(middleware.RequireActiveUser(db))
 	// Gate + active-tenant resolution. Allows site owners, platform creator+ roles,
 	// and active collaborators (tenant_members via X-Tenant-ID). Resolves the
 	// effective tenant + per-tenant role into context and (for collaborators)
@@ -845,6 +852,13 @@ func main() {
 		return memberhookService.CleanupDeliveries(ctx, time.Now().AddDate(0, 0, -webhookRetentionDays))
 	})
 	sched.Register("expire_published_content", 10*time.Minute, scheduler.ExpirePublishedContents(db, enqueueExpire))
+	if buildPublisher != nil {
+		// Re-enqueue builds that failed to reach MQ (or whose prefetch failed) so a
+		// transient outage does not leave published content missing from the site.
+		sched.Register("retry_mq_failed_builds", time.Minute, func(ctx context.Context) (int, error) {
+			return buildPublisher.RequeueMQFailed(ctx, 20)
+		})
+	}
 	sched.Start(signalCtx)
 
 	// Health check
@@ -881,6 +895,10 @@ func main() {
 // interface, keeping the two packages decoupled.
 type rechargeWebhookAdapter struct {
 	rs *wallet.RechargeService
+}
+
+func (a *rechargeWebhookAdapter) HandleRechargeRefundWebhook(ctx context.Context, orderNo string) (bool, error) {
+	return a.rs.HandleRechargeRefundWebhookData(ctx, orderNo)
 }
 
 func (a *rechargeWebhookAdapter) HandleRechargeWebhook(ctx context.Context, payload *subscription.PaymentWebhookPayload) (bool, error) {

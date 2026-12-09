@@ -57,6 +57,8 @@ function ProfileContent() {
   const [passwordError, setPasswordError] = useState('');
   const [passwordSuccess, setPasswordSuccess] = useState('');
   const [becomeCreatorLoading, setBecomeCreatorLoading] = useState(false);
+  const [closingAccount, setClosingAccount] = useState(false);
+  const [closeError, setCloseError] = useState('');
 
   const fetchSubscriptionData = useCallback(async () => {
     setLoadingSubs(true);
@@ -164,6 +166,24 @@ function ProfileContent() {
     setConfirmPassword('');
     setPasswordError('');
     setPasswordSuccess('');
+  };
+
+  const handleCloseAccount = async () => {
+    if (!window.confirm('确定要注销账户吗？账户将立即停用，并在保留期后永久删除。')) return;
+    setCloseError('');
+    setClosingAccount(true);
+    try {
+      await api.closeAccount();
+      api.setToken(null);
+      if (typeof window !== 'undefined') {
+        localStorage.removeItem('refresh_token');
+      }
+      window.location.href = '/login';
+    } catch (err: any) {
+      setCloseError(err?.message || '注销失败，请稍后重试');
+    } finally {
+      setClosingAccount(false);
+    }
   };
 
   if (!user) return null;
@@ -448,6 +468,23 @@ function ProfileContent() {
                 </div>
               </div>
             )}
+          </div>
+          {/* Danger Zone */}
+          <div className="bg-bg border border-red-200 rounded-2xl p-6">
+            <h2 className="text-lg font-semibold text-red-600 mb-2">注销账户</h2>
+            <p className="text-sm text-text-secondary mb-4">
+              注销后账户会立即停用并退出登录，保留期结束后数据将被永久删除。此操作不可自助撤销。
+            </p>
+            {closeError && (
+              <div className="mb-3 p-3 rounded-lg bg-red-50 text-red-600 text-sm">{closeError}</div>
+            )}
+            <button
+              onClick={handleCloseAccount}
+              disabled={closingAccount}
+              className="px-5 py-2 bg-red-600 text-white rounded-full text-sm font-medium hover:bg-red-700 transition-colors disabled:opacity-60"
+            >
+              {closingAccount ? '处理中...' : '注销账户'}
+            </button>
           </div>
         </div>
       </main>

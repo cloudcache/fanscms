@@ -24,25 +24,29 @@ type Handler struct {
 func NewHandler(svc *Service, db *gorm.DB) *Handler { return &Handler{svc: svc, db: db} }
 
 func (h *Handler) RegisterRoutes(creator, public *gin.RouterGroup) {
-	creator.GET("/member-labels", h.ListLabels)
-	creator.POST("/member-labels", h.CreateLabel)
-	creator.DELETE("/member-labels/:id", h.DeleteLabel)
+	// Member PII export, bulk import and mass sending are owner/admin-only; an
+	// author collaborator must not be able to exfiltrate subscriber emails.
+	adminOnly := middleware.RequireMemberRole("admin")
 
-	creator.GET("/member-directory", h.ListMembers)
-	creator.GET("/member-directory/export", h.ExportMembers)
-	creator.POST("/member-directory/import", middleware.LimitUploadBody(), h.ImportMembers)
-	creator.PUT("/member-directory/:user_id/labels", h.SetMemberLabels)
+	creator.GET("/member-labels", h.ListLabels)
+	creator.POST("/member-labels", adminOnly, h.CreateLabel)
+	creator.DELETE("/member-labels/:id", adminOnly, h.DeleteLabel)
+
+	creator.GET("/member-directory", adminOnly, h.ListMembers)
+	creator.GET("/member-directory/export", adminOnly, h.ExportMembers)
+	creator.POST("/member-directory/import", adminOnly, middleware.LimitUploadBody(), h.ImportMembers)
+	creator.PUT("/member-directory/:user_id/labels", adminOnly, h.SetMemberLabels)
 	creator.GET("/member-segments", h.ListSegments)
-	creator.POST("/member-segments", h.CreateSegment)
+	creator.POST("/member-segments", adminOnly, h.CreateSegment)
 	creator.POST("/member-segments/preview", h.PreviewSegment)
-	creator.PUT("/member-segments/:id", h.UpdateSegment)
-	creator.DELETE("/member-segments/:id", h.DeleteSegment)
+	creator.PUT("/member-segments/:id", adminOnly, h.UpdateSegment)
+	creator.DELETE("/member-segments/:id", adminOnly, h.DeleteSegment)
 	creator.GET("/member-segments/:id/count", h.CountSegment)
 	creator.GET("/member-analytics", h.MemberAnalytics)
 
 	creator.GET("/newsletters", h.ListCampaigns)
-	creator.POST("/newsletters", h.CreateCampaign)
-	creator.POST("/newsletters/:id/send", h.SendCampaign)
+	creator.POST("/newsletters", adminOnly, h.CreateCampaign)
+	creator.POST("/newsletters/:id/send", adminOnly, h.SendCampaign)
 
 	if public != nil {
 		public.GET("/newsletters/unsubscribe", h.Unsubscribe)
@@ -171,7 +175,15 @@ func (h *Handler) ImportMembers(c *gin.Context) {
 		response.BadRequest(c, err.Error())
 		return
 	}
-	response.Success(c, summary)
+	// Do not expose whether each email already had a platform account; that would
+	// let a site owner enumerate registered users via CSV import.
+	response.Success(c, gin.H{
+		"imported":        summary.Created + summary.Updated,
+		"subscribed":      summary.Subscribed,
+		"labels_assigned": summary.LabelsAssigned,
+		"skipped":         summary.Skipped,
+		"errors":          summary.Errors,
+	})
 }
 
 func (h *Handler) SetMemberLabels(c *gin.Context) {

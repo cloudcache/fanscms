@@ -437,7 +437,7 @@ func TestPageContext_CustomTaxonomies(t *testing.T) {
 		Menus: map[string][]template.MenuItem{},
 	}
 
-	if err := b.buildSinglePages(site, contents); err != nil {
+	if _, err := b.buildSinglePages(site, contents); err != nil {
 		t.Fatalf("buildSinglePages: %v", err)
 	}
 

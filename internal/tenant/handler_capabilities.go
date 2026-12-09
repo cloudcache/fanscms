@@ -577,8 +577,8 @@ func (h *Handler) evaluateCapability(ctx context.Context, tenantID uint64, role,
 
 	if cap.QuotaKey != nil && isBooleanFeatureKey(*cap.QuotaKey) {
 		result, err := h.gate.CanUseFeature(ctx, tenantID, *cap.QuotaKey)
-		if err != nil {
-			return nil, err
+		if err != nil || result == nil {
+			return nil, fmt.Errorf("检查能力配额失败: %v", err)
 		}
 		if !result.Allowed {
 			return &capabilityDecision{Allowed: false, Message: result.Message, GateResult: result}, nil

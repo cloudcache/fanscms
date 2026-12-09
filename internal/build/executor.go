@@ -245,14 +245,38 @@ func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 	if !previewBuild && msg.TenantID > 0 && msg.Payload != nil && len(msg.Payload.Contents) == 0 && e.tenantHasPublishedContent(ctx, msg.TenantID) {
 		return e.fail(msg, start, fmt.Errorf("拒绝部署空站点：构建内容数为 0，但该站点仍有已发布文章（可能是 revision 作用域异常）"), buildLogs)
 	}
+	// Collapse guard: a build that renders only a fraction of the expected pages
+	// (e.g. 10 articles collapse to 1) is as broken as an empty site. Refuse to
+	// swap it live instead of deleting most of the site.
+	if !previewBuild && msg.TenantID > 0 && msg.Payload != nil {
+		expected := len(msg.Payload.Contents)
+		skipped := 0
+		if result != nil {
+			skipped = result.SkippedPages
+		}
+		if expected >= 2 && skipped > 0 && skipped*2 >= expected {
+			return e.fail(msg, start, fmt.Errorf(
+				"拒绝部署内容严重缺失的站点：%d 篇已发布内容中 %d 篇渲染失败被跳过", expected, skipped), buildLogs)
+		}
+	}
 
-	// If a newer revision already went live while this build was running, do not
-	// overwrite it with older output (concurrent builds finish out of order).
-	superseded := !previewBuild && e.revisionSuperseded(ctx, msg.TenantID, msg.WorkspaceRevisionID)
+	// If a newer revision/generation already went live while this build was
+	// running, do not overwrite it with older output (concurrent builds finish out
+	// of order). The superseded check, the atomic swap and the revision pointer
+	// update are serialized under one per-site lock so the on-disk output and the
+	// active_revision_id can never diverge.
+	superseded := false
 	if !previewBuild {
+		unlock, lockErr := e.lockOutputSwap(tenantCfg.Slug)
+		if lockErr != nil {
+			return e.fail(msg, start, fmt.Errorf("获取发布锁失败: %w", lockErr), buildLogs)
+		}
+		defer unlock()
+
+		superseded = e.revisionSuperseded(ctx, msg.TenantID, msg.WorkspaceRevisionID) || e.buildSuperseded(msg)
 		if superseded {
-			addLog("build superseded: a newer revision is already active; skipping output swap and publish")
-		} else if err := e.atomicSwap(tenantCfg.Slug, buildOutputRoot); err != nil {
+			addLog("build superseded: a newer revision/generation is already live; skipping output swap and publish")
+		} else if err := e.atomicSwapLocked(tenantCfg.Slug, buildOutputRoot); err != nil {
 			return e.fail(msg, start, fmt.Errorf("输出目录替换失败: %w", err), buildLogs)
 		} else {
 			addLog("output swap completed")
@@ -263,6 +287,23 @@ func (e *Executor) Execute(ctx context.Context, msg mq.BuildMessage) error {
 			return e.fail(msg, start, fmt.Errorf("预览输出持久化失败: %w", err), buildLogs)
 		}
 		addLog("preview build: skipped live output swap")
+	}
+
+	// If this build was cancelled, or a newer generation has been enqueued, do
+	// not mark the job successful: leaving it non-terminal lets the newer message
+	// run (marking success here would make that newer message look like a
+	// duplicate and be skipped).
+	if !previewBuild {
+		if status, gen, ok := e.buildJobMeta(msg); ok {
+			if status == StatusCancelled {
+				addLog("build cancelled during execution; not marking success")
+				return nil
+			}
+			if msg.Generation > 0 && gen > msg.Generation && status != StatusSuccess {
+				addLog("build superseded by newer generation %d; leaving job for the newer message", gen)
+				return nil
+			}
+		}
 	}
 
 	// Mark success
@@ -479,10 +520,11 @@ func (e *Executor) runBuildFramework(ctx context.Context, workDir string, msg mq
 		// Convert to render.BuildResult for uniform handling by Execute().
 		// Warnings (Hugo WARN lines) become non-fatal Errors visible in the build log.
 		return &render.BuildResult{
-			PagesBuilt: out.result.PagesBuilt,
-			Duration:   out.result.Duration,
-			OutputDir:  out.result.OutputDir,
-			Errors:     out.result.Warnings,
+			PagesBuilt:   out.result.PagesBuilt,
+			SkippedPages: out.result.SkippedPages,
+			Duration:     out.result.Duration,
+			OutputDir:    out.result.OutputDir,
+			Errors:       out.result.Warnings,
 		}, nil
 	}
 }
@@ -583,6 +625,21 @@ func newEphemeralWorkDir(tenantID uint64) (string, func(), error) {
 }
 
 func (e *Executor) atomicSwap(slug string, buildOutputRoot string) error {
+	if err := os.MkdirAll(e.outputBase, 0o755); err != nil {
+		return fmt.Errorf("mkdir output base: %w", err)
+	}
+	unlock, err := e.lockOutputSwap(slug)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return e.atomicSwapLocked(slug, buildOutputRoot)
+}
+
+// atomicSwapLocked performs the swap assuming the caller already holds
+// lockOutputSwap for the slug (so the superseded check, swap and revision
+// pointer update can be serialized as one critical section).
+func (e *Executor) atomicSwapLocked(slug string, buildOutputRoot string) error {
 	liveDir := filepath.Join(e.outputBase, "@"+slug)
 	stagingDir := liveDir + ".staging"
 	oldDir := liveDir + ".old"
@@ -590,12 +647,6 @@ func (e *Executor) atomicSwap(slug string, buildOutputRoot string) error {
 	if err := os.MkdirAll(e.outputBase, 0o755); err != nil {
 		return fmt.Errorf("mkdir output base: %w", err)
 	}
-
-	unlock, err := e.lockOutputSwap(slug)
-	if err != nil {
-		return err
-	}
-	defer unlock()
 
 	// Clean up any leftover staging/old dirs
 	if err := os.RemoveAll(stagingDir); err != nil {
@@ -698,6 +749,35 @@ func (e *Executor) lockBuild(key string) (func(), error) {
 	}, nil
 }
 
+// buildJobMeta reads the current status/generation of a build job.
+func (e *Executor) buildJobMeta(msg mq.BuildMessage) (string, uint64, bool) {
+	if e.db == nil || msg.BuildJobID == 0 {
+		return "", 0, false
+	}
+	var row struct {
+		Status     string `gorm:"column:status"`
+		Generation uint64 `gorm:"column:generation"`
+	}
+	if err := e.db.Table("build_jobs").Select("status, generation").
+		Where("id = ?", msg.BuildJobID).Scan(&row).Error; err != nil {
+		return "", 0, false
+	}
+	return row.Status, row.Generation, true
+}
+
+// buildSuperseded reports whether this message's job was cancelled or has since
+// advanced to a newer generation (payload is stale).
+func (e *Executor) buildSuperseded(msg mq.BuildMessage) bool {
+	status, gen, ok := e.buildJobMeta(msg)
+	if !ok {
+		return false
+	}
+	if status == StatusCancelled {
+		return true
+	}
+	return msg.Generation > 0 && gen > msg.Generation
+}
+
 // revisionSuperseded reports whether the workspace's active revision is newer than
 // the revision being built, so output from this (older) build must not go live.
 func (e *Executor) revisionSuperseded(ctx context.Context, tenantID uint64, revisionID *uint64) bool {
@@ -727,6 +807,9 @@ func (e *Executor) revisionSuperseded(ctx context.Context, tenantID uint64, revi
 }
 
 func (e *Executor) lockOutputSwap(slug string) (func(), error) {
+	if err := os.MkdirAll(e.outputBase, 0o755); err != nil {
+		return nil, fmt.Errorf("mkdir output base: %w", err)
+	}
 	lockPath := filepath.Join(e.outputBase, ".@"+slug+".publish.lock")
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {

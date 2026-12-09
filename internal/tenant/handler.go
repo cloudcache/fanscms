@@ -2,6 +2,7 @@ package tenant
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -540,9 +541,14 @@ func (h *Handler) UpdateDesign(c *gin.Context) {
 		}
 	}
 
-	// Plan gate: check custom_branding when custom_css is provided
+	// Plan gate: check custom_branding when custom_css is provided (fail closed).
 	if req.CustomCSS != nil && *req.CustomCSS != "" {
-		if result, err := h.gate.CanUseFeature(c.Request.Context(), tenant.ID, "custom_branding"); err == nil && !result.Allowed {
+		result, gerr := h.gate.CanUseFeature(c.Request.Context(), tenant.ID, "custom_branding")
+		if gerr != nil || result == nil {
+			response.InternalError(c, "读取套餐能力失败")
+			return
+		}
+		if !result.Allowed {
 			gateError(c, result)
 			return
 		}
@@ -771,8 +777,13 @@ func (h *Handler) AddDomain(c *gin.Context) {
 		return
 	}
 
-	// Plan gate: check custom_domains quota
-	if result, err := h.gate.CheckQuota(c.Request.Context(), tenant.ID, "custom_domains"); err == nil && !result.Allowed {
+	// Plan gate: check custom_domains quota (fail closed).
+	result, gerr := h.gate.CheckQuota(c.Request.Context(), tenant.ID, "custom_domains")
+	if gerr != nil || result == nil {
+		response.InternalError(c, "读取套餐配额失败")
+		return
+	}
+	if !result.Allowed {
 		gateError(c, result)
 		return
 	}
@@ -949,13 +960,8 @@ func (h *Handler) InstallTheme(c *gin.Context) {
 		}
 	}
 
-	install, err := h.service.InstallTheme(c.Request.Context(), tenant.ID, themeID)
-	if err != nil {
-		response.BadRequest(c, err.Error())
-		return
-	}
-
-	// Copy theme files into tenant's isolated directory (CoW)
+	// Copy theme files into the tenant's isolated directory (CoW) before creating
+	// the installation record, so a copy failure does not leave a dangling install.
 	if h.tenantFS != nil && theme.Slug != "" {
 		// Resolve source dir: prefer marketplace PackagePath (extracted dir) if it is a
 		// valid directory; otherwise fall back to the platform themes directory.
@@ -966,9 +972,15 @@ func (h *Handler) InstallTheme(c *gin.Context) {
 			}
 		}
 		if fsErr := h.tenantFS.InstallTheme(tenant.Slug, theme.Slug, srcDir, false); fsErr != nil {
-			// Log but don't fail — DB record is already created
-			log.Printf("WARNING: failed to copy theme files for tenant %s theme %s: %v", tenant.Slug, theme.Slug, fsErr)
+			response.InternalError(c, "复制主题文件失败: "+fsErr.Error())
+			return
 		}
+	}
+
+	install, err := h.service.InstallTheme(c.Request.Context(), tenant.ID, themeID)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
 	}
 
 	response.Success(c, install)
@@ -1776,9 +1788,23 @@ func (h *Handler) PublicGetSite(c *gin.Context) {
 		"language":         t.Language,
 		"theme_name":       t.ThemeName,
 		"creator_id":       t.CreatorID,
-		"settings":         t.Settings,
+		"settings":         publicTenantSettings(t.Settings),
 		"default_site_url": h.defaultSiteURLForTenant(t),
 	})
+}
+
+// publicTenantSettings returns tenant settings with sensitive provider
+// credentials removed (payment_gateway holds live Stripe/PayPal keys).
+func publicTenantSettings(raw *string) map[string]interface{} {
+	out := map[string]interface{}{}
+	if raw == nil || strings.TrimSpace(*raw) == "" {
+		return out
+	}
+	if err := json.Unmarshal([]byte(*raw), &out); err != nil {
+		return map[string]interface{}{}
+	}
+	delete(out, "payment_gateway")
+	return out
 }
 
 // PublicListSiteContents returns published contents for a creator sub-site.
@@ -2010,13 +2036,15 @@ func (h *Handler) PublicGetSiteContentMarkdown(c *gin.Context) {
 	}
 
 	var row struct {
-		ID          uint64     `gorm:"column:id"`
-		Visibility  string     `gorm:"column:visibility"`
-		ScheduledAt *time.Time `gorm:"column:scheduled_at"`
-		ExpiredAt   *time.Time `gorm:"column:expired_at"`
+		ID           uint64     `gorm:"column:id"`
+		Visibility   string     `gorm:"column:visibility"`
+		AccessPolicy string     `gorm:"column:access_policy"`
+		PricingRule  string     `gorm:"column:pricing_rule"`
+		ScheduledAt  *time.Time `gorm:"column:scheduled_at"`
+		ExpiredAt    *time.Time `gorm:"column:expired_at"`
 	}
 	err := h.db.Table("contents").
-		Select("id, visibility, scheduled_at, expired_at").
+		Select("id, visibility, COALESCE(access_policy,'') AS access_policy, COALESCE(pricing_rule,'') AS pricing_rule, scheduled_at, expired_at").
 		Where("tenant_id = ? AND slug = ? AND status = 'published' AND deleted_at IS NULL", t.ID, contentSlug).
 		Limit(1).
 		Scan(&row).Error
@@ -2030,11 +2058,13 @@ func (h *Handler) PublicGetSiteContentMarkdown(c *gin.Context) {
 	}
 	callerID, _ := middleware.GetUserID(c)
 	allowed, reason := block.CheckPublicAccess(h.db, block.PublicAccessInput{
-		ContentID:   row.ID,
-		TenantID:    t.ID,
-		Visibility:  row.Visibility,
-		ScheduledAt: row.ScheduledAt,
-		ExpiredAt:   row.ExpiredAt,
+		ContentID:    row.ID,
+		TenantID:     t.ID,
+		Visibility:   row.Visibility,
+		AccessPolicy: row.AccessPolicy,
+		PricingRule:  row.PricingRule,
+		ScheduledAt:  row.ScheduledAt,
+		ExpiredAt:    row.ExpiredAt,
 	}, callerID)
 	if !allowed {
 		switch reason {
@@ -2154,7 +2184,7 @@ func (h *Handler) AdminUpdateTenantTheme(c *gin.Context) {
 	}
 
 	var t Tenant
-	if err := h.db.Select("id").First(&t, tenantID).Error; err != nil {
+	if err := h.db.Select("id", "slug").First(&t, tenantID).Error; err != nil {
 		response.NotFound(c, "站点不存在")
 		return
 	}
@@ -2173,15 +2203,11 @@ func (h *Handler) AdminUpdateTenantTheme(c *gin.Context) {
 		}
 	}
 
-	updated, err := h.service.AdminUpdateTenantTheme(c.Request.Context(), tenantID, &req)
-	if err != nil {
-		response.InternalError(c, "更新站点主题失败")
-		return
-	}
-
-	// Copy theme files into tenant's isolated directory so the builder finds
-	// them at data/tenants/{slug}/themes/{name}/.
-	if h.tenantFS != nil && req.ThemeName != "" {
+	// Copy the theme files into the tenant's isolated directory BEFORE updating the
+	// DB. This makes the filesystem the source of truth: a copy failure aborts the
+	// change instead of leaving the tenant pointing at a theme that was never
+	// installed. force=true refreshes the copy so platform-theme updates propagate.
+	if h.tenantFS != nil && req.ThemeName != "" && t.Slug != "" {
 		srcDir := h.tenantFS.PlatformThemeDir(req.ThemeName)
 		if req.ThemeMode == "marketplace" && req.ThemeID != nil {
 			var mpTheme ThemeMarketplace
@@ -2193,9 +2219,16 @@ func (h *Handler) AdminUpdateTenantTheme(c *gin.Context) {
 				}
 			}
 		}
-		if fsErr := h.tenantFS.InstallTheme(updated.Slug, req.ThemeName, srcDir, false); fsErr != nil {
-			log.Printf("[theme] WARNING: copy theme %q to tenant %s failed: %v", req.ThemeName, updated.Slug, fsErr)
+		if fsErr := h.tenantFS.InstallTheme(t.Slug, req.ThemeName, srcDir, true); fsErr != nil {
+			response.InternalError(c, "复制主题文件失败: "+fsErr.Error())
+			return
 		}
+	}
+
+	updated, err := h.service.AdminUpdateTenantTheme(c.Request.Context(), tenantID, &req)
+	if err != nil {
+		response.InternalError(c, "更新站点主题失败")
+		return
 	}
 
 	rev, err := h.bindSiteWorkspaceRevision(c, tenantID)

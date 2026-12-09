@@ -85,7 +85,11 @@ func (s *MediaService) Upload(ctx context.Context, tenantID uint64, uploaderID u
 	// Enforce the plan's total storage quota (report 12 §P1). Blocks further uploads
 	// once the tenant is at/over its storage_mb limit, preventing unbounded growth.
 	if tenantID > 0 {
-		if res, qerr := plangate.NewGate(s.db).CheckQuota(ctx, tenantID, "storage_mb"); qerr == nil && res != nil && !res.Allowed {
+		res, qerr := plangate.NewGate(s.db).CheckQuota(ctx, tenantID, "storage_mb")
+		if qerr != nil {
+			return nil, fmt.Errorf("检查存储配额失败，请稍后重试")
+		}
+		if res == nil || !res.Allowed {
 			return nil, fmt.Errorf("storage quota exceeded for your plan. Please free up space or upgrade")
 		}
 	}

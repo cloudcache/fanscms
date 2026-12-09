@@ -198,7 +198,7 @@ func (s *Service) audience(tenantID uint64, audienceType string, labelID, segmen
 		FROM visitor_subscriptions vs
 		JOIN users u ON u.id = vs.user_id
 		LEFT JOIN member_newsletter_prefs p ON p.tenant_id = vs.tenant_id AND p.user_id = vs.user_id
-		WHERE vs.tenant_id = ? AND vs.status IN ('active','trialing','grace_period')
+		WHERE vs.tenant_id = ? AND vs.status IN ('active','trialing','grace_period','past_due')
 		  AND (p.opted_out IS NULL OR p.opted_out = FALSE)
 		  AND u.deleted_at IS NULL AND u.email <> ''`
 	args := []interface{}{tenantID}
@@ -590,7 +590,7 @@ func (s *Service) ImportMembersCSV(tenantID uint64, r io.Reader) (*ImportSummary
 	}
 	if s.emitter != nil {
 		s.emitter.Emit(tenantID, "member.imported", map[string]interface{}{
-			"created": summary.Created, "updated": summary.Updated, "subscribed": summary.Subscribed,
+			"imported": summary.Created + summary.Updated, "subscribed": summary.Subscribed,
 		})
 	}
 	return summary, nil
@@ -672,9 +672,8 @@ func (s *Service) upsertMember(tenantID uint64, email, username, displayName str
 		return 0, false, err
 	}
 	if existing.ID > 0 {
-		if displayName != "" {
-			s.db.Exec(`UPDATE users SET display_name = ?, updated_at = ? WHERE id = ?`, displayName, time.Now(), existing.ID)
-		}
+		// Never mutate an existing platform account from a tenant's CSV import;
+		// only link the existing user as a member of this tenant.
 		return existing.ID, false, nil
 	}
 
@@ -978,7 +977,7 @@ func (s *Service) segmentCount(tenantID uint64, rulesJSON string) (int64, error)
 		FROM visitor_subscriptions vs
 		JOIN users u ON u.id = vs.user_id
 		LEFT JOIN member_newsletter_prefs p ON p.tenant_id = vs.tenant_id AND p.user_id = vs.user_id
-		WHERE vs.tenant_id = ? AND vs.status IN ('active','trialing','grace_period')
+		WHERE vs.tenant_id = ? AND vs.status IN ('active','trialing','grace_period','past_due')
 		  AND (p.opted_out IS NULL OR p.opted_out = FALSE)
 		  AND u.deleted_at IS NULL AND u.email <> ''`
 	args := []interface{}{tenantID}

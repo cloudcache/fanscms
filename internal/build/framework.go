@@ -47,6 +47,7 @@ import (
 	"cms/internal/render"
 	"cms/internal/workspace"
 	"cms/pkg/blur"
+	"cms/pkg/contentpolicy"
 	"cms/pkg/tenantfs"
 )
 
@@ -150,9 +151,10 @@ type FrameworkBuildRequest struct {
 
 // FrameworkBuildResult mirrors render.BuildResult so Executor can use it uniformly.
 type FrameworkBuildResult struct {
-	PagesBuilt int
-	Duration   time.Duration
-	Warnings   []string
+	PagesBuilt   int
+	SkippedPages int
+	Duration     time.Duration
+	Warnings     []string
 	// OutputDir is the directory where final split output (public/ + protected/)
 	// was written.  This is workDir/_output/ — the Executor performs the atomic
 	// swap to the live directory after Run() returns.
@@ -556,10 +558,11 @@ func (f *BuildFramework) Run(req FrameworkBuildRequest) (*FrameworkBuildResult, 
 	reportBuildPhase(req.Phase, workspace.RevisionStatusVerified)
 
 	return &FrameworkBuildResult{
-		PagesBuilt: pluginResult.PagesBuilt,
-		Duration:   time.Since(start),
-		Warnings:   pluginResult.Warnings,
-		OutputDir:  finalOutputDir,
+		PagesBuilt:   pluginResult.PagesBuilt,
+		SkippedPages: pluginResult.Quarantined,
+		Duration:     time.Since(start),
+		Warnings:     pluginResult.Warnings,
+		OutputDir:    finalOutputDir,
 	}, nil
 }
 
@@ -910,11 +913,7 @@ func (f *BuildFramework) extractTiers(pf *render.PreFetchedData) []TierMeta {
 // isProtectedContent returns true when the content record requires access
 // control — i.e. the router must gate it behind an auth/subscription check.
 func isProtectedContent(c render.ContentRecord) bool {
-	switch c.Visibility {
-	case "subscribers_only", "tier_required", "login_required":
-		return true
-	}
-	return c.RequiredTier != ""
+	return contentpolicy.ProtectionFor(c.Visibility).Protected || c.RequiredTier != ""
 }
 
 // resolveMaxTierLevel looks up the numeric tier level for c.RequiredTier in

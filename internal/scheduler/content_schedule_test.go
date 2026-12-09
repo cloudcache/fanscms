@@ -18,6 +18,7 @@ func newScheduleDB(t *testing.T) *gorm.DB {
 	db.Exec(`CREATE TABLE contents (
 		id INTEGER PRIMARY KEY, tenant_id INTEGER, status TEXT,
 		scheduled_at DATETIME, expired_at DATETIME, published_at DATETIME,
+		version INTEGER DEFAULT 1,
 		updated_at DATETIME, deleted_at DATETIME)`)
 	return db
 }
@@ -45,6 +46,28 @@ func TestPublishScheduledContents(t *testing.T) {
 	}
 	if len(enqueued) != 1 || enqueued[0] != 10 {
 		t.Fatalf("enqueued = %v, want [10]", enqueued)
+	}
+}
+
+func TestPublishScheduledContents_RevertsOnEnqueueFailure(t *testing.T) {
+	db := newScheduleDB(t)
+	past := time.Now().Add(-time.Hour)
+	db.Exec(`INSERT INTO contents (id,tenant_id,status,scheduled_at) VALUES (1,10,'scheduled',?)`, past)
+
+	job := PublishScheduledContents(db, func(_ context.Context, tenantID uint64) error {
+		return context.DeadlineExceeded
+	})
+	n, err := job(context.Background())
+	if err == nil {
+		t.Fatalf("expected enqueue error to surface")
+	}
+	if n != 0 {
+		t.Fatalf("published count = %d, want 0 on enqueue failure", n)
+	}
+	var status string
+	db.Raw(`SELECT status FROM contents WHERE id=1`).Scan(&status)
+	if status != "scheduled" {
+		t.Fatalf("status = %q, want scheduled after reverted enqueue", status)
 	}
 }
 

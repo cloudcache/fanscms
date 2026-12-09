@@ -965,8 +965,7 @@ export interface NewsletterCampaign {
 }
 
 export interface MemberImportSummary {
-  created: number;
-  updated: number;
+  imported: number;
   subscribed: number;
   labels_assigned: number;
   skipped: number;

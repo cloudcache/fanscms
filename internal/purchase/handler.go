@@ -300,23 +300,15 @@ func (h *Handler) Purchase(c *gin.Context) {
 
 			feeRate := wallet.ResolveCreatorFeeRate(h.db, tenantID, cfg.CreatorFeeRate)
 
-			// Create the purchase record in pending state first (provides RefID for idempotency).
-			purch := ContentPurchase{
-				TenantID:    tenantID,
-				ContentID:   content.ID,
-				UserID:      userID,
-				Amount:      *content.SinglePrice,
-				Currency:    currency,
-				Status:      "pending_payment",
-				PurchasedAt: now,
-				CreatedAt:   now,
-			}
-			if err := h.db.Create(&purch).Error; err != nil {
-				if isUniqueConstraintError(err) {
-					response.Success(c, gin.H{"already_purchased": true})
-					return
-				}
+			// Reuse a non-completed purchase row (refunded/expired/abandoned) so a
+			// member can buy again; only a completed row blocks a new purchase.
+			purch, created, prepErr := h.preparePurchase(tenantID, content.ID, userID, *content.SinglePrice, currency, now)
+			if prepErr != nil {
 				response.InternalError(c, "创建购买记录失败")
+				return
+			}
+			if purch.Status == "completed" {
+				response.Success(c, gin.H{"already_purchased": true, "purchase_id": purch.ID})
 				return
 			}
 
@@ -331,8 +323,12 @@ func (h *Handler) Purchase(c *gin.Context) {
 				RefID:       purch.ID,
 			})
 			if spendErr != nil {
-				// Roll back purchase record if wallet deduction fails.
-				h.db.Delete(&purch)
+				// Roll back only a newly created row; reuse an existing row as expired.
+				if created {
+					h.db.Delete(purch)
+				} else {
+					h.db.Model(purch).Update("status", "expired")
+				}
 				if errors.Is(spendErr, wallet.ErrInsufficientBalance) {
 					c.JSON(http.StatusPaymentRequired, gin.H{
 						"code":    40200,
@@ -346,7 +342,7 @@ func (h *Handler) Purchase(c *gin.Context) {
 			}
 
 			// Mark purchase completed.
-			h.db.Model(&purch).Update("status", "completed")
+			h.db.Model(purch).Update("status", "completed")
 
 			c.JSON(http.StatusCreated, gin.H{
 				"code":    0,
@@ -375,22 +371,13 @@ func (h *Handler) Purchase(c *gin.Context) {
 		return
 	}
 
-	purchase := ContentPurchase{
-		TenantID:    tenantID,
-		ContentID:   content.ID,
-		UserID:      userID,
-		Amount:      *content.SinglePrice,
-		Currency:    currency,
-		Status:      "pending_payment",
-		PurchasedAt: now,
-		CreatedAt:   now,
-	}
-	if err := h.db.Create(&purchase).Error; err != nil {
-		if isUniqueConstraintError(err) {
-			response.Success(c, gin.H{"already_purchased": true})
-			return
-		}
+	purchase, purchaseCreated, prepErr := h.preparePurchase(tenantID, content.ID, userID, *content.SinglePrice, currency, now)
+	if prepErr != nil {
 		response.InternalError(c, "创建购买记录失败")
+		return
+	}
+	if purchase.Status == "completed" {
+		response.Success(c, gin.H{"already_purchased": true, "purchase_id": purchase.ID})
 		return
 	}
 
@@ -414,13 +401,13 @@ func (h *Handler) Purchase(c *gin.Context) {
 		 VALUES (?, ?, 0, ?, ?, ?, 'pending', ?, 'creator', ?, NOW(), NOW())`,
 		orderNo, userID, tenantID, purchase.Amount, purchase.Currency, channel, extraStr,
 	).Error; err != nil {
-		h.db.Delete(&purchase)
+		h.rollbackPurchase(purchase, purchaseCreated)
 		response.InternalError(c, "创建订单失败")
 		return
 	}
 	h.db.Raw(`SELECT id FROM orders WHERE order_no = ? LIMIT 1`, orderNo).Scan(&order)
 	if order.ID == 0 {
-		h.db.Delete(&purchase)
+		h.rollbackPurchase(purchase, purchaseCreated)
 		response.InternalError(c, "创建订单失败")
 		return
 	}
@@ -448,7 +435,7 @@ func (h *Handler) Purchase(c *gin.Context) {
 	if checkoutErr != nil || checkout == nil {
 		// Roll back so the buyer can retry cleanly.
 		h.db.Exec(`DELETE FROM orders WHERE id = ?`, order.ID)
-		h.db.Delete(&purchase)
+		h.rollbackPurchase(purchase, purchaseCreated)
 		response.InternalError(c, "创建支付会话失败")
 		return
 	}
@@ -659,6 +646,57 @@ func (h *Handler) GetPurchase(c *gin.Context) {
 }
 
 // isUniqueConstraintError checks if the error is a MySQL duplicate-key error.
+func (h *Handler) preparePurchase(tenantID, contentID, userID uint64, amount int64, currency string, now time.Time) (*ContentPurchase, bool, error) {
+	var p ContentPurchase
+	err := h.db.Where("tenant_id = ? AND content_id = ? AND user_id = ?", tenantID, contentID, userID).First(&p).Error
+	if err == nil {
+		if p.Status == "completed" {
+			return &p, false, nil
+		}
+		if err := h.db.Model(&p).Updates(map[string]interface{}{
+			"amount": amount, "currency": currency, "status": "pending_payment",
+			"order_id": nil, "purchased_at": now,
+		}).Error; err != nil {
+			return nil, false, err
+		}
+		p.Amount = amount
+		p.Currency = currency
+		p.Status = "pending_payment"
+		p.OrderID = nil
+		p.PurchasedAt = now
+		return &p, false, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, false, err
+	}
+	p = ContentPurchase{
+		TenantID: tenantID, ContentID: contentID, UserID: userID,
+		Amount: amount, Currency: currency, Status: "pending_payment",
+		PurchasedAt: now, CreatedAt: now,
+	}
+	if err := h.db.Create(&p).Error; err != nil {
+		if isUniqueConstraintError(err) {
+			var again ContentPurchase
+			if h.db.Where("tenant_id = ? AND content_id = ? AND user_id = ?", tenantID, contentID, userID).First(&again).Error == nil {
+				return &again, false, nil
+			}
+		}
+		return nil, false, err
+	}
+	return &p, true, nil
+}
+
+func (h *Handler) rollbackPurchase(p *ContentPurchase, created bool) {
+	if p == nil {
+		return
+	}
+	if created {
+		h.db.Delete(p)
+		return
+	}
+	h.db.Model(p).Update("status", "expired")
+}
+
 func isUniqueConstraintError(err error) bool {
 	if err == nil {
 		return false
