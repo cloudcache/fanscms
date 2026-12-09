@@ -6,6 +6,31 @@
 
 ---
 
+## 2026-12-09 进展更新
+
+> 评审后新增提交的状态汇总；下方正文保留当时结论。
+
+| 主题 | 状态 | 说明 |
+|------|------|------|
+| 退款 / 退单 | ✅ 已完成 | 网关 `Refund`（Stripe/PayPal/x402）+ `ApplyRefund` 回收访问 + 收益回拨 + 灵退回 + 充值退款（`HandleRechargeRefundWebhookData`）。单测 `subscription/refund_test.go`。 |
+| 自动续费 + dunning | ✅ 已完成 | `gateway_subscriptions` 映射 + invoice 驱动续费；`invoice.payment_failed` → `past_due`；Stripe 账单门户；灵自动续费与续费提醒。 |
+| 访客订阅生命周期 | ✅ 已完成 | cancel-at-period-end、grace/past_due 访问、到期清扫。 |
+| 内容页数配额 | 🟡 部分 | `Gate.CheckQuota` 支持 `custom_pages`，但内容创建路径尚未接入；已接入存储、域名、访客计划、协作者。 |
+| 邮箱验证 | ✅ 已完成 | 后端硬门控 + 前端 `/verify-email` 验证/重发页。 |
+| 账户注销 | ✅ 已完成 | 软停用 + 延迟擦除。 |
+| 迁移执行器 | ✅ 已完成 | `schema_migrations` + baseline + 增量应用；`init.sql` 与迁移保持同步。 |
+| 统一访问门控 | ✅ 已完成 | `pkg/entitlement` + `contentpolicy` 统一 REST / Markdown / SSG / Router。 |
+| 构建代次 | ✅ 已完成 | `build_jobs.generation`（迁移 `054`）丢弃过期构建消息。 |
+| 限流 | 🟡 部分 | 认证端点已接 `IPRateLimit`；仍为单机内存，多实例需 Redis。 |
+| Refresh Token 持久化 | ✅ 已完成 | Redis `TokenStore`（可选），不可用时回退内存并告警。 |
+| 优雅停机 / CORS | ✅ 已完成 | `http.Server.Shutdown`；`CORS_ALLOWED_ORIGINS` 白名单。 |
+| 密钥整改 | 🟡 部分 | `builder.yaml` / `router.yaml` 已取消跟踪，仓库仅留 `*.example.yaml`；历史提交为开发默认密码，若生产沿用请轮换。 |
+| Dockerfile / CI | ❌ 未完成 | 仍无 Dockerfile 与 CI 工作流。 |
+| x402 加固 | ❌ 未完成 | 未绑定订单/链上校验，也未 feature-flag 关闭。 |
+| schema dump 漂移 | ✅ 已完成 | 删除 `cms.sql` 与 `migrations/full_dump.sql`。 |
+
+---
+
 ## 〇、严重度总览
 
 | # | 阻断项 | 严重度 | 域 | 根因聚类 |
@@ -77,10 +102,10 @@
 > - **邮箱验证（硬门控）** ✅ `email_verification_tokens`（迁移 039 + init.sql）+ `SendVerificationEmail/VerifyEmail/ResendVerification` + 注册即发信 + `POST /auth/verify-email`、`/resend-verification` + 中间件 `RequireVerifiedEmail` 挂 creatorGroup（未验证 → 所有创作者**写操作** 403，读放行）。单测 `auth`。
 > - **账户注销（软停用 + 延迟擦除）** ✅ users 加 `deactivated` 状态 + `deactivated_at`（迁移 040 + init.sql）；`POST /users/me/close`（停用 + 吊销会话，窗口内可由管理员恢复）；调度器 `EraseDeactivatedAccounts`（30 天后 PII 擦除 + 软删站点/内容，避开 FK 级联风险）。单测 `scheduler`。
 >
-> **待办（需网关 staging 真卡验证，建议专门一轮）**
-> - **退款/退单**（大，网关联调）：gateway `Refund` + 收益回拨 + 访问回收 + 灵退回。
-> - **完整自动续费**（大，网关令牌化 SetupIntent/billing-agreement + 到期扣费 + dunning）。
-> - 内容页数配额（custom_pages，次要，待内容 handler 接 Gate）。
+> **原待办与现状（2026-12-09）**
+> - **退款/退单** ✅ 已完成：gateway `Refund` + `ApplyRefund` 收益回拨 + 访问回收 + 灵退回；仍需网关 staging 真卡回归。
+> - **完整自动续费** ✅ 已完成：Stripe 周期订阅 + invoice 驱动续费 + `past_due` dunning；灵自动续费/续费提醒已上线。
+> - 内容页数配额 🟡 部分：`Gate.CheckQuota("custom_pages")` 已具备，内容 handler 尚未接入。
 
 
 7. **SMTP 邮件投递**（实现 Mailer：SMTP + 模板）→ 打通找回密码；再接 **邮箱验证**（token + `email_verified_at` + 验证前限制开站/发信）。

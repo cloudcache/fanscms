@@ -1,6 +1,6 @@
 # Project Review — CMS Multi-Tenant Creator Platform
 
-**Date:** 2026-06-08
+**Date:** 2026-06-08 · **Last updated:** 2026-12-09
 **Reviewed branch:** `codex/fixed`
 **Scope:** Whole project — goals, architecture, database, API/interface, features, code correctness, security.
 **Method:** 7 independent read-only review agents, one per dimension, findings synthesized below.
@@ -25,6 +25,47 @@
 | 9 | Journey Review | [09-journey-review.md](09-journey-review.md) | User & creator closed-loop audit (J1–J6) |
 | 10 | Creator Center | [10-creator-center-review.md](10-creator-center-review.md) · [中文](10-创作者中心深度审查.md) | Content/monetization/payment/IA deep review |
 | 11 | RBAC + Collab + Curation (design) | [11-rbac-collab-curation-design.md](11-rbac-collab-curation-design.md) | Finance role / tenant collaborators / featured-recommended-pinned — **design only** |
+
+---
+
+## 修复状态（2026-12-09 更新）
+
+> 快照：`main` / `codex/fixed`（截至 `8ddcb45`）。状态以当前代码与迁移为准；未闭环项保留原建议。
+
+### 放行阻断项
+
+| ID | 状态 | 说明 |
+|----|------|------|
+| **B1** | ✅ 已修复 | `/admin` 各敏感路由已逐条加 `RequireAdminCapability` / `RequireRole`；组内另挂 `Auth` + `RequireActiveUser` + 审计中间件。建议后续补组级兜底。 |
+| **B2** | ✅ 已修复 | 提现审批/拒绝要求 `admin.action.withdrawal.review` 能力，创作者不具备，职责分离成立。 |
+| **B3** | ✅ 已修复 | 套餐升级 Webhook 改按订单 `extra.tenant_id` 解析租户，仅对旧订单回退 `creator_id`。 |
+| **B4** | 🟡 部分修复 | 已加升级方向守卫（禁止同价/降价，避免损失剩余时长）；**proration/抵扣仍未实现**。 |
+| **B5** | 🟡 部分修复 | `config/builder.yaml`、`config/router.yaml` 已 `git rm --cached` 取消跟踪；`config/config.yaml` 本就不在索引。仓库仅保留 `*.example.yaml`。历史提交中的 `builder/router` 仅见开发默认密码；**若生产环境沿用相同凭据，请轮换**。 |
+
+### 高危项
+
+| 项 | 状态 | 说明 |
+|----|------|------|
+| 租户隔离结构性强制 | 🟡 部分 | `pkg/tenantctx` + `internal/tenant/gormtenant` 已上线，默认 `observe`；`TENANT_ISOLATION_MODE=enforce` 尚未成为默认，仍有手写 `tenant_id` 过滤。 |
+| 财务表外键 / 账本幂等 | ✅ 已修复 | 迁移 `029` 增加账本唯一键；`030` 对齐 `users.id` 符号并补财务表外键。**需在 MySQL staging 实跑验证**。 |
+| 认证/支付端点限流 | 🟡 部分 | 认证端点已接 `IPRateLimit`；仍为单机内存计数，多实例需 Redis 限流。 |
+| Refresh Token 持久化 | ✅ 已修复 | `internal/auth/tokenstore` 支持 Redis，多实例可共享；Redis 不可用时回退内存并告警。 |
+| 内部错误泄露 | ❌ 未修复 | 多个 handler 仍直接返回 `err.Error()`。 |
+| Webhook 金额复核 | ✅ 已修复 | 支付回调重新核对金额/币种；重复投递有唯一键与行锁幂等。 |
+| CORS 通配 | ✅ 已修复 | 改为 `CORS_ALLOWED_ORIGINS` 白名单。 |
+| 优雅停机 | ✅ 已修复 | `server` 使用 `signal.NotifyContext` + `http.Server.Shutdown`。 |
+| Dockerfile / CI | ❌ 未修复 | 仓库仍无 Dockerfile 与 CI 工作流。 |
+| x402 加固 | ❌ 未修复 | 仍未绑定订单/链上校验，也未 feature-flag 关闭。 |
+
+### 文档与卫生
+
+| 项 | 状态 | 说明 |
+|----|------|------|
+| 三份 schema dump 漂移 | ✅ 已修复 | 删除 `cms.sql`、`migrations/full_dump.sql`；`migrations/init.sql` 为唯一基线。 |
+| 缺少文档索引 | ✅ 已修复 | 新增 `docs/README.md`，标注 Current / Design / Historical。 |
+| 架构文档虚构加密章节 | ✅ 已修复 | `multi-tenant-platform-architecture.md` 文首已加 Caveat，说明 WASM/AES 章节从未实现；`docs/README.md` 同步标注。 |
+| 差距分析低估模板函数 | 🟡 部分 | `cloudcannon-hugo-gap-analysis.md` 已加 Caveat；正文「~45 个函数」数字未逐一回填。 |
+| 废弃目录/死代码 | ✅ 已修复 | 空的 `internal/platformsite/` 已移除。 |
 
 ---
 
@@ -57,7 +98,7 @@ The risk is concentrated in **three places**: (1) authorization enforcement, (2)
 ### 🟡 Documentation & hygiene
 
 - The flagship architecture doc describes a **WASM/AES-256-GCM encrypted-content system that was never built** (the real model is server-gated blur substitution) — yet it's still cited as authoritative by the SRS, materially misrepresenting the security posture. (Goals #1, Arch #14, Features #2)
-- **Three divergent schema dumps** (`cms.sql`, `migrations/full_dump.sql`, `migrations/init.sql`); only `init.sql` is canonical. (DB #4)
+- ~~**Three divergent schema dumps** (`cms.sql`, `migrations/full_dump.sql`, `migrations/init.sql`); only `init.sql` is canonical.~~ ✅ **已修复**：已删除 `cms.sql` 与 `migrations/full_dump.sql`，仅保留 `init.sql`。（DB #4）
 - The gap-analysis doc **understates the template engine ~3x** (claims ~45 funcs, actual 132). (Features #2)
 - No `docs/README.md` index marking docs Current / Superseded / Historical; status fields are stale. (Goals #4/#8)
 - Dead/empty `internal/platformsite/` directory; deprecated dead code retained in `main.go`. (Features #5, Arch #15)

@@ -2,6 +2,8 @@
 
 **Date:** 2026-06-08 · **Dimension:** Bugs in the billing plan-upgrade diff + payment/wallet/tenant correctness hotspots.
 
+> **修复状态（2026-12-09）**：C#1 ✅ 已修复（Webhook 按 `extra.tenant_id` 解析租户）；C#2 🟡 部分修复（新增升级方向守卫，proration 未实现）；C#3 ✅ 已修复（方向守卫阻止免费/降价切换；免费路径亦会取消旧 active 订阅）；C#5 ✅ 已修复（回调复核金额/币种）；C#11 ✅ 已修复（`GetTenantPlan` 错误不再被吞）。其余条目（C#4、C#6–C#10、C#12–C#14）未逐项复核，保留原结论。
+
 ## Scope
 
 The uncommitted diff under review (`git diff HEAD`):

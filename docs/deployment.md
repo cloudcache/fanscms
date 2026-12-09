@@ -1,5 +1,7 @@
 # LookingGlass CMS 部署文档
 
+> ⚠️ **Caveat（2026-12-09）**：本文是早期 POC 部署记录，迁移步骤仅覆盖 `001`–`003`，已不适用于当前版本。首次安装请使用安装向导或 `migrations/init.sql`，生产部署请以 [deployment-v2-router.md](deployment-v2-router.md) 与 [deployment-docker-server-builder.md](deployment-docker-server-builder.md) 为准。
+
 ## 目录
 
 1. [环境要求](#1-环境要求)

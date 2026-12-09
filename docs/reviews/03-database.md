@@ -2,6 +2,8 @@
 
 **Date:** 2026-06-08 · **Dimension:** Schema design, integrity, indexing, tenant isolation, migrations, money correctness, SQL safety.
 
+> **修复状态（2026-12-09）**：D1/D2 ✅ 已由迁移 `030` 修复（财务表外键 + `users.id` 符号对齐，需 staging 实跑）；D4 ✅ 已删除过时 dump；D5 ✅ 已由迁移 `029` 增加账本唯一键；D6 ✅ 已完成。**D3 仍未修复**（`tenant_id` 仍为 `DEFAULT 0` 且无外键）。D7–D10 保持原状。
+
 ## Overall assessment
 
 The schema is generally well-engineered: consistent InnoDB/utf8mb4_unicode_ci, sensible PKs, good index coverage on FK/filter columns, and a genuinely well-designed wallet/earnings ledger (integer "ling" units, `SELECT … FOR UPDATE` row locks, transactional mutations, app-level idempotency). Go data access is uniformly GORM with parameterized queries — **no SQL injection vectors** and no dynamic `ORDER BY` from user input.
@@ -10,12 +12,16 @@ The two biggest structural weaknesses: (1) financial and `tenant_id` columns hav
 
 ## Findings
 
-### D1 — [High] Financial tables have no foreign keys
+### D1 — [High] Financial tables have no foreign keys — ✅ RESOLVED (2026-12-09)
+
+> Resolved: 迁移 `030_money_table_fks.sql` 为 `user_wallets`、`wallet_transactions`、`recharge_orders`、`creator_earnings`、`creator_earning_records`、`withdrawal_requests` 增加外键；`ON DELETE RESTRICT` 保护资金历史。该迁移尚未在 MySQL staging 实跑验证。
 - **Evidence:** `migrations/019_ling_wallet_system.sql` / `init.sql` — `user_wallets`, `wallet_transactions`, `recharge_orders`, `creator_earning_records`, `withdrawal_requests` carry id columns but define no FKs (only plain indexes). Only `creator_earnings.fk_ce_tenant` exists; `withdrawal_requests` has zero FKs.
 - **Impact:** Deleting a user/tenant orphans wallet rows, ledger entries, withdrawal requests with no DB-level protection; money rows can reference non-existent accounts.
 - **Recommendation:** Add FKs with `ON DELETE RESTRICT` for money tables (`user_wallets.user_id`, `wallet_transactions.user_id`, `recharge_orders.user_id`, `creator_earning_records.{tenant_id,creator_id}`, `withdrawal_requests.{tenant_id,creator_id,processed_by}`).
 
-### D2 — [High] `users.id` is signed BIGINT but tenant/wallet keys are BIGINT UNSIGNED
+### D2 — [High] `users.id` is signed BIGINT but tenant/wallet keys are BIGINT UNSIGNED — ✅ RESOLVED (2026-12-09)
+
+> Resolved: 迁移 `030` 将财务表的 `user_id` / `creator_id` / `processed_by` 对齐为 signed `BIGINT`，使外键可创建；`tenant_id` 保持 `UNSIGNED` 以匹配 `tenants.id`。
 - **Evidence:** `users.id BIGINT` (signed); `tenants.creator_id`, `user_wallets.user_id`, all `tenant_id` columns are `BIGINT UNSIGNED`. Migration 028 documents the workaround (`created_by` kept signed so its FK can be created).
 - **Impact:** Type mismatch blocks FK creation (root cause of D1); Go models use `uint64` for user IDs mapping to a signed column — latent range/marshaling hazard.
 - **Recommendation:** Standardize signedness for all PK/FK id columns (preferably `BIGINT UNSIGNED` everywhere, migrating `users.id`).
@@ -25,12 +31,16 @@ The two biggest structural weaknesses: (1) financial and `tenant_id` columns hav
 - **Impact:** Rows can be written with `tenant_id = 0` (no such tenant) and silently escape every `tenant_id = ?` filter — a tenant-isolation hole.
 - **Recommendation:** Drop the `DEFAULT 0`, backfill zero rows, add `FOREIGN KEY (tenant_id) REFERENCES tenants(id)`.
 
-### D4 — [High] Schema drift across three dump files; `cms.sql` is stale
+### D4 — [High] Schema drift across three dump files; `cms.sql` is stale — ✅ RESOLVED (2026-12-09)
+
+> Resolved: `cms.sql` 与 `migrations/full_dump.sql` 已删除；`migrations/init.sql` 是唯一权威基线，增量迁移由 `internal/migrate` 管理。
 - **Evidence:** `cms.sql` = 51 tables, `migrations/full_dump.sql` = 51, `migrations/init.sql` = 57. `cms.sql`/`full_dump.sql` miss `tenant_site_workspaces`, `tenant_workspace_revisions`, `tenant_workspace_layers`, `tenant_git_config`, `tenant_theme_config`, `auto_generated_pages` (migrations 022 + 028). The installer bootstraps from `migrations/init.sql` only (`internal/install/service.go`, `cmd/server/main.go:141`).
 - **Impact:** `cms.sql`/`full_dump.sql` are misleading dead snapshots.
 - **Recommendation:** Delete or archive `cms.sql`/`full_dump.sql`; keep `init.sql` as the single baseline, regenerate it from migrations in CI.
 
-### D5 — [Medium] Wallet idempotency is application-enforced, not DB-enforced
+### D5 — [Medium] Wallet idempotency is application-enforced, not DB-enforced — ✅ RESOLVED (2026-12-09)
+
+> Resolved: 迁移 `029_ledger_idempotency_unique.sql` 为 `wallet_transactions(ref_type, ref_id, type)` 与 `creator_earning_records(ref_type, ref_id)` 增加唯一键，数据库层闭环并发重复入账。
 - **Evidence:** `internal/wallet/service.go` `Credit`/`Debit`/`SpendForCreator` guard duplicates via `COUNT`/`First` on `(ref_type, ref_id, type)`, but `wallet_transactions`/`creator_earning_records` only have a **non-unique** index `idx_wt_ref` (migration 019).
 - **Impact:** Two concurrent webhook deliveries for the same ref can both pass the in-tx check before either commits (the `FOR UPDATE` locks the wallet row, not the ledger ref) → double credit/debit.
 - **Recommendation:** Add `UNIQUE (ref_type, ref_id, type)` on `wallet_transactions` and `UNIQUE (ref_type, ref_id)` on `creator_earning_records`. (`recharge_orders` and `content_purchases` are already protected via `uk_content_user` + status check.)

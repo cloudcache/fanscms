@@ -3,6 +3,8 @@
 > 基于现有 Go/Gin/GORM CMS 演进为 WordPress MU 风格的多租户创作者平台
 >
 > 版本: v1.0 | 日期: 2026-03-22
+>
+> ⚠️ **Caveat（2026-12-09）**：宏观架构（租户/站点/构建/路由划分）仍有效；但第 5 节描述的 **WASM / AES-256-GCM 加密内容系统从未实现**。实际访问控制是服务端门控 + 整页/内容块模糊替换（见 `pkg/entitlement`、`pkg/contentpolicy`、`internal/render/ssg.go`）。阅读该节时请勿将其当作现状。
 
 ---
 

@@ -2,6 +2,8 @@
 
 **Date:** 2026-06-08 · **Dimension:** REST consistency, contract drift, auth at the boundary, error handling, validation.
 
+> **修复状态（2026-12-09）**：API1 ✅ 已修复（admin 敏感路由逐条能力门控 + `RequireActiveUser` + 审计）；API5 ✅ 已修复（`CORS_ALLOWED_ORIGINS` 白名单）；API6 🟡 部分修复（认证端点已限流，仍为单机内存）。API2/API3/API4/API7/API8/API9/API10/API11 仍未闭环，尤其 **API4 内部错误泄露**。
+
 ## Overall assessment
 
 A path-versioned (`/api/v1`) Gin REST service with a clean, consistent response envelope (`{code, message, data, meta, errors}` in `pkg/response/response.go`) consumed uniformly by the TS client (`frontend/src/lib/api.ts`) — field naming is consistently snake_case on both sides, a real strength. Pagination is mostly consistent (`page`/`per_page`, bounded to 100).

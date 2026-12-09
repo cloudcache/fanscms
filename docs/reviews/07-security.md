@@ -2,6 +2,14 @@
 
 **Date:** 2026-06-08 · **Dimension:** AuthN/AuthZ, tenant isolation, financial integrity, injection, secrets, input validation.
 
+> **修复状态（2026-12-09）**
+> - **C1 / C2** ✅ 已修复：admin 敏感端点逐条 `RequireAdminCapability` / `RequireRole`，提现审批要求财务能力。
+> - **H1** 🟡 部分修复：`builder.yaml`、`router.yaml` 已取消跟踪，仓库仅保留 `*.example.yaml`；历史提交中的凭据为开发默认密码，若生产环境沿用请轮换。
+> - **H2** ✅ 已修复：CORS 改为 `CORS_ALLOWED_ORIGINS` 白名单。
+> - **M3** ✅ 已修复：`internal/auth/tokenstore` 支持 Redis；不可用时回退内存。
+> - **M4** 🟡 部分修复：认证端点已接限流，但仍为单机内存计数，多实例需 Redis。
+> - **L1** ❌ 未修复：x402 仍未绑定订单/链上金额校验。
+
 ## Overall posture
 
 Solid security *primitives*: JWT validation pins HS256 (`pkg/utils/token.go:35`), passwords use bcrypt cost 12, wallet/earnings mutations are transactional with `SELECT … FOR UPDATE` + idempotency, payment amounts derive server-side from the DB (never client-supplied), Stripe/PayPal webhooks verify signatures, SQL is uniformly parameterized, and file-upload/archive paths guard against traversal.
