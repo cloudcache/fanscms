@@ -79,9 +79,9 @@ However, the *micro* architecture has drifted from its own docs: the documented 
 - **Evidence:** `cmd/server/main.go:52-123` — `collectCaddyDynamicBindings`/`syncCaddyWithFallback` are `DEPRECATED`/`nolint:unused` dead code; `tenant.NewHandler(… nil …)` passes nil caddy manager so caddy ops silently skip (`:402-404`).
 - **Recommendation:** Remove dead functions; replace silent-skip caddy calls with an explicit no-op or remove the caddy dependency from the tenant handler.
 
-### A16 — [Low] `residual-contents` defaults to wrong config path
-- **Evidence:** `cmd/residual-contents/main.go:19` defaults `--config` to `"config.yaml"` while the rest uses `config/config.yaml`.
-- **Recommendation:** Align default to `config/config.yaml`.
+### A16 — [Low] `residual-contents` defaults to wrong config path — ✅ RESOLVED (2026-12-09)
+- **Evidence:** `tools/residual-contents/main.go:20` 默认 `--config` 原为 `"config.yaml"`，与其余命令（`config/config.yaml`）不一致。
+- **Fix:** 已对齐为 `config/config.yaml`；同时该工具已从 `cmd/` 移至 `tools/`（全新安装不需要）。
 
 ## Done well (Info)
 - Process separation (server/builder/router) with MQ decoupling — solid control-plane/data-plane design; builder/router have proper lifecycle.

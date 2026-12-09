@@ -24,7 +24,7 @@
 | 限流 | 🟡 部分 | 认证端点已接 `IPRateLimit`；仍为单机内存，多实例需 Redis。 |
 | Refresh Token 持久化 | ✅ 已完成 | Redis `TokenStore`（可选），不可用时回退内存并告警。 |
 | 优雅停机 / CORS | ✅ 已完成 | `http.Server.Shutdown`；`CORS_ALLOWED_ORIGINS` 白名单。 |
-| 密钥整改 | 🟡 部分 | `builder.yaml` / `router.yaml` 已取消跟踪，仓库仅留 `*.example.yaml`；历史提交为开发默认密码，若生产沿用请轮换。 |
+| 密钥整改 | ✅ 已完成 | `builder.yaml` / `router.yaml` 已取消跟踪，仓库仅留 `*.example.yaml`；`config.yaml` 从未被跟踪。历史提交仅含开发默认口令，无生产密钥；若生产沿用请轮换。 |
 | Dockerfile / CI | ❌ 未完成 | 仍无 Dockerfile 与 CI 工作流。 |
 | x402 加固 | ❌ 未完成 | 未绑定订单/链上校验，也未 feature-flag 关闭。 |
 | schema dump 漂移 | ✅ 已完成 | 删除 `cms.sql` 与 `migrations/full_dump.sql`。 |

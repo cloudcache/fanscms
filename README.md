@@ -39,12 +39,13 @@
 - `cmd/server`：API、认证、业务、内置 SSG、迁移、调度器。
 - `cmd/builder`：独立构建进程（消费 MQ 构建任务）。
 - `cmd/router`：按租户/域名解析并返回静态站点或代理到前端。
-- 另有 `cmd/import-taxonomy-backfill`、`cmd/rebuild-revision`、`cmd/residual-contents`、`cmd/workspace-backfill` 等运维工具。
+- 运维/修复工具位于 `tools/`：`tools/import-taxonomy-backfill`、`tools/residual-contents`、`tools/workspace-backfill`。它们用于历史数据回填/诊断，**全新安装不需要**。
 
 ## 目录结构
 
 ```
-cmd/                 # 可执行入口（server / builder / router / 运维工具）
+cmd/                 # 核心可执行入口（server / builder / router）
+tools/               # 维护/回填 CLI（全新安装不需要）
 config/              # 配置模板（*.example.yaml）与本地配置
 internal/            # 业务模块（auth、content、tenant、wallet、subscription…）
 pkg/                 # 公共包（entitlement、contentpolicy、middleware、mq、mailer…）
@@ -160,6 +161,6 @@ npx tsc --noEmit
 
 ## 安全提示
 
-- 不要提交真实数据库密码、JWT secret、AMQP 凭据或支付密钥。
-- 生产环境请使用独立的密钥管理/环境变量注入，并轮换历史泄露的凭据。
+- 不要提交真实数据库密码、JWT secret、AMQP 凭据或支付密钥；仓库只保留 `config/*.example.yaml`。
+- 生产环境请使用独立的密钥管理/环境变量注入；若历史环境使用过开发默认口令 `cms_password`，请轮换数据库与 AMQP 密码。
 - 管理员变更操作会写入 `audit_logs`；创作者写操作要求邮箱已验证。

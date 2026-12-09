@@ -17,7 +17,7 @@ import (
 )
 
 func main() {
-	configPath := flag.String("config", "config.yaml", "path to config file")
+	configPath := flag.String("config", "config/config.yaml", "path to config file")
 	tenantID := flag.Uint64("tenant", 0, "tenant id to scan; 0 means all tenants")
 	jsonOut := flag.Bool("json", false, "print JSON instead of table")
 	flag.Parse()

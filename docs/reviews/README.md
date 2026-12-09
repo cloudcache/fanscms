@@ -40,7 +40,7 @@
 | **B2** | ✅ 已修复 | 提现审批/拒绝要求 `admin.action.withdrawal.review` 能力，创作者不具备，职责分离成立。 |
 | **B3** | ✅ 已修复 | 套餐升级 Webhook 改按订单 `extra.tenant_id` 解析租户，仅对旧订单回退 `creator_id`。 |
 | **B4** | 🟡 部分修复 | 已加升级方向守卫（禁止同价/降价，避免损失剩余时长）；**proration/抵扣仍未实现**。 |
-| **B5** | 🟡 部分修复 | `config/builder.yaml`、`config/router.yaml` 已 `git rm --cached` 取消跟踪；`config/config.yaml` 本就不在索引。仓库仅保留 `*.example.yaml`。历史提交中的 `builder/router` 仅见开发默认密码；**若生产环境沿用相同凭据，请轮换**。 |
+| **B5** | ✅ 已修复 | `config/builder.yaml`、`config/router.yaml` 已取消跟踪，仓库仅保留 `*.example.yaml`；`config/config.yaml` 从未进入索引。全量扫描确认历史提交仅含开发默认口令 `cms_password`，无生产密钥；若生产沿用该默认口令请轮换。 |
 
 ### 高危项
 

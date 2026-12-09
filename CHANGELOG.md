@@ -23,6 +23,7 @@
 - 提现打款补充凭证、参考号与确认时间；后台打款审批继续使用职责分离能力门控。
 - 订阅状态统一纳入 `past_due`（宽限/逾期仍可访问），前后台展示一致。
 - 访问门控默认隐藏支付宝/微信充值选项，仅保留已接入的 Stripe / PayPal。
+- 维护型 CLI（`import-taxonomy-backfill`、`residual-contents`、`workspace-backfill`）从 `cmd/` 移至 `tools/`；全新安装不需要它们。
 
 ### Fixed
 
@@ -33,8 +34,8 @@
 
 ### Security
 
-- 取消跟踪 `config/builder.yaml`、`config/router.yaml`（本地配置仅保留在磁盘），仓库只保留 `*.example.yaml` 模板。
-- 历史提交中的 `builder/router` 凭据为开发默认密码（`cms_password`）；若生产环境沿用相同凭据，请轮换 MySQL / RabbitMQ 密码与 JWT secret。
+- 取消跟踪 `config/builder.yaml`、`config/router.yaml`（本地配置仅保留在磁盘），仓库只保留 `*.example.yaml` 模板；`config/config.yaml` 从未被跟踪。
+- 全量扫描确认历史提交仅含开发默认口令 `cms_password`，无生产密钥。若生产环境沿用该默认口令，请轮换 MySQL / RabbitMQ 密码与 JWT secret。
 
 ### Removed
 

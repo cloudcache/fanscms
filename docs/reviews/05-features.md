@@ -78,7 +78,7 @@ This is a **substantially complete, production-oriented** multi-tenant creator C
 - **Recommendation:** Acceptable if facilitator is the chosen model; document the dependency. (See Security L1, Code #5.)
 
 ### F12 — [Complete] Operational tooling beyond the server
-- **Evidence:** `cmd/builder`, `cmd/router` (2.5k LOC proxy/dispatch), `cmd/residual-contents` (orphan scanner), `cmd/workspace-backfill` (migration tool). Legitimate utilities, not abandoned experiments.
+- **Evidence:** `cmd/builder`, `cmd/router` (2.5k LOC proxy/dispatch), `tools/residual-contents` (orphan scanner), `tools/workspace-backfill` (migration tool), `tools/import-taxonomy-backfill` (import repair). Legitimate utilities, not abandoned experiments; the `tools/` ones are maintenance-only and not needed for a fresh install.
 
 ### F13 — [Missing/Cross-cutting] No observability and no backup tooling
 - **Evidence:** Only `/health`; no `/metrics`, Prometheus, OTel; no readiness/liveness split; no backup/restore command.
