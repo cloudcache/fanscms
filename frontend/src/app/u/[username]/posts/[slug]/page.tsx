@@ -1,183 +1,71 @@
-'use client';
+import type { Metadata } from 'next';
+import SitePostContent from './SitePostContent';
 
-import { useState, useEffect } from 'react';
-import { useParams } from 'next/navigation';
-import Link from 'next/link';
-import { api } from '@/lib/api';
-import type { Content, ApiResponse } from '@/types';
-import MarkdownRenderer from '@/components/MarkdownRenderer';
-import ReactionBar from '@/components/ReactionBar';
-import { ArrowLeft, Calendar, Clock, Tag } from 'lucide-react';
-
-interface SiteInfo {
-  id: number;
-  slug: string;
-  name: string;
-  settings?: string;
+interface Props {
+  params: Promise<{ username: string; slug: string }>;
 }
 
-interface NavigationItem {
-  label: string;
-  url: string;
-}
+/**
+ * generateMetadata runs server-side before the page renders, so the real
+ * article title appears in the HTML <title> tag on the initial response.
+ * This makes the title correct for:
+ *   - Browser tab (shown immediately, no hydration wait)
+ *   - Social sharing / Open Graph previews
+ *   - Search engine indexing
+ */
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  const { username, slug } = await params;
+  try {
+    // Server-side fetch — Next.js rewrites (/api/* → localhost:8080) do NOT
+    // apply here.  We build an absolute URL using explicit env vars.
+    //   BACKEND_ORIGIN          — preferred: the backend's internal origin
+    //                             e.g. "http://backend:8080" in Docker deployments
+    //   NEXT_PUBLIC_INTERNAL_API_BASE — legacy alias (same purpose)
+    //   fallback                — http://localhost:8080 (single-server setups)
+    const backendBase =
+      process.env.BACKEND_ORIGIN ??
+      process.env.NEXT_PUBLIC_INTERNAL_API_BASE ??
+      'http://localhost:8080';
+    const apiPath = process.env.NEXT_PUBLIC_API_BASE?.startsWith('/')
+      ? process.env.NEXT_PUBLIC_API_BASE
+      : '/api/v1';
+    const apiBase = `${backendBase}${apiPath}`;
 
-export default function SitePostPage() {
-  const params = useParams();
-  const username = params.username as string;
-  const slug = params.slug as string;
-
-  const [content, setContent] = useState<Content | null>(null);
-  const [site, setSite] = useState<SiteInfo | null>(null);
-  const [markdown, setMarkdown] = useState('');
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    async function fetchContent() {
-      try {
-        const [contentRes, markdownRes, siteRes] = await Promise.all([
-          api.getPublicSiteContent(username, slug) as Promise<ApiResponse<Content>>,
-          api.getPublicSiteContentMarkdown(username, slug) as Promise<ApiResponse<{ content: string }>>,
-          api.getPublicSite(username) as Promise<ApiResponse<SiteInfo>>,
-        ]);
-        setContent(contentRes.data);
-        setMarkdown(markdownRes.data?.content || '');
-        setSite(siteRes.data || null);
-      } catch (err) {
-        console.error('Failed to load content:', err);
-      } finally {
-        setLoading(false);
+    const res = await fetch(
+      `${apiBase}/site/${username}/contents/${slug}`,
+      { next: { revalidate: 60 } }, // cache for 60 s
+    );
+    if (res.ok) {
+      const json = await res.json();
+      const title: string | undefined = json?.data?.title;
+      const excerpt: string | undefined = json?.data?.excerpt;
+      const cover: string | undefined = json?.data?.cover_image_url;
+      if (title) {
+        return {
+          title,
+          description: excerpt,
+          openGraph: {
+            title,
+            description: excerpt,
+            ...(cover ? { images: [cover] } : {}),
+          },
+          twitter: {
+            card: 'summary_large_image',
+            title,
+            description: excerpt,
+            ...(cover ? { images: [cover] } : {}),
+          },
+        };
       }
     }
-    fetchContent();
-  }, [slug, username]);
-
-  const navigation = parseNavigation(site?.settings);
-
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-bg pt-14">
-        <div className="max-w-3xl mx-auto px-4 py-12">
-          <div className="animate-pulse">
-            <div className="h-8 w-3/4 bg-bg-tertiary rounded mb-4" />
-            <div className="h-4 w-1/4 bg-bg-tertiary rounded mb-8" />
-            <div className="space-y-3">
-              {[...Array(8)].map((_, i) => (
-                <div key={i} className="h-4 bg-bg-tertiary rounded" style={{ width: `${70 + Math.random() * 30}%` }} />
-              ))}
-            </div>
-          </div>
-        </div>
-      </div>
-    );
+  } catch {
+    // Fall through to default
   }
-
-  if (!content) {
-    return (
-      <div className="min-h-screen bg-bg pt-14">
-        <div className="max-w-3xl mx-auto px-4 py-20 text-center">
-          <h1 className="text-xl font-bold text-text mb-2">文章不存在</h1>
-          <p className="text-text-secondary mb-4">该文章可能已被删除或地址有误。</p>
-          <Link href={`/u/${username}`} className="text-primary hover:underline text-sm">
-            返回主页
-          </Link>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="min-h-screen bg-bg pt-14">
-      <article className="max-w-3xl mx-auto px-4 py-12">
-        {/* Back link */}
-        <Link
-          href={`/u/${username}`}
-          className="inline-flex items-center gap-1.5 text-sm text-text-secondary hover:text-primary mb-6 transition-colors"
-        >
-          <ArrowLeft size={14} />
-          返回
-        </Link>
-
-        {/* Cover image */}
-        {content.cover_image_url && (
-          <div className="mb-8 rounded-xl overflow-hidden">
-            <img
-              src={content.cover_image_url}
-              alt={content.title}
-              className="w-full h-auto max-h-[400px] object-cover"
-            />
-          </div>
-        )}
-
-        {/* Title */}
-        <h1 className="text-3xl font-bold text-text mb-4 leading-tight">{content.title}</h1>
-
-        {navigation.length > 0 && (
-          <nav className="flex flex-wrap items-center gap-3 text-sm mb-5">
-            {navigation.map((item, idx) => (
-              <Link
-                key={`${item.url}-${idx}`}
-                href={item.url}
-                className="text-primary hover:underline"
-              >
-                {item.label}
-              </Link>
-            ))}
-          </nav>
-        )}
-
-        {/* Meta */}
-        <div className="flex flex-wrap items-center gap-4 text-sm text-text-secondary mb-8 pb-6 border-b border-border-light">
-          <span className="flex items-center gap-1">
-            <Calendar size={14} />
-            {new Date(content.published_at || content.created_at).toLocaleDateString('zh-CN')}
-          </span>
-          {content.reading_time && (
-            <span className="flex items-center gap-1">
-              <Clock size={14} />
-              {content.reading_time} 分钟阅读
-            </span>
-          )}
-          {content.tags && content.tags.length > 0 && (
-            <div className="flex items-center gap-1.5">
-              <Tag size={14} />
-              {content.tags.map((tag) => (
-                <Link
-                  key={tag.id}
-                  href={`/u/${username}/tags/${tag.slug}`}
-                  className="text-primary hover:underline"
-                >
-                  {tag.name}
-                </Link>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Body */}
-        <div className="prose prose-lg max-w-none">
-          <MarkdownRenderer content={markdown || content.excerpt || ''} />
-        </div>
-
-        {/* Reaction bar */}
-        <div className="mt-10">
-          <ReactionBar
-            slug={slug}
-            initialLikes={content.reaction_counts?.like ?? 0}
-            initialDislikes={content.reaction_counts?.dislike ?? 0}
-          />
-        </div>
-      </article>
-    </div>
-  );
+  return { title: 'LookingGlass CMS' };
 }
 
-function parseNavigation(settings?: string): NavigationItem[] {
-  if (!settings) return [];
-  try {
-    const parsed = JSON.parse(settings) as { navigation?: NavigationItem[] };
-    if (!Array.isArray(parsed.navigation)) return [];
-    return parsed.navigation.filter((i) => i && i.label && i.url);
-  } catch {
-    return [];
-  }
+export default function Page() {
+  // The client component handles all data fetching and interactivity.
+  // It reads username and slug from useParams() internally.
+  return <SitePostContent />;
 }

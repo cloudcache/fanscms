@@ -2,6 +2,7 @@ package router
 
 import (
 	"log"
+	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -9,7 +10,8 @@ import (
 	"cms/pkg/manifest"
 )
 
-// manifestCache loads and caches manifest.json per tenant slug.
+// manifestCache loads and caches build manifest data per tenant slug.
+// It prefers manifest.v2.json and falls back to legacy manifest.json.
 type manifestCache struct {
 	mu         sync.RWMutex
 	entries    map[string]*manifestCacheEntry
@@ -20,6 +22,7 @@ type manifestCache struct {
 type manifestCacheEntry struct {
 	manifest  *manifest.Manifest
 	expiresAt time.Time
+	modTime   time.Time
 }
 
 func newManifestCache(publicRoot string, ttl time.Duration) *manifestCache {
@@ -30,24 +33,36 @@ func newManifestCache(publicRoot string, ttl time.Duration) *manifestCache {
 	}
 }
 
-// get returns the cached manifest for a tenant slug, reloading if expired.
+// get returns the cached manifest for a tenant slug, reloading if expired OR if
+// the on-disk manifest changed since it was cached (builds run in another process,
+// so a new build must not wait out the TTL before it is served).
 func (c *manifestCache) get(slug string) *manifest.Manifest {
 	c.mu.RLock()
 	e, ok := c.entries[slug]
-	if ok && time.Now().Before(e.expiresAt) {
-		c.mu.RUnlock()
-		return e.manifest
-	}
 	c.mu.RUnlock()
-
-	// Reload from disk
+	if ok && time.Now().Before(e.expiresAt) {
+		if mt, has := manifestFileModTime(filepath.Join(c.publicRoot, "@"+slug)); !has || !mt.After(e.modTime) {
+			return e.manifest
+		}
+	}
 	return c.reload(slug)
 }
 
-// reload reads manifest.json from disk and updates the cache.
+// manifestFileModTime returns the modification time of the manifest the router
+// would load (v2 preferred, legacy fallback).
+func manifestFileModTime(dir string) (time.Time, bool) {
+	for _, name := range []string{"manifest.v2.json", "manifest.json"} {
+		if info, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			return info.ModTime(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+// reload reads the current build manifest from disk and updates the cache.
 func (c *manifestCache) reload(slug string) *manifest.Manifest {
-	path := filepath.Join(c.publicRoot, "@"+slug, "manifest.json")
-	m, err := manifest.Load(path)
+	dir := filepath.Join(c.publicRoot, "@"+slug)
+	m, err := manifest.LoadFromDir(dir)
 	if err != nil {
 		log.Printf("[router] manifest load failed for %q: %v", slug, err)
 		// Cache the nil result briefly to avoid disk hammering
@@ -60,10 +75,12 @@ func (c *manifestCache) reload(slug string) *manifest.Manifest {
 		return nil
 	}
 
+	mt, _ := manifestFileModTime(dir)
 	c.mu.Lock()
 	c.entries[slug] = &manifestCacheEntry{
 		manifest:  m,
 		expiresAt: time.Now().Add(c.ttl),
+		modTime:   mt,
 	}
 	c.mu.Unlock()
 	return m

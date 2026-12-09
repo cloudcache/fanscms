@@ -131,6 +131,38 @@ func TestGetTenantPlan_WithPlanID_ReturnsPro(t *testing.T) {
 	}
 }
 
+func TestGetTenantPlan_ExpiredPlan_ReturnsFree(t *testing.T) {
+	db := setupTestDB(t)
+	proID := uint(2)
+	past := time.Now().Add(-24 * time.Hour)
+	db.Create(&testTenant{ID: 1, Plan: "pro", PlanID: &proID, PlanExpiresAt: &past, CreatorID: 100})
+
+	gate := NewGate(db)
+	plan, err := gate.GetTenantPlan(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if plan.Slug != "free" {
+		t.Errorf("expired pro plan should resolve to free, got %s", plan.Slug)
+	}
+}
+
+func TestGetTenantPlan_FuturePlan_ReturnsPro(t *testing.T) {
+	db := setupTestDB(t)
+	proID := uint(2)
+	future := time.Now().Add(24 * time.Hour)
+	db.Create(&testTenant{ID: 1, Plan: "pro", PlanID: &proID, PlanExpiresAt: &future, CreatorID: 100})
+
+	gate := NewGate(db)
+	plan, err := gate.GetTenantPlan(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if plan.Slug != "pro" {
+		t.Errorf("non-expired pro plan should stay pro, got %s", plan.Slug)
+	}
+}
+
 func TestCanUseFeature_FreeNoBranding(t *testing.T) {
 	db := setupTestDB(t)
 	db.Create(&testTenant{ID: 1, CreatorID: 100})

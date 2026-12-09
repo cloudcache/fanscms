@@ -6,7 +6,11 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
+	"strconv"
 	"strings"
+	"syscall"
+	"time"
 
 	"cms/internal/admin"
 	"cms/internal/audit"
@@ -14,26 +18,36 @@ import (
 	"cms/internal/block"
 	"cms/internal/build"
 	"cms/internal/caddy"
+	"cms/internal/collab"
 	"cms/internal/comment"
 	appconfig "cms/internal/config"
 	"cms/internal/content"
 	"cms/internal/creator"
+	"cms/internal/curation"
 	"cms/internal/importer"
 	"cms/internal/install"
 	"cms/internal/media"
+	"cms/internal/memberhook"
+	"cms/internal/migrate"
 	"cms/internal/moderation"
+	"cms/internal/newsletter"
+	"cms/internal/notify"
 	"cms/internal/payment"
 	"cms/internal/plangate"
 	"cms/internal/purchase"
 	"cms/internal/reaction"
 	"cms/internal/render"
+	"cms/internal/scheduler"
 	"cms/internal/siteconfig"
 	"cms/internal/subscription"
 	"cms/internal/taxonomy"
 	tmpl "cms/internal/template"
 	"cms/internal/tenant"
+	"cms/internal/tenant/gormtenant"
 	"cms/internal/user"
 	"cms/internal/wallet"
+	"cms/internal/workspace"
+	"cms/pkg/mailer"
 	"cms/pkg/middleware"
 	"cms/pkg/mq"
 	"cms/pkg/storage"
@@ -178,6 +192,21 @@ func main() {
 	if cfg.Database.DSN == "" {
 		log.Fatalf("Database DSN is empty! Set DB_DSN env var or configure database.dsn in config.yaml")
 	}
+	// Fail closed in production: internal service-to-service auth must not be optional.
+	// An empty internal_key / on_demand_ask_token disables the request guards on the
+	// /internal/* endpoints (paywall access-check, on-demand TLS issuance), leaving them
+	// unauthenticated. In debug mode they may be empty for local convenience.
+	if cfg.Server.Mode == "release" {
+		if strings.TrimSpace(cfg.Server.InternalKey) == "" {
+			log.Fatalf("server.internal_key is empty in release mode: /internal/router/access-check would be unauthenticated. Set server.internal_key (e.g. via ${INTERNAL_KEY}).")
+		}
+		if cfg.Caddy.OnDemandEnabled && strings.TrimSpace(cfg.Caddy.OnDemandAskToken) == "" {
+			log.Fatalf("caddy.on_demand_ask_token is empty in release mode while on-demand TLS is enabled: the on-demand-check endpoint would be unauthenticated. Set caddy.on_demand_ask_token.")
+		}
+		if len(strings.TrimSpace(cfg.JWT.Secret)) < 32 {
+			log.Fatalf("jwt.secret is too short for release mode (need >= 32 chars). Set a strong, rotated secret via ${JWT_SECRET}.")
+		}
+	}
 	if cfg.Caddy.OnDemandEnabled && strings.TrimSpace(cfg.Caddy.OnDemandAskURL) == "" {
 		baseAsk := fmt.Sprintf("http://%s/api/v1/internal/caddy/on-demand-check", cfg.Caddy.BackendAddr)
 		if token := strings.TrimSpace(cfg.Caddy.OnDemandAskToken); token != "" {
@@ -209,6 +238,31 @@ func main() {
 	sqlDB.SetMaxIdleConns(cfg.Database.MaxIdleConns)
 	sqlDB.SetConnMaxLifetime(cfg.Database.ConnMaxLifetime)
 
+	// Multi-tenant isolation plugin. Auto-injects tenant_id on tenant-scoped models
+	// (those implementing gormtenant.TenantScoped) when a tenant is present on the query
+	// context. Mode is set via TENANT_ISOLATION_MODE (off|observe|enforce); default is
+	// "observe" (logs, changes nothing) because enforcement first requires query sites to
+	// adopt db.WithContext(ctx) — see docs/reviews/08-plan-tenant-isolation.md.
+	if err := db.Use(gormtenant.New(gormtenant.ParseMode(os.Getenv("TENANT_ISOLATION_MODE")))); err != nil {
+		log.Fatalf("failed to register tenant isolation plugin: %v", err)
+	}
+
+	// Apply pending versioned migrations (report 12 §P0-6). Baselines an existing
+	// install on first run; applies new migrations in order thereafter. Fail-fast so
+	// the server never serves on a half-migrated schema.
+	migrationsDir := os.Getenv("CMS_MIGRATIONS_DIR")
+	if migrationsDir == "" {
+		migrationsDir = "migrations"
+	}
+	if err := migrate.Run(db, migrationsDir); err != nil {
+		log.Fatalf("migration failed: %v", err)
+	}
+
+	// Load admin-domain capability cache (finance/editor role gating — report 11 §A).
+	if err := middleware.InitAdminCapabilities(db); err != nil {
+		log.Printf("warning: failed to load admin capabilities (finance/editor gating may deny): %v", err)
+	}
+
 	// Init storage
 	localStorage := storage.NewLocalStorage(cfg.Storage.Local.BasePath, "/api/v1/media")
 
@@ -225,8 +279,40 @@ func main() {
 	markdownService := block.NewMarkdownService(db, cfg.ContentFile.BasePath, localStorage)
 	mediaService := media.NewMediaService(mediaRepo, localStorage, &cfg.Media)
 	taxonomyService := taxonomy.NewTaxonomyService(categoryRepo, tagRepo)
+	curationService := curation.NewService(curation.NewRepository(db))
 	commentService := comment.NewCommentService(commentRepo, &cfg.Comment)
 	reactionService := reaction.NewReactionService(reactionRepo, db)
+
+	// Transactional email (report 12 §P1). When SMTP is configured, wire the real
+	// mailer into auth (password reset) and collaborators; otherwise services keep
+	// their log-only fallback.
+	var mailSender mailer.Sender
+	if strings.EqualFold(strings.TrimSpace(cfg.Email.Provider), "resend") {
+		mailSender = mailer.NewResend(mailer.ResendConfig{
+			APIKey:   cfg.Email.ResendAPIKey,
+			From:     cfg.Email.From,
+			FromName: cfg.Email.FromName,
+			BaseURL:  cfg.Email.ResendBaseURL,
+		})
+	} else {
+		mailSender = mailer.NewSMTP(mailer.Config{
+			Host: cfg.Email.Host, Port: cfg.Email.Port,
+			Username: cfg.Email.Username, Password: cfg.Email.Password,
+			From: cfg.Email.From, FromName: cfg.Email.FromName, TLS: cfg.Email.TLS,
+		})
+	}
+	if mailSender.Enabled() {
+		authService.SetMailer(authMailer{m: mailSender})
+		log.Printf("[mail] mailer enabled (provider=%s)", cfg.Email.Provider)
+	} else {
+		log.Printf("[mail] mailer not configured — transactional email uses log fallback")
+	}
+	newsletterService := newsletter.NewService(db, mailSender, cfg.JWT.Secret, os.Getenv("FRONTEND_BASE_URL"))
+	newsletterHandler := newsletter.NewHandler(newsletterService, db)
+	memberhookService := memberhook.NewService(db)
+	memberhookHandler := memberhook.NewHandler(memberhookService, db)
+	newsletterService.SetEventEmitter(memberhookService)
+
 	// Platform payment gateways are configured by admin via /admin/configs (stored in site_configs table).
 	// No gateway credentials should be placed in config.yaml.
 	// GetPlatformGateway() reads dynamically from DB on each call.
@@ -260,6 +346,8 @@ func main() {
 
 	// Per-tenant filesystem manager
 	tenantFS := tenantfs.NewManager(cfg.TenantData.TenantDataRoot, cfg.Template.ThemesDir)
+	workspaceService := workspace.NewService(db, tenantFS)
+	tenantService.SetWorkspaceBootstrapper(workspaceService.BootstrapTenantTx)
 
 	// Derive cookie domain for cross-subdomain auth (e.g. ".example.com").
 	ssgCookieDomain := ""
@@ -305,20 +393,57 @@ func main() {
 		buildPublisher = build.NewBuildPublisher(db, nil)
 		log.Println("RabbitMQ not configured — build publisher in no-op mode")
 	}
+	buildPublisher.SetWorkspaceService(workspaceService)
 
 	// Init handlers
-	authHandler := auth.NewAuthHandler(authService)
+	frontendBase := strings.TrimSpace(os.Getenv("FRONTEND_BASE_URL"))
+	if frontendBase == "" {
+		frontendBase = strings.TrimSpace(cfg.Template.PlatformURL)
+	}
+	authHandler := auth.NewAuthHandler(authService, frontendBase)
 	userHandler := user.NewUserHandler(userService, cfg.Security.BcryptCost)
-	contentHandler := content.NewContentHandler(db, buildPublisher)
-	markdownHandler := block.NewMarkdownHandler(markdownService)
+	contentHandler := content.NewContentHandler(db, buildPublisher, markdownService, workspaceService)
+	markdownHandler := block.NewMarkdownHandler(markdownService, func(ctx context.Context, tenantID uint64, reason string, contentIDs []uint64, revisionID *uint64) {
+		if buildPublisher == nil {
+			return
+		}
+		opts := make([]build.BuildOption, 0, 3)
+		if len(contentIDs) > 0 {
+			opts = append(opts, build.WithContentIDs(contentIDs))
+		} else {
+			opts = append(opts, build.WithFullRebuild())
+		}
+		if revisionID != nil && *revisionID > 0 {
+			opts = append(opts,
+				build.WithWorkspaceRevision(*revisionID),
+				build.WithBuildInputMode(build.BuildInputModeOverlay),
+				build.WithFullRebuild(),
+			)
+		}
+		buildPublisher.PublishBuild(ctx, tenantID, reason, opts...)
+	}, workspaceService)
 	mediaHandler := media.NewMediaHandler(mediaService, tenantService)
 	taxonomyHandler := taxonomy.NewTaxonomyHandler(taxonomyService, tenantService)
+	curationHandler := curation.NewHandler(curationService, tenantService)
+	collabService := collab.NewService(
+		collab.NewRepository(db),
+		func(ctx context.Context, tid uint64) (bool, error) {
+			res, err := featureGate.CanUseFeature(ctx, tid, "collaborators")
+			if err != nil {
+				return false, err
+			}
+			return res.Allowed, nil
+		},
+		collabMailerOrNil(mailSender), // real SMTP when configured, else log fallback
+		os.Getenv("FRONTEND_BASE_URL"),
+	)
+	collabHandler := collab.NewHandler(collabService, tenantService)
 	commentHandler := comment.NewCommentHandler(commentService)
 	reactionHandler := reaction.NewReactionHandler(reactionService)
 	subscriptionHandler := subscription.NewHandler(subscriptionService, paymentRegistry)
 	renderHandler := render.NewRenderHandler(os.Getenv("INTERNAL_KEY"), db, ssgConfig)
 	themeManager := tmpl.NewThemeManager(cfg.Template.ThemesDir, cfg.Template.Theme)
-	themeHandler := tmpl.NewThemeHandler(themeManager, cfg.Template.ThemesDir, db, tenantFS)
+	themeHandler := tmpl.NewThemeHandler(themeManager, cfg.Template.ThemesDir, db, tenantFS, workspaceService)
 	auditHandler := audit.NewHandler(auditService)
 	siteConfigHandler := siteconfig.NewHandler(siteConfigService)
 	adminDashHandler := admin.NewAdminHandler(db)
@@ -327,6 +452,27 @@ func main() {
 	buildHandler := build.NewHandler(db, buildPublisher, cfg.Template.OutputDir)
 	webhookHandler := build.NewWebhookHandler(db, buildPublisher)
 	purchaseHandler := purchase.NewHandler(db)
+	workspaceHandler := workspace.NewHandler(db, workspaceService, func(ctx context.Context, tenantID uint64, revisionID uint64) (uint64, error) {
+		return buildPublisher.PublishBuild(
+			ctx,
+			tenantID,
+			"workspace_rollback",
+			build.WithWorkspaceRevision(revisionID),
+			build.WithBuildInputMode(build.BuildInputModeOverlay),
+			build.WithFullRebuild(),
+		)
+	})
+	workspaceHandler.SetPublishBuildTrigger(func(ctx context.Context, tenantID uint64, revisionID uint64) (uint64, error) {
+		return buildPublisher.PublishBuild(
+			ctx,
+			tenantID,
+			"workspace_publish",
+			build.WithWorkspaceRevision(revisionID),
+			build.WithBuildInputMode(build.BuildInputModeOverlay),
+			build.WithFullRebuild(),
+		)
+	})
+	workspaceHandler.SetPreviewJWTSecret(cfg.JWT.Secret)
 
 	// Wallet (灵 / Ling) system
 	walletService := wallet.NewService(db)
@@ -337,27 +483,66 @@ func main() {
 
 	// Install recharge webhook hook on subscription service.
 	subscriptionService.SetRechargeProcessor(&rechargeWebhookAdapter{rs: rechargeService})
+	// Credit creator earnings for fiat (gateway) sales — the Ling path credits at
+	// purchase time; the fiat webhook path must credit on activation (J1).
+	subscriptionService.SetEarningsCreditor(walletService)
+	subscriptionService.SetEarningsReverser(walletService)
 
 	// Wire wallet service into purchase and tenant handlers (P3: ling deduction).
 	purchaseHandler.SetWalletService(walletService)
+	purchaseHandler.SetPaymentRegistry(paymentRegistry)
+	purchaseHandler.SetGate(featureGate)
 
 	// Creator system
 	creatorService := creator.NewCreatorService(db, tenantFS)
-	creatorHandler := creator.NewCreatorHandler(creatorService, contentService, markdownService, db, buildPublisher)
+	creatorHandler := creator.NewCreatorHandler(creatorService, contentService, markdownService, db, buildPublisher, workspaceService)
 	importService := importer.NewService(db, tenantService, buildPublisher, "./storage/imports", cfg.ContentFile.BasePath)
+	importService.SetTenantFS(tenantFS)
+	importService.SetWorkspaceService(workspaceService)
+	builderConfigPath := os.Getenv("CMS_BUILDER_CONFIG")
+	if strings.TrimSpace(builderConfigPath) == "" {
+		builderConfigPath = "config/builder.yaml"
+	}
+	if builderCfg, buildCfgErr := build.LoadBuilderConfig(builderConfigPath); buildCfgErr == nil && builderCfg != nil {
+		importService.SetBuilderHugoConfig(builderCfg.Build.Hugo)
+	} else if buildCfgErr != nil {
+		log.Printf("WARNING: failed to load builder config for importer capability checks: %v", buildCfgErr)
+	}
 	importHandler := importer.NewHandler(importService)
 
 	// Tenant / sub-site system
 	// Pass nil for caddy manager — cms-router now handles all tenant routing.
 	// Tenant handler's caddy operations (AddDomainBinding, RemoveDomain, etc.) will be silently skipped.
-	tenantHandler := tenant.NewHandler(tenantService, db, cfg.Template.ThemesDir, cfg.Server.PlatformDomain, markdownService, buildPublisher, featureGate, nil, tenantFS)
+	tenantHandler := tenant.NewHandler(tenantService, db, cfg.Template.ThemesDir, cfg.Server.PlatformDomain, markdownService, buildPublisher, featureGate, nil, tenantFS, workspaceService)
+	memberNotifier := notify.New(db, mailSender, os.Getenv("FRONTEND_BASE_URL"))
+	subscriptionService.SetMemberNotifier(memberNotifier)
+	tenantHandler.SetMemberNotifier(memberNotifier)
+	tenantHandler.SetMemberEventEmitter(memberhookService)
+	subscriptionService.SetMemberEventEmitter(memberhookService)
+	walletService.SetVisitorRenewalNotifier(memberNotifier)
 	tenantHandler.SetWalletService(walletService)
+	tenantHandler.SetPaymentRegistry(paymentRegistry)
 
 	// Setup Gin
 	if cfg.Server.Mode == "release" {
 		gin.SetMode(gin.ReleaseMode)
 	}
 	r := gin.New()
+	// Only honor X-Forwarded-For from known proxies. Gin's default trusts every
+	// proxy, which lets any client spoof its source IP and bypass the IP rate
+	// limiter / poison audit logs. Override with TRUSTED_PROXIES (comma-separated
+	// IPs/CIDRs; "none" disables forwarding trust). Defaults to loopback + RFC1918.
+	trustedProxies := []string{"127.0.0.1", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"}
+	if v, ok := os.LookupEnv("TRUSTED_PROXIES"); ok {
+		if t := strings.TrimSpace(v); t == "" || strings.EqualFold(t, "none") {
+			trustedProxies = nil
+		} else {
+			trustedProxies = strings.Split(t, ",")
+		}
+	}
+	if err := r.SetTrustedProxies(trustedProxies); err != nil {
+		log.Fatalf("invalid TRUSTED_PROXIES: %v", err)
+	}
 
 	// Register custom validators
 	if v, ok := binding.Validator.Engine().(*validator.Validate); ok {
@@ -370,6 +555,7 @@ func main() {
 	r.Use(middleware.RequestID())
 	r.Use(middleware.Logger())
 	r.Use(middleware.CORS())
+	workspaceHandler.RegisterPreviewSiteRoutes(r)
 
 	// Return JSON for unmatched routes instead of plain text
 	r.NoRoute(func(c *gin.Context) {
@@ -387,25 +573,45 @@ func main() {
 	// Authenticated group
 	authedGroup := v1.Group("")
 	authedGroup.Use(middleware.Auth(cfg.JWT.Secret))
+	authedGroup.Use(middleware.RequireActiveUser(db))
 
 	// Admin group
 	adminGroup := v1.Group("/admin")
 	adminGroup.Use(middleware.Auth(cfg.JWT.Secret))
+	adminGroup.Use(middleware.RequireActiveUser(db))
+	// Audit every admin mutation (report 12 §P0-4).
+	adminGroup.Use(auditService.Middleware())
 
 	// Creator group (creator, editor, admin, super_admin)
 	creatorGroup := v1.Group("/creator")
 	creatorGroup.Use(middleware.Auth(cfg.JWT.Secret))
-	creatorGroup.Use(middleware.RequireCreator())
+	creatorGroup.Use(middleware.RequireActiveUser(db))
+	// Gate + active-tenant resolution. Allows site owners, platform creator+ roles,
+	// and active collaborators (tenant_members via X-Tenant-ID). Resolves the
+	// effective tenant + per-tenant role into context and (for collaborators)
+	// overrides the request role to the membership role. Replaces RequireCreator.
+	// See internal/collab/middleware.go and docs/reviews/11-...md §B.
+	creatorGroup.Use(collab.CreatorAccess(db))
+	// Hard-gate creator mutations behind email verification (report 12 §P1). Reads
+	// pass so the dashboard + verify prompt load; mutations require a verified email.
+	creatorGroup.Use(middleware.RequireVerifiedEmail(db))
 
 	// Register routes via each handler's RegisterRoutes
 	authHandler.RegisterRoutes(v1, cfg.JWT.Secret)
 	userHandler.RegisterRoutes(authedGroup, publicGroup)
+	// Members may explicitly opt in to becoming a creator (creates their site).
+	authedGroup.POST("/users/me/become-creator", middleware.RequireRole("member"), authHandler.BecomeCreatorHandler)
 	contentHandler.RegisterRoutes(adminGroup, publicGroup)
 	markdownHandler.RegisterRoutes(adminGroup, publicGroup)
 	mediaHandler.RegisterRoutes(authedGroup, publicGroup)
 	taxonomyHandler.RegisterPublicRoutes(publicGroup)
 	taxonomyHandler.RegisterAdminRoutes(adminGroup)
 	taxonomyHandler.RegisterCreatorRoutes(creatorGroup)
+	curationHandler.RegisterCreatorRoutes(creatorGroup, tenantHandler.RequireCapability)
+	curationHandler.RegisterAdminRoutes(adminGroup)
+	collabHandler.RegisterCreatorRoutes(creatorGroup, tenantHandler.RequireCapability)
+	collabHandler.RegisterPublicRoutes(publicGroup)
+	collabHandler.RegisterAuthedRoutes(authedGroup)
 	commentHandler.RegisterPublicRoutes(publicGroup)
 	commentHandler.RegisterAdminRoutes(adminGroup)
 	reactionHandler.RegisterRoutes(authedGroup)
@@ -418,8 +624,11 @@ func main() {
 	creatorHandler.RegisterRoutes(authedGroup, creatorGroup, adminGroup)
 	importHandler.RegisterRoutes(creatorGroup, tenantHandler.RequireCapability)
 	buildHandler.RegisterRoutes(creatorGroup, adminGroup)
+	workspaceHandler.RegisterRoutes(creatorGroup, adminGroup)
 	webhookHandler.RegisterRoutes(publicGroup)
 	tenantHandler.RegisterRoutes(creatorGroup, publicGroup, adminGroup, authedGroup)
+	newsletterHandler.RegisterRoutes(creatorGroup, publicGroup)
+	memberhookHandler.RegisterRoutes(creatorGroup)
 	purchaseHandler.RegisterRoutes(creatorGroup, authedGroup, publicGroup)
 	walletHandler.RegisterRoutes(authedGroup, creatorGroup, adminGroup)
 	walletHandler.RegisterWithdrawalRoutes(creatorGroup, adminGroup)
@@ -429,6 +638,10 @@ func main() {
 	// Internal routes (no auth, uses internal key)
 	internal := v1.Group("/internal")
 	{
+		// /build and /cache-purge already fail closed inside the handler via
+		// verifyInternalKey (empty or mismatched X-Internal-Key → 401); see
+		// render/builder.go. Report 12 §P0-5 flagged these as unguarded — verified
+		// they are guarded in-handler, so no middleware is needed here.
 		internal.POST("/build", renderHandler.TriggerBuild)
 		internal.POST("/cache-purge", renderHandler.CachePurge)
 		internal.GET("/caddy/on-demand-check", func(c *gin.Context) {
@@ -458,7 +671,8 @@ func main() {
 
 		// Router access-check: determines if a visitor can see full (vs blur) content.
 		// Called by cms-router for protected pages.
-		// GET /api/v1/internal/router/access-check?tenant_id=X&content_id=Y
+		// Contract-only input:
+		//   GET /api/v1/internal/router/access-check?tenant_id=X&route_path=/posts/hello/&rule_id=route-...
 		// Headers: Authorization: Bearer {visitor_token}, X-Internal-Key: {key}
 		internal.GET("/router/access-check", func(c *gin.Context) {
 			// 1. Validate internal key
@@ -472,19 +686,37 @@ func main() {
 
 			// 2. Parse parameters
 			tenantIDStr := c.Query("tenant_id")
-			contentIDStr := c.Query("content_id")
-			if tenantIDStr == "" || contentIDStr == "" {
-				c.JSON(http.StatusBadRequest, gin.H{"allowed": false, "reason": "missing tenant_id or content_id"})
+			routePath := strings.TrimSpace(c.Query("route_path"))
+			ruleID := strings.TrimSpace(c.Query("rule_id"))
+			if tenantIDStr == "" {
+				c.JSON(http.StatusBadRequest, gin.H{"allowed": false, "reason": "missing tenant_id"})
 				return
 			}
 
-			var tenantID, contentID uint64
+			var tenantID uint64
 			if _, err := fmt.Sscanf(tenantIDStr, "%d", &tenantID); err != nil {
 				c.JSON(http.StatusBadRequest, gin.H{"allowed": false, "reason": "invalid tenant_id"})
 				return
 			}
-			if _, err := fmt.Sscanf(contentIDStr, "%d", &contentID); err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"allowed": false, "reason": "invalid content_id"})
+
+			if routePath == "" && ruleID == "" {
+				c.JSON(http.StatusBadRequest, gin.H{"allowed": false, "reason": "missing route locator"})
+				return
+			}
+
+			rule, ruleErr := resolveAccessRuleFromBuildOutput(db, cfg.Caddy.PublicRoot, tenantID, routePath, ruleID)
+			if ruleErr != nil && !os.IsNotExist(ruleErr) {
+				log.Printf("router access-check: load access rules failed tenant=%d route=%q rule=%q err=%v", tenantID, routePath, ruleID, ruleErr)
+			}
+			contentID := uint64(0)
+			hasContentID := false
+			if rule != nil && rule.ContentID > 0 {
+				contentID = rule.ContentID
+				hasContentID = true
+			}
+			ruleMode := accessRuleMode(rule)
+			if accessRuleAllowsAnonymous(rule) {
+				c.JSON(http.StatusOK, gin.H{"allowed": true, "reason": "public_rule"})
 				return
 			}
 
@@ -521,49 +753,52 @@ func main() {
 				return
 			}
 
-			// 6. One-time purchase check: if content has paid_once blocks
-			hasPaidOnce := c.Query("has_paid_once") == "true"
-			if hasPaidOnce {
-				var purchaseCount int64
-				db.Raw(`
-					SELECT COUNT(*) FROM content_purchases
-					WHERE tenant_id = ? AND content_id = ? AND user_id = ? AND status = 'completed'
-				`, tenantID, contentID, userID).Scan(&purchaseCount)
-				if purchaseCount > 0 {
-					c.JSON(http.StatusOK, gin.H{"allowed": true, "reason": "purchased"})
+			// 5.1 Explicit access-rule modes that do not require subscription checks.
+			switch ruleMode {
+			case "login_required":
+				if rule == nil || len(rule.Blocks) == 0 {
+					c.JSON(http.StatusOK, gin.H{"allowed": true, "reason": "login_required"})
 					return
 				}
 			}
 
-			// 7. Subscription + tier check
-			requiredTierStr := c.DefaultQuery("required_tier", "0")
-			var requiredTier uint64
-			fmt.Sscanf(requiredTierStr, "%d", &requiredTier)
-
-			if requiredTier == 0 {
-				// Generic subscription: any active subscription grants access
-				var activeCount int64
-				db.Raw(`
-					SELECT COUNT(*) FROM visitor_subscriptions
-					WHERE tenant_id = ? AND user_id = ? AND status = 'active'
-					  AND (expires_at IS NULL OR expires_at > NOW())
-				`, tenantID, userID).Scan(&activeCount)
-				if activeCount > 0 {
-					c.JSON(http.StatusOK, gin.H{"allowed": true, "reason": "active_subscription"})
-					return
+			snapshot := userAccessSnapshot{}
+			if rule != nil {
+				if hasContentID && (rule.PageAccess.SupportsPaidOnce || len(rule.Blocks) > 0 || ruleMode == "paid_once") {
+					var purchaseCount int64
+					db.Raw(`
+						SELECT COUNT(*) FROM content_purchases
+						WHERE tenant_id = ? AND content_id = ? AND user_id = ? AND status = 'completed'
+					`, tenantID, contentID, userID).Scan(&purchaseCount)
+					snapshot.HasPurchase = purchaseCount > 0
 				}
-			} else {
-				// Tier check: visitor's plan tier_level must >= required_tier
-				var qualifiedCount int64
-				db.Raw(`
-					SELECT COUNT(*) FROM visitor_subscriptions vs
-					JOIN visitor_plans vp ON vp.id = vs.plan_id
-					WHERE vs.tenant_id = ? AND vs.user_id = ? AND vs.status = 'active'
-					  AND (vs.expires_at IS NULL OR vs.expires_at > NOW())
-					  AND vp.tier_level >= ?
-				`, tenantID, userID, requiredTier).Scan(&qualifiedCount)
-				if qualifiedCount > 0 {
-					c.JSON(http.StatusOK, gin.H{"allowed": true, "reason": "tier_qualified"})
+				if ruleMode == "subscription_required" || ruleMode == "tier_required" || ruleMode == "mixed_blocks" || len(rule.Blocks) > 0 {
+					type subscriptionRow struct {
+						PlanID    uint64 `gorm:"column:plan_id"`
+						TierLevel uint   `gorm:"column:tier_level"`
+					}
+					var subscriptionRows []subscriptionRow
+					db.Raw(`
+						SELECT
+							vs.plan_id AS plan_id,
+							COALESCE(vp.tier_level, 0) AS tier_level
+						FROM visitor_subscriptions vs
+						LEFT JOIN visitor_plans vp ON vp.id = vs.plan_id
+						WHERE vs.tenant_id = ? AND vs.user_id = ?
+						  AND vs.status IN ('active','trialing','grace_period','past_due')
+						  AND (vs.status IN ('grace_period','past_due') OR vs.expires_at IS NULL OR vs.expires_at > NOW())
+					`, tenantID, userID).Scan(&subscriptionRows)
+					snapshot.ActivePlanIDs = make(map[uint64]struct{}, len(subscriptionRows))
+					for _, row := range subscriptionRows {
+						snapshot.HasActiveSubscription = true
+						snapshot.ActivePlanIDs[row.PlanID] = struct{}{}
+						if row.TierLevel > snapshot.MaxTierLevel {
+							snapshot.MaxTierLevel = row.TierLevel
+						}
+					}
+				}
+				if decision := decideAccessFromRule(rule, snapshot); decision.Handled {
+					c.JSON(http.StatusOK, gin.H{"allowed": decision.Allowed, "reason": decision.Reason})
 					return
 				}
 			}
@@ -572,16 +807,88 @@ func main() {
 		})
 	}
 
+	// Background scheduler — periodic sweeps (plan expiry, etc.). report 12 §P0-1.
+	// Shares the signal context so a graceful shutdown also stops the sweeps.
+	signalCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stopSignals()
+
+	sched := scheduler.New(db)
+	sched.Register("downgrade_expired_plans", time.Hour, scheduler.DowngradeExpiredPlans(db))
+	sched.Register("expire_visitor_subscriptions", 15*time.Minute, scheduler.ExpireVisitorSubscriptions(db))
+	sched.Register("cleanup_abandoned_orders", time.Hour, scheduler.CleanupAbandonedOrders(db, 24*time.Hour))
+	sched.Register("erase_deactivated_accounts", 6*time.Hour, scheduler.EraseDeactivatedAccounts(db, 30*24*time.Hour))
+	// Content lifecycle sweeps: publish due scheduled articles and archive expired
+	// ones, rebuilding the affected tenant so the change reaches the live site.
+	enqueueBuild := func(ctx context.Context, tenantID uint64) error {
+		if buildPublisher == nil {
+			return nil
+		}
+		_, err := buildPublisher.PublishBuild(ctx, tenantID, "scheduled_publish", build.WithFullRebuild())
+		return err
+	}
+	enqueueExpire := func(ctx context.Context, tenantID uint64) error {
+		if buildPublisher == nil {
+			return nil
+		}
+		_, err := buildPublisher.PublishBuild(ctx, tenantID, "content_expired", build.WithFullRebuild())
+		return err
+	}
+	sched.Register("publish_scheduled_content", time.Minute, scheduler.PublishScheduledContents(db, enqueueBuild))
+	sched.Register("renew_visitor_subscriptions", time.Hour, func(ctx context.Context) (int, error) {
+		return walletService.RenewDueVisitorSubscriptions(ctx)
+	})
+	sched.Register("visitor_renewal_reminders", 6*time.Hour, func(ctx context.Context) (int, error) {
+		return walletService.SendVisitorRenewalReminders(ctx)
+	})
+	sched.Register("newsletter_send", time.Minute, newsletterService.SendQueued)
+	sched.Register("member_webhook_retry", time.Minute, memberhookService.RetryPending)
+	webhookRetentionDays := 30
+	if v := strings.TrimSpace(os.Getenv("WEBHOOK_DELIVERY_RETENTION_DAYS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			webhookRetentionDays = n
+		}
+	}
+	sched.Register("member_webhook_cleanup", 6*time.Hour, func(ctx context.Context) (int, error) {
+		return memberhookService.CleanupDeliveries(ctx, time.Now().AddDate(0, 0, -webhookRetentionDays))
+	})
+	sched.Register("expire_published_content", 10*time.Minute, scheduler.ExpirePublishedContents(db, enqueueExpire))
+	if buildPublisher != nil {
+		// Re-enqueue builds that failed to reach MQ (or whose prefetch failed) so a
+		// transient outage does not leave published content missing from the site.
+		sched.Register("retry_mq_failed_builds", time.Minute, func(ctx context.Context) (int, error) {
+			return buildPublisher.RequeueMQFailed(ctx, 20)
+		})
+	}
+	sched.Start(signalCtx)
+
 	// Health check
 	r.GET("/health", func(c *gin.Context) {
 		c.JSON(200, gin.H{"status": "ok"})
 	})
 
 	addr := fmt.Sprintf(":%d", cfg.Server.Port)
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           r,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+
+	// Drain in-flight requests on SIGINT/SIGTERM instead of dropping connections.
+	go func() {
+		<-signalCtx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			log.Printf("[server] graceful shutdown failed: %v", err)
+		}
+	}()
+
 	log.Printf("CMS server starting on %s", addr)
-	if err := r.Run(addr); err != nil {
+	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("server failed: %v", err)
 	}
+	log.Printf("[server] stopped")
 }
 
 // rechargeWebhookAdapter bridges wallet.RechargeService → subscription.RechargeProcessor
@@ -590,11 +897,17 @@ type rechargeWebhookAdapter struct {
 	rs *wallet.RechargeService
 }
 
+func (a *rechargeWebhookAdapter) HandleRechargeRefundWebhook(ctx context.Context, orderNo string) (bool, error) {
+	return a.rs.HandleRechargeRefundWebhookData(ctx, orderNo)
+}
+
 func (a *rechargeWebhookAdapter) HandleRechargeWebhook(ctx context.Context, payload *subscription.PaymentWebhookPayload) (bool, error) {
 	return a.rs.HandleRechargeWebhookData(ctx, wallet.WebhookPayload{
-		OrderNo: payload.OrderNo,
-		TradeNo: payload.TradeNo,
-		Status:  payload.Status,
-		PaidAt:  payload.PaidAt,
+		OrderNo:     payload.OrderNo,
+		TradeNo:     payload.TradeNo,
+		Status:      payload.Status,
+		PaidAt:      payload.PaidAt,
+		AmountMinor: payload.AmountMinor,
+		Currency:    payload.Currency,
 	})
 }

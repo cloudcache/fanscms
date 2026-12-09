@@ -48,6 +48,9 @@ var tierRank = map[string]int{
 // ReadMarkdownFile reads raw markdown content from disk.
 func ReadMarkdownFile(basePath, filePath string) (string, error) {
 	full := filepath.Join(basePath, filePath)
+	if !pathUnder(basePath, full) {
+		return "", fmt.Errorf("invalid markdown path")
+	}
 	data, err := os.ReadFile(full)
 	if err != nil {
 		return "", fmt.Errorf("read markdown file: %w", err)
@@ -58,6 +61,9 @@ func ReadMarkdownFile(basePath, filePath string) (string, error) {
 // WriteMarkdownFile writes raw markdown content to disk.
 func WriteMarkdownFile(basePath, filePath string, content string) error {
 	full := filepath.Join(basePath, filePath)
+	if !pathUnder(basePath, full) {
+		return fmt.Errorf("invalid markdown path")
+	}
 	dir := filepath.Dir(full)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return fmt.Errorf("create markdown file directory: %w", err)
@@ -312,4 +318,21 @@ func parseTTLDays(ttl string) int {
 		return n
 	}
 	return 0
+}
+
+// pathUnder reports whether target resolves inside base.
+func pathUnder(base, target string) bool {
+	absBase, err := filepath.Abs(base)
+	if err != nil {
+		return false
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absBase, absTarget)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }

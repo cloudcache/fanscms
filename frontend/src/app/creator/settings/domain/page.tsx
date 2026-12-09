@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { api } from '@/lib/api';
-import type { Tenant, TenantDomain, CreatorPlanInfo, ApiResponse } from '@/types';
+import type { Tenant, TenantDomain, CreatorPermissions, ApiResponse } from '@/types';
 import { Loader2, Plus, Trash2, RefreshCw, CheckCircle2, Clock, AlertCircle, Globe } from 'lucide-react';
 
 const STATUS_CONFIG: Record<string, { icon: typeof CheckCircle2; color: string; label: string }> = {
@@ -29,17 +29,17 @@ export default function DomainSettingsPage() {
 
   async function loadData() {
     try {
-      const [siteRes, domainRes, planRes] = await Promise.all([
+      const [siteRes, domainRes, permRes] = await Promise.all([
         api.creatorGetSite() as Promise<ApiResponse<Tenant>>,
         api.creatorGetDomains() as Promise<ApiResponse<TenantDomain[]>>,
-        api.creatorGetPlan().catch(() => null) as Promise<ApiResponse<CreatorPlanInfo> | null>,
+        api.creatorGetPermissions(true, false).catch(() => null) as Promise<ApiResponse<CreatorPermissions> | null>,
       ]);
       setSite(siteRes.data);
       setDomains(domainRes.data || []);
-      if (planRes?.data) {
-        const features = planRes.data.features;
-        setDomainQuota(features?.custom_domains ?? 0);
-        setPlanName(planRes.data.plan?.name ?? '');
+      if (permRes?.data) {
+        const domainRule = permRes.data.quota?.custom_domains;
+        setDomainQuota(domainRule?.limit ?? 0);
+        setPlanName(permRes.data.plan?.name ?? '');
       }
     } catch {
       setMessage('加载失败');

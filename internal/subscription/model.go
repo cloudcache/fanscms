@@ -8,7 +8,7 @@ type SubscriptionProduct struct {
 	Name         string    `gorm:"type:varchar(255)" json:"name"`
 	Description  *string   `gorm:"type:text" json:"description,omitempty"`
 	Type         string    `gorm:"type:varchar(20)" json:"type"` // one_time | recurring
-	Price        float64   `gorm:"type:decimal(10,2)" json:"price"`
+	Price        int64     `json:"price"` // minor units (cents/分)
 	Currency     string    `gorm:"type:varchar(8);default:CNY" json:"currency"`
 	DurationDays *uint     `json:"duration_days,omitempty"`
 	BillingCycle *string   `gorm:"type:varchar(20)" json:"billing_cycle,omitempty"` // monthly|quarterly|yearly
@@ -27,7 +27,7 @@ type Order struct {
 	UserID         uint64     `json:"-"`
 	TenantID       *uint64    `json:"tenant_id,omitempty"`
 	ProductID      uint       `json:"product_id"`
-	Amount         float64    `gorm:"type:decimal(10,2)" json:"amount"`
+	Amount         int64      `json:"amount"` // minor units (cents/分)
 	Currency       string     `gorm:"type:varchar(8);default:CNY" json:"currency"`
 	Status         string     `gorm:"type:varchar(20);default:pending" json:"status"`
 	PaymentChannel *string    `gorm:"type:varchar(64)" json:"payment_channel,omitempty"`

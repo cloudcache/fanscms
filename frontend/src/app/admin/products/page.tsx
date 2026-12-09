@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { api } from '@/lib/api';
+import { centsToYuan, yuanToCents } from '@/lib/money';
 import type { SubscriptionProduct, ApiResponse } from '@/types';
 import { Plus, X, Pencil, ToggleLeft, ToggleRight, Package } from 'lucide-react';
 
@@ -79,7 +80,7 @@ function ProductModal({
         name: product.name,
         description: product.description || '',
         type: product.type,
-        price: product.price,
+        price: centsToYuan(product.price),
         currency: product.currency,
         duration_days: product.duration_days || 30,
         billing_cycle: product.billing_cycle || 'monthly',
@@ -97,7 +98,7 @@ function ProductModal({
     e.preventDefault();
     setSaving(true);
     try {
-      await onSave(form, product?.id);
+      await onSave({ ...form, price: yuanToCents(form.price) }, product?.id);
       onClose();
     } catch (err) {
       console.error('Failed to save product:', err);
@@ -404,7 +405,7 @@ export default function ProductsPage() {
 
               <div className="flex items-baseline gap-1">
                 <span className="text-xl font-bold text-text">
-                  {CURRENCY_SYMBOLS[product.currency] || ''}{product.price}
+                  {CURRENCY_SYMBOLS[product.currency] || ""}{centsToYuan(product.price)}
                 </span>
                 <span className="text-xs text-text-muted">{product.currency}</span>
               </div>

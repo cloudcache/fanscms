@@ -1,8 +1,10 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { api } from '@/lib/api';
-import type { CreatorPlan, CreatorPlanInfo, PlanFeatures, ApiResponse } from '@/types';
+import { centsToYuan } from '@/lib/money';
+import type { CreatorPlan, CreatorPlanInfo, Order, PlanFeatures, ApiResponse } from '@/types';
 import { Loader2, Check, X, Crown, AlertCircle } from 'lucide-react';
 
 // ── helpers ──────────────────────────────────────────────────────────
@@ -14,9 +16,9 @@ function parseFeatures(plan: CreatorPlan): PlanFeatures {
   return plan.features as PlanFeatures;
 }
 
-function formatPrice(price: number, currency: string, cycle: string): string {
+function formatPrice(priceCents: number, currency: string, cycle: string): string {
   const sym = currency === 'CNY' ? '¥' : currency;
-  if (price === 0) return '免费';
+  if (priceCents === 0) return '免费';
   const cycleMap: Record<string, string> = {
     monthly: '/月',
     quarterly: '/季',
@@ -24,7 +26,7 @@ function formatPrice(price: number, currency: string, cycle: string): string {
     lifetime: ' 终身',
     free: '',
   };
-  return `${sym}${price}${cycleMap[cycle] ?? ''}`;
+  return `${sym}${centsToYuan(priceCents)}${cycleMap[cycle] ?? ''}`;
 }
 
 function formatQuota(value: number, unit?: string): string {
@@ -35,14 +37,14 @@ function formatQuota(value: number, unit?: string): string {
 
 const NUMERIC_FEATURES: { key: keyof PlanFeatures; label: string; unit?: string }[] = [
   { key: 'storage_mb', label: '存储空间', unit: 'MB' },
-  { key: 'custom_domains', label: '自定义域名', unit: '个' },
-  { key: 'visitor_plans', label: '访客订阅方案', unit: '个' },
+  { key: 'custom_domains', label: '域名绑定', unit: '个' },
+  { key: 'visitor_plans', label: '订阅计划', unit: '个' },
   { key: 'custom_pages', label: '自定义页面', unit: '个' },
   { key: 'collaborators', label: '协作者', unit: '人' },
 ];
 
 const BOOLEAN_FEATURES: { key: keyof PlanFeatures; label: string }[] = [
-  { key: 'custom_payment', label: '自定义支付' },
+  { key: 'custom_payment', label: '自定义收款' },
   { key: 'custom_ads', label: '自定义广告' },
   { key: 'custom_branding', label: '自定义品牌' },
   { key: 'paid_themes', label: '付费主题' },
@@ -53,8 +55,8 @@ const BOOLEAN_FEATURES: { key: keyof PlanFeatures; label: string }[] = [
 // usage key → feature key mapping
 const USAGE_KEYS: { usageKey: string; featureKey: keyof PlanFeatures; label: string; unit: string }[] = [
   { usageKey: 'storage_mb', featureKey: 'storage_mb', label: '存储空间', unit: 'MB' },
-  { usageKey: 'custom_domains', featureKey: 'custom_domains', label: '自定义域名', unit: '个' },
-  { usageKey: 'visitor_plans', featureKey: 'visitor_plans', label: '访客订阅方案', unit: '个' },
+  { usageKey: 'custom_domains', featureKey: 'custom_domains', label: '域名绑定', unit: '个' },
+  { usageKey: 'visitor_plans', featureKey: 'visitor_plans', label: '订阅计划', unit: '个' },
   { usageKey: 'custom_pages', featureKey: 'custom_pages', label: '自定义页面', unit: '个' },
 ];
 
@@ -87,14 +89,68 @@ function UsageBar({ used, total, label, unit }: { used: number; total: number; l
 // ── main page ───────────────────────────────────────────────────────
 
 export default function BillingSettingsPage() {
+  const searchParams = useSearchParams();
   const [planInfo, setPlanInfo] = useState<CreatorPlanInfo | null>(null);
   const [allPlans, setAllPlans] = useState<CreatorPlan[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+  const [upgradingPlanId, setUpgradingPlanId] = useState<number | null>(null);
 
   useEffect(() => {
     loadData();
   }, []);
+
+  useEffect(() => {
+    const orderNo = searchParams.get('order_no');
+    if (!orderNo) return;
+
+    let active = true;
+    const timer = setInterval(async () => {
+      try {
+        const res = await api.getOrder(orderNo);
+        if (!active) return;
+        const order = res.data as Order;
+        if (order?.status === 'paid') {
+          setMessage('支付成功，套餐已升级');
+          clearInterval(timer);
+          void loadData();
+        } else if (order?.status === 'failed' || order?.status === 'cancelled') {
+          setMessage('支付未完成，请重新发起升级');
+          clearInterval(timer);
+        } else {
+          setMessage('订单处理中，支付完成后会自动刷新套餐状态');
+        }
+      } catch {
+        // keep polling quietly
+      }
+    }, 2500);
+
+    void (async () => {
+      try {
+        const res = await api.getOrder(orderNo);
+        if (!active) return;
+        const order = res.data as Order;
+        if (order?.status === 'paid') {
+          setMessage('支付成功，套餐已升级');
+          clearInterval(timer);
+          await loadData();
+        } else if (order?.status === 'failed' || order?.status === 'cancelled') {
+          setMessage('支付未完成，请重新发起升级');
+          clearInterval(timer);
+        } else {
+          setMessage('订单处理中，支付完成后会自动刷新套餐状态');
+        }
+      } catch {
+        // ignore
+      }
+    })();
+
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [searchParams]);
 
   async function loadData() {
     try {
@@ -112,6 +168,29 @@ export default function BillingSettingsPage() {
       setError('加载套餐信息失败');
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleUpgrade(plan: CreatorPlan) {
+    try {
+      setUpgradingPlanId(plan.id);
+      setMessage('');
+      const returnUrl = typeof window !== 'undefined'
+        ? `${window.location.origin}/creator/settings/billing`
+        : '/creator/settings/billing';
+      const res = await api.creatorUpgradePlan(plan.id, returnUrl);
+      const data = res.data as { checkout_url?: string; message?: string };
+      if (data?.checkout_url) {
+        window.location.href = data.checkout_url;
+        return;
+      }
+      await loadData();
+      setMessage(data?.message || '套餐已升级');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '发起升级失败';
+      setMessage(msg);
+    } finally {
+      setUpgradingPlanId(null);
     }
   }
 
@@ -139,8 +218,17 @@ export default function BillingSettingsPage() {
 
   return (
     <div className="max-w-5xl">
-      <h1 className="text-2xl font-bold text-text mb-2">套餐管理</h1>
-      <p className="text-sm text-text-muted mb-6">管理你的套餐、查看用量和升级</p>
+      <h1 className="text-2xl font-bold text-text mb-2">认证与能力</h1>
+      <p className="text-sm text-text-muted mb-6">普通创作者可以发布内容并使用子域名；认证创作者可以使用域名绑定、订阅计划、内容变现和自定义收款。</p>
+
+      {message && (
+        <div className={`mb-4 px-4 py-2 rounded-lg text-sm flex items-center gap-2 ${
+          message.includes('失败') || message.includes('未完成') ? 'bg-amber-50 text-amber-700' : 'bg-green-50 text-green-700'
+        }`}>
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          {message}
+        </div>
+      )}
 
       {/* ── Current plan card ── */}
       <div className="bg-white rounded-xl border border-border p-6 mb-8">
@@ -208,7 +296,7 @@ export default function BillingSettingsPage() {
       </div>
 
       {/* ── All plans grid ── */}
-      <h2 className="text-lg font-bold text-text mb-4">全部套餐</h2>
+      <h2 className="text-lg font-bold text-text mb-4">创作者身份</h2>
       <div
         className="grid gap-5 mb-8"
         style={{ gridTemplateColumns: `repeat(${Math.min(allPlans.length, 4)}, minmax(0, 1fr))` }}
@@ -286,16 +374,15 @@ export default function BillingSettingsPage() {
                 </button>
               ) : (
                 <button
-                  onClick={() => {
-                    alert('支付功能开发中');
-                  }}
+                  onClick={() => void handleUpgrade(plan)}
+                  disabled={upgradingPlanId === plan.id}
                   className={`w-full py-2 text-sm font-medium rounded-lg transition-colors ${
                     plan.highlight
                       ? 'bg-primary text-white hover:bg-primary/90'
                       : 'border border-border text-text hover:bg-bg-secondary'
-                  }`}
+                  } disabled:opacity-60 disabled:cursor-wait`}
                 >
-                  升级
+                  {upgradingPlanId === plan.id ? '跳转支付…' : '升级认证'}
                 </button>
               )}
             </div>

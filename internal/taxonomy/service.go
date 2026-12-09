@@ -1,6 +1,7 @@
 package taxonomy
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -11,6 +12,15 @@ import (
 type TaxonomyService struct {
 	catRepo *CategoryRepository
 	tagRepo *TagRepository
+}
+
+// WithContext returns a copy of the service whose DB access runs under ctx, so the
+// tenant-isolation plugin scopes category/tag queries to the request's tenant.
+func (s *TaxonomyService) WithContext(ctx context.Context) *TaxonomyService {
+	return &TaxonomyService{
+		catRepo: s.catRepo.WithContext(ctx),
+		tagRepo: s.tagRepo.WithContext(ctx),
+	}
 }
 
 // NewTaxonomyService creates a new TaxonomyService.
@@ -54,6 +64,11 @@ func (s *TaxonomyService) CreateCategory(tenantID uint64, req *CreateCategoryReq
 		desc = &req.Description
 	}
 
+	showInMenu := boolPtr(true) // default to visible
+	if req.ShowInMenu != nil {
+		showInMenu = req.ShowInMenu
+	}
+
 	cat := &Category{
 		TenantID:    tenantID,
 		Name:        req.Name,
@@ -61,6 +76,7 @@ func (s *TaxonomyService) CreateCategory(tenantID uint64, req *CreateCategoryReq
 		ParentID:    req.ParentID,
 		Description: desc,
 		SortOrder:   req.SortOrder,
+		ShowInMenu:  showInMenu,
 	}
 
 	if err := s.catRepo.Create(cat); err != nil {
@@ -110,6 +126,9 @@ func (s *TaxonomyService) UpdateCategory(tenantID uint64, id uint, req *UpdateCa
 	cat.ParentID = req.ParentID
 	cat.Description = desc
 	cat.SortOrder = req.SortOrder
+	if req.ShowInMenu != nil {
+		cat.ShowInMenu = req.ShowInMenu
+	}
 
 	if err := s.catRepo.Update(cat); err != nil {
 		return nil, fmt.Errorf("failed to update category: %w", err)
@@ -260,6 +279,8 @@ func buildTree(categories []Category) []Category {
 	}
 	return result
 }
+
+func boolPtr(v bool) *bool { return &v }
 
 // ensureUniqueCategorySlug returns a unique slug, appending a suffix if necessary.
 func (s *TaxonomyService) ensureUniqueCategorySlug(tenantID uint64, base string, excludeID uint) (string, error) {

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="{{ if .Site }}{{ .Site.Language }}{{ else }}zh{{ end }}">
+<html lang="{{ if .Site }}{{ .Site.Language.Lang }}{{ else }}zh{{ end }}">
 <head>
 {{ template "partials/head.html" . }}
 </head>
@@ -10,13 +10,13 @@
   {{/* ── Hero ── */}}
   {{ if .Site }}
   <section class="home-hero">
-    {{ if .Site.Cover }}
-    <div class="home-hero-bg" style="background-image:url('{{ .Site.Cover }}')"></div>
+    {{ with .Site.Params.cover }}
+    <div class="home-hero-bg" style="background-image:url('{{ . }}')"></div>
     {{ end }}
     <div class="home-hero-inner">
       <h1 class="home-hero-title">{{ .Site.Title }}</h1>
-      {{ if .Site.Tagline }}<p class="home-hero-tagline">{{ .Site.Tagline }}</p>{{ end }}
-      {{ if .Site.Description }}<p class="home-hero-desc">{{ .Site.Description }}</p>{{ end }}
+      {{ with .Site.Params.tagline }}<p class="home-hero-tagline">{{ . }}</p>{{ end }}
+      {{ with .Site.Params.description }}<p class="home-hero-desc">{{ . }}</p>{{ end }}
     </div>
   </section>
   {{ end }}
@@ -24,9 +24,9 @@
   {{/* ── Recent posts ── */}}
   <section class="home-posts">
     <div class="home-posts-inner">
-      {{ if .Pages }}
+      {{ if .Paginator.Pages }}
       <div class="article-list">
-        {{ range .Pages }}
+        {{ range .Paginator.Pages }}
         {{ template "partials/article-card.html" . }}
         {{ end }}
       </div>

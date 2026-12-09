@@ -5,13 +5,21 @@ import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
 import { api } from '@/lib/api';
 import type { CreatorDashboard, Content, ApiResponse } from '@/types';
+import type { BuildJob } from '@/types';
 import {
   FileText,
   Eye,
   Heart,
+  Image as ImageIcon,
+  MessageSquareText,
   Users,
   PenLine,
-  TrendingUp,
+  Video,
+  ArrowRight,
+  CheckCircle2,
+  XCircle,
+  Clock,
+  Loader2,
 } from 'lucide-react';
 
 const STATUS_LABELS: Record<string, string> = {
@@ -29,11 +37,8 @@ const STATUS_COLORS: Record<string, string> = {
 };
 
 function formatDate(dateStr: string) {
-  const d = new Date(dateStr);
-  return d.toLocaleDateString('zh-CN', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
+  return new Date(dateStr).toLocaleDateString('zh-CN', {
+    month: 'short', day: 'numeric', year: 'numeric',
   });
 }
 
@@ -58,17 +63,64 @@ const STAT_CONFIGS = [
   { key: 'follower_count' as const, label: '粉丝数', icon: Users, bg: 'bg-purple-50', iconColor: 'text-purple-600' },
 ];
 
+const COMPOSE_ACTIONS = [
+  {
+    href: '/creator/contents/new/article',
+    label: '写文章',
+    description: '激扬文字，精彩故事',
+    icon: PenLine,
+    className: 'border-primary bg-primary text-white hover:bg-primary-hover',
+    iconClassName: 'bg-white/15 text-white',
+    descriptionClassName: 'text-white/75',
+  },
+  {
+    href: '/creator/contents/new/post',
+    label: '发帖子',
+    description: '奇思妙想，生活点滴',
+    icon: MessageSquareText,
+    className: 'border-sky-200 bg-sky-50 text-sky-900 hover:border-sky-300 hover:bg-sky-100',
+    iconClassName: 'bg-sky-100 text-sky-700',
+    descriptionClassName: 'text-sky-700/75',
+  },
+  {
+    href: '/creator/contents/new/photo',
+    label: '晒照片',
+    description: '良辰美景，佳人丽质',
+    icon: ImageIcon,
+    className: 'border-rose-200 bg-rose-50 text-rose-900 hover:border-rose-300 hover:bg-rose-100',
+    iconClassName: 'bg-rose-100 text-rose-700',
+    descriptionClassName: 'text-rose-700/75',
+  },
+  {
+    href: '/creator/contents/new/video',
+    label: '拍视频',
+    description: '动感生活，时尚节奏',
+    icon: Video,
+    className: 'border-violet-200 bg-violet-50 text-violet-900 hover:border-violet-300 hover:bg-violet-100',
+    iconClassName: 'bg-violet-100 text-violet-700',
+    descriptionClassName: 'text-violet-700/75',
+  },
+];
+
 export default function CreatorDashboardPage() {
   const { user } = useAuth();
   const [dashboard, setDashboard] = useState<CreatorDashboard | null>(null);
+  const [latestBuild, setLatestBuild] = useState<BuildJob | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
     async function fetchDashboard() {
       try {
-        const res = (await api.creatorGetDashboard()) as ApiResponse<CreatorDashboard>;
-        if (!cancelled) setDashboard(res.data);
+        const [dashRes, buildRes] = await Promise.all([
+          api.creatorGetDashboard() as Promise<ApiResponse<CreatorDashboard>>,
+          api.creatorListBuilds({ page: 1, per_page: 1 }).catch(() => null),
+        ]);
+        if (!cancelled) {
+          setDashboard(dashRes.data);
+          const builds = (buildRes as ApiResponse<BuildJob[]> | null)?.data;
+          if (builds && builds.length > 0) setLatestBuild(builds[0]);
+        }
       } catch (err) {
         console.error('Failed to load dashboard:', err);
       } finally {
@@ -80,24 +132,56 @@ export default function CreatorDashboardPage() {
   }, []);
 
   const today = new Date().toLocaleDateString('zh-CN', {
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric',
-    weekday: 'long',
+    year: 'numeric', month: 'long', day: 'numeric', weekday: 'long',
   });
 
   return (
-    <div className="max-w-5xl">
+    <div className="max-w-5xl space-y-8">
+
       {/* Greeting */}
-      <div className="mb-6">
-        <h1 className="text-2xl font-bold text-text">
-          你好, {user?.display_name || user?.username || '创作者'}
-        </h1>
-        <p className="text-text-muted text-sm mt-1">{today}</p>
+      <div>
+        <div>
+          <h1 className="text-2xl font-bold text-text">
+            你好，{user?.display_name || user?.username || '创作者'}
+          </h1>
+          <p className="text-text-muted text-sm mt-1">{today}</p>
+        </div>
+      </div>
+
+      <div className="rounded-xl border border-border bg-white p-4 shadow-sm">
+        <div className="mb-4 flex items-center justify-between gap-3">
+          <h2 className="text-base font-semibold text-text">开始创作</h2>
+          <Link href="/creator/contents" className="text-sm font-medium text-primary hover:text-primary-hover">
+            全部内容
+          </Link>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {COMPOSE_ACTIONS.map((action) => {
+            const Icon = action.icon;
+            return (
+              <Link
+                key={action.href}
+                href={action.href}
+                className={`group flex min-h-32 flex-col justify-between rounded-xl border p-4 transition-all hover:-translate-y-0.5 hover:shadow-md ${action.className}`}
+              >
+                <div className={`flex h-11 w-11 items-center justify-center rounded-lg ${action.iconClassName}`}>
+                  <Icon size={22} strokeWidth={2.2} />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-xl font-bold">{action.label}</span>
+                    <ArrowRight size={18} className="opacity-45 transition-transform group-hover:translate-x-0.5 group-hover:opacity-80" />
+                  </div>
+                  <p className={`mt-1 text-sm ${action.descriptionClassName}`}>{action.description}</p>
+                </div>
+              </Link>
+            );
+          })}
+        </div>
       </div>
 
       {/* Stat Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {loading
           ? [...Array(4)].map((_, i) => <SkeletonCard key={i} />)
           : STAT_CONFIGS.map((cfg) => {
@@ -122,23 +206,55 @@ export default function CreatorDashboardPage() {
             })}
       </div>
 
-      {/* Quick Actions */}
-      <div className="flex items-center gap-3 mb-6">
+      {/* Build status card */}
+      {!loading && latestBuild && (
         <Link
-          href="/creator/contents/new"
-          className="inline-flex items-center gap-2 px-4 py-2 bg-primary text-white text-sm font-medium rounded-lg hover:bg-primary-hover transition-colors"
+          href="/creator/builds"
+          className={`block rounded-xl border p-4 transition-colors hover:shadow-sm ${
+            latestBuild.status === 'failed' || latestBuild.status === 'mq_failed'
+              ? 'border-red-200 bg-red-50/50 hover:bg-red-50'
+              : latestBuild.status === 'success'
+                ? 'border-green-200 bg-green-50/50 hover:bg-green-50'
+                : latestBuild.status === 'running' || latestBuild.status === 'queued'
+                  ? 'border-blue-200 bg-blue-50/50 hover:bg-blue-50'
+                  : 'border-border bg-white hover:bg-bg-secondary'
+          }`}
         >
-          <PenLine size={16} />
-          写新文章
+          <div className="flex items-center gap-3">
+            {latestBuild.status === 'success' && <CheckCircle2 size={20} className="text-green-600" />}
+            {latestBuild.status === 'failed' && <XCircle size={20} className="text-red-600" />}
+            {latestBuild.status === 'mq_failed' && <XCircle size={20} className="text-red-600" />}
+            {latestBuild.status === 'running' && <Loader2 size={20} className="text-blue-600 animate-spin" />}
+            {latestBuild.status === 'queued' && <Clock size={20} className="text-amber-600" />}
+            {latestBuild.status === 'cancelled' && <Clock size={20} className="text-gray-400" />}
+            <div className="flex-1 min-w-0">
+              <span className="text-sm font-medium text-text">
+                最新构建:
+                {latestBuild.status === 'success' && ' 成功'}
+                {latestBuild.status === 'failed' && ' 失败'}
+                {latestBuild.status === 'mq_failed' && ' 队列失败'}
+                {latestBuild.status === 'running' && ' 正在构建...'}
+                {latestBuild.status === 'queued' && ' 排队中'}
+                {latestBuild.status === 'cancelled' && ' 已取消'}
+              </span>
+              {latestBuild.duration_ms != null && (
+                <span className="ml-2 text-xs text-text-muted">
+                  耗时 {latestBuild.duration_ms < 1000 ? `${latestBuild.duration_ms}ms` : `${(latestBuild.duration_ms / 1000).toFixed(1)}s`}
+                </span>
+              )}
+            </div>
+            <span className="text-xs text-text-muted shrink-0">
+              {new Date(latestBuild.created_at).toLocaleString('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+            </span>
+            <ArrowRight size={14} className="text-text-muted shrink-0" />
+          </div>
+          {(latestBuild.status === 'failed' || latestBuild.status === 'mq_failed') && latestBuild.error_log && (
+            <p className="mt-2 text-xs text-red-600 line-clamp-2 font-mono">
+              {latestBuild.error_log.slice(0, 200)}
+            </p>
+          )}
         </Link>
-        <Link
-          href="/creator/stats"
-          className="inline-flex items-center gap-2 px-4 py-2 border border-border text-text-secondary text-sm font-medium rounded-lg hover:bg-bg-secondary hover:text-text transition-colors"
-        >
-          <TrendingUp size={16} />
-          查看数据
-        </Link>
-      </div>
+      )}
 
       {/* Recent contents */}
       {loading ? (
@@ -185,7 +301,7 @@ export default function CreatorDashboardPage() {
                 <FileText size={32} className="mx-auto text-text-muted mb-2" />
                 <p className="text-sm text-text-muted">还没有创作内容</p>
                 <Link
-                  href="/creator/contents/new"
+                  href="/creator/contents/new/article"
                   className="text-sm text-primary hover:underline mt-1 inline-block"
                 >
                   开始写作

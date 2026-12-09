@@ -186,15 +186,16 @@ type ThemeMarketplace struct {
 	Version   string  `json:"version" gorm:"type:varchar(20);default:'1.0.0'"`
 	Changelog *string `json:"changelog" gorm:"type:text"`
 
-	EngineType    string  `json:"engine_type" gorm:"type:varchar(20);default:'go'"`
-	SourceFormat  string  `json:"source_format" gorm:"type:enum('native','hugo','ghost');default:'native'"`
+	EngineType   string `json:"engine_type" gorm:"type:varchar(20);default:'go'"`
+	// SourceFormat was dropped in migration 023 — kept for JSON serialisation only.
+	SourceFormat string `json:"source_format,omitempty" gorm:"-"`
 	MinCMSVersion *string `json:"min_cms_version" gorm:"type:varchar(20)"`
 
 	Category string  `json:"category" gorm:"type:varchar(64);default:'blog'"`
 	Tags     *string `json:"tags" gorm:"type:json"`
 
 	Pricing  string  `json:"pricing" gorm:"type:enum('free','paid','freemium');default:'free'"`
-	Price    float64 `json:"price" gorm:"type:decimal(10,2);default:0"`
+	Price    int64   `json:"price" gorm:"default:0"` // minor units (cents/分)
 	Currency string  `json:"currency" gorm:"type:varchar(8);default:'CNY'"`
 
 	Screenshots *string `json:"screenshots" gorm:"type:json"`
@@ -300,13 +301,14 @@ type UpdateSiteRequest struct {
 // UpdateDesignRequest is the body for PUT /creator/site/design
 type UpdateDesignRequest struct {
 	ThemeMode   *string `json:"theme_mode"   binding:"omitempty,oneof=platform marketplace custom"`
-	ThemeEngine *string `json:"theme_engine" binding:"omitempty,oneof=go"`
+	ThemeEngine *string `json:"theme_engine" binding:"omitempty,oneof=go hugo"`
 	ThemeName   *string `json:"theme_name"   binding:"omitempty,max=128"`
 	ThemeParams *string `json:"theme_params"`
 	CustomCSS   *string `json:"custom_css"`
 }
 
-// UpdateNavigationRequest is the body for PUT /creator/site/navigation
+// UpdateNavigationRequest is the body for PUT /creator/site/navigation.
+// Legacy single-language API: writes to settings.navigation.main.<primary>.
 type UpdateNavigationRequest struct {
 	Navigation []NavigationItem `json:"navigation" binding:"required"`
 }
@@ -314,6 +316,32 @@ type UpdateNavigationRequest struct {
 type NavigationItem struct {
 	Label string `json:"label" binding:"required,max=64"`
 	URL   string `json:"url"   binding:"required,max=512,nav_url"`
+}
+
+// MenuItemPayload is one entry in the multi-language menu config.
+// Mirrors build.MenuItem JSON shape so the build pipeline reads
+// settings.navigation directly.
+type MenuItemPayload struct {
+	Name   string                 `json:"name"   binding:"required,max=64"`
+	URL    string                 `json:"url"    binding:"required,max=512,nav_url"`
+	Weight int                    `json:"weight,omitempty"`
+	Params map[string]interface{} `json:"params,omitempty"`
+}
+
+// UpdateMenusRequest is the body for PUT /creator/site/menus —
+// the multi-language version of UpdateNavigation.
+//
+// Shape: { menuName: { lang: [items] } }.
+//
+// Three-state semantics applied per (menu,lang):
+//
+//   * absent              → fall back to default lang or auto-construct
+//   * empty array         → respect creator's "no menu in this language"
+//   * non-empty array     → use as-is
+//
+// See docs/theme-fallback-architecture.md §4.3.
+type UpdateMenusRequest struct {
+	Menus map[string]map[string][]MenuItemPayload `json:"menus" binding:"required"`
 }
 
 // NavURLValidator is a custom validator that rejects javascript: and data: URLs.
@@ -363,7 +391,7 @@ type UpdateModerationRequest struct {
 // UpdateTenantThemeRequest is the body for PUT /admin/tenants/:id/theme
 type UpdateTenantThemeRequest struct {
 	ThemeMode   string  `json:"theme_mode"   binding:"required,oneof=platform marketplace custom"`
-	ThemeEngine *string `json:"theme_engine" binding:"omitempty,oneof=go"`
+	ThemeEngine *string `json:"theme_engine" binding:"omitempty,oneof=go hugo"`
 	ThemeName   string  `json:"theme_name"   binding:"required,max=128"`
 	ThemeID     *uint64 `json:"theme_id"`
 }

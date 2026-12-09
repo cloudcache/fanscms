@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
+import { api } from '@/lib/api';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 
@@ -14,6 +15,8 @@ export default function LoginPage() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [magicLoading, setMagicLoading] = useState(false);
+  const [magicMsg, setMagicMsg] = useState('');
 
   useEffect(() => {
     if (!isLoading && isLoggedIn) {
@@ -33,6 +36,21 @@ export default function LoginPage() {
       setError(err.message || '登录失败，请检查邮箱和密码');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleMagicLink = async () => {
+    setError('');
+    setMagicMsg('');
+    if (!email.trim()) { setError('请先填写邮箱'); return; }
+    setMagicLoading(true);
+    try {
+      await api.requestMagicLink(email.trim());
+      setMagicMsg('如果该邮箱已注册，登录链接已发送，请查收邮箱（15 分钟内有效）。');
+    } catch (err: any) {
+      setError(err.message || '发送失败，请稍后再试');
+    } finally {
+      setMagicLoading(false);
     }
   };
 
@@ -110,7 +128,25 @@ export default function LoginPage() {
               </button>
             </form>
 
-            <p className="mt-6 text-center text-sm text-text-secondary">
+            <button
+              type="button"
+              onClick={handleMagicLink}
+              disabled={magicLoading}
+              className="w-full mt-3 py-2.5 border border-border rounded-full text-sm font-medium text-text hover:bg-bg-secondary transition-colors disabled:opacity-60"
+            >
+              {magicLoading ? '发送中...' : '使用邮箱免密登录'}
+            </button>
+            {magicMsg && (
+              <div className="mt-3 p-3 rounded-lg bg-green-50 text-green-700 text-sm">{magicMsg}</div>
+            )}
+
+            <p className="mt-4 text-center text-sm">
+              <Link href="/forgot-password" className="text-text-secondary hover:text-primary transition-colors">
+                忘记密码？
+              </Link>
+            </p>
+
+            <p className="mt-2 text-center text-sm text-text-secondary">
               没有账号？{' '}
               <Link href="/register" className="text-primary hover:text-primary-hover font-medium transition-colors">
                 注册

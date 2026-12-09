@@ -2,6 +2,8 @@ package media
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -38,6 +40,21 @@ func (h *MediaHandler) RegisterRoutes(authGroup *gin.RouterGroup, publicGroup *g
 	publicGroup.GET("/media/:id/file", h.ServeMediaFile)
 }
 
+// hardUploadLimitBytes is an absolute server-side cap applied before multipart
+// parsing. The per-plan limit is still enforced after parsing (see MediaService.
+// Upload); this only prevents an unbounded body from filling memory/disk before
+// we ever get to that check. Override with CMS_MAX_UPLOAD_BYTES.
+const defaultHardUploadLimitBytes int64 = 1 << 30 // 1 GiB
+
+func hardUploadLimitBytes() int64 {
+	if v := strings.TrimSpace(os.Getenv("CMS_MAX_UPLOAD_BYTES")); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
+			return n
+		}
+	}
+	return defaultHardUploadLimitBytes
+}
+
 // UploadMedia handles POST /media.
 // Accepts multipart/form-data with fields: file, alt_text, access_level.
 func (h *MediaHandler) UploadMedia(c *gin.Context) {
@@ -52,8 +69,15 @@ func (h *MediaHandler) UploadMedia(c *gin.Context) {
 		return
 	}
 
+	// Cap the raw body before parsing so a huge upload is rejected without being
+	// spooled to memory/temp disk in full.
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, hardUploadLimitBytes())
 	file, header, err := c.Request.FormFile("file")
 	if err != nil {
+		if strings.Contains(err.Error(), "request body too large") {
+			response.Error(c, http.StatusRequestEntityTooLarge, 41301, "文件过大，超过服务器上传限制")
+			return
+		}
 		response.BadRequest(c, "file is required")
 		return
 	}
@@ -179,16 +203,43 @@ func (h *MediaHandler) ServeMediaFile(c *gin.Context) {
 		return
 	}
 
-	data, err := h.svc.storage.Read(storagePath)
+	fullPath := filepath.Join(h.svc.storage.BasePath, storagePath)
+	if !mediaPathUnder(h.svc.storage.BasePath, fullPath) {
+		response.NotFound(c, "media not found")
+		return
+	}
+	file, err := os.Open(fullPath)
 	if err != nil {
 		response.InternalError(c, "failed to read file")
 		return
 	}
+	defer file.Close()
 
-	c.Data(http.StatusOK, mimeType, data)
+	info, err := file.Stat()
+	if err != nil {
+		response.InternalError(c, "failed to stat file")
+		return
+	}
+
+	c.Header("Content-Type", mimeType)
+	// Uploaded SVGs are user content. Served inline on the API origin they can carry
+	// script; neutralize that with a no-script CSP and disable MIME sniffing. All
+	// downloads also get nosniff so a mislabelled file cannot be reinterpreted.
+	c.Header("X-Content-Type-Options", "nosniff")
+	if mimeType == "image/svg+xml" {
+		c.Header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:")
+	}
+	http.ServeContent(c.Writer, c.Request, filepath.Base(storagePath), info.ModTime(), file)
 }
 
 func (h *MediaHandler) resolveTenantIDForRead(c *gin.Context) (uint64, bool) {
+	uid, _ := middleware.GetUserID(c)
+	if tid, present, valid := h.explicitTenant(c, uid); present {
+		if !valid {
+			return 0, false
+		}
+		return tid, true
+	}
 	if middleware.HasMinRole(middleware.GetRole(c), "admin") {
 		if id, err := parseTenantIDQuery(c); err == nil {
 			return id, true
@@ -209,6 +260,16 @@ func (h *MediaHandler) resolveTenantIDForWrite(c *gin.Context, userID uint64) (u
 			return 0, false
 		}
 	}
+	// Active-site selection for collaborators: honor X-Tenant-ID only when the
+	// caller owns the tenant, is an active member, or is a platform admin. An
+	// invalid explicit tenant is rejected instead of silently falling back to the
+	// user's own tenant (which would upload into the wrong site).
+	if tid, present, valid := h.explicitTenant(c, userID); present {
+		if !valid {
+			return 0, false
+		}
+		return tid, true
+	}
 	if h.tenantSvc == nil {
 		return 0, false
 	}
@@ -217,6 +278,40 @@ func (h *MediaHandler) resolveTenantIDForWrite(c *gin.Context, userID uint64) (u
 		return 0, false
 	}
 	return t.ID, true
+}
+
+// explicitTenant resolves X-Tenant-ID with an ownership/membership check.
+// Returns (tenantID, headerPresent, valid).
+func (h *MediaHandler) explicitTenant(c *gin.Context, userID uint64) (uint64, bool, bool) {
+	raw := strings.TrimSpace(c.GetHeader("X-Tenant-ID"))
+	if raw == "" {
+		return 0, false, false
+	}
+	tid, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil || tid == 0 || h.svc == nil || h.svc.db == nil {
+		return 0, true, false
+	}
+	// Platform admins may operate on any tenant.
+	if middleware.HasMinRole(middleware.GetRole(c), "admin") {
+		return tid, true, true
+	}
+	if userID == 0 {
+		return 0, true, false
+	}
+	var n int64
+	if err := h.svc.db.Raw(
+		`SELECT COUNT(*) FROM tenants WHERE id = ? AND creator_id = ? AND deleted_at IS NULL`,
+		tid, userID,
+	).Scan(&n).Error; err == nil && n > 0 {
+		return tid, true, true
+	}
+	if err := h.svc.db.Raw(
+		`SELECT COUNT(*) FROM tenant_members WHERE tenant_id = ? AND user_id = ? AND status = 'active'`,
+		tid, userID,
+	).Scan(&n).Error; err == nil && n > 0 {
+		return tid, true, true
+	}
+	return 0, true, false
 }
 
 func parseTenantIDQuery(c *gin.Context) (uint64, error) {
@@ -289,4 +384,21 @@ func isUploadValidationError(err error) bool {
 		strings.HasPrefix(msg, "image") ||
 		strings.HasPrefix(msg, "video") ||
 		strings.HasPrefix(msg, "file exceeds")
+}
+
+// mediaPathUnder reports whether target resolves inside the storage base path.
+func mediaPathUnder(base, target string) bool {
+	absBase, err := filepath.Abs(base)
+	if err != nil {
+		return false
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absBase, absTarget)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }

@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"strconv"
 	"sync"
 	"time"
 
@@ -34,6 +35,15 @@ func (rl *rateLimiter) allow(key string) bool {
 	defer rl.mu.Unlock()
 
 	now := time.Now()
+	// Bound memory: without eviction an attacker rotating source keys (e.g. spoofed
+	// X-Forwarded-For) grows the map forever. Sweep expired windows periodically.
+	if len(rl.counters) > 8192 {
+		for k, c := range rl.counters {
+			if now.Sub(c.windowAt) > rl.window {
+				delete(rl.counters, k)
+			}
+		}
+	}
 	c, ok := rl.counters[key]
 	if !ok || now.Sub(c.windowAt) > rl.window {
 		rl.counters[key] = &counter{count: 1, windowAt: now}
@@ -65,7 +75,7 @@ func UserRateLimit(limit int, window time.Duration) gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		key := string(rune(uid))
+		key := strconv.FormatUint(uid, 10)
 		if !rl.allow(key) {
 			response.TooManyRequests(c)
 			c.Abort()

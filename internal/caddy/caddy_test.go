@@ -134,7 +134,7 @@ func TestAddDomainBinding_StaticRoute(t *testing.T) {
 	if staticRoute.Handle[0].Handler != "file_server" {
 		t.Fatalf("expected file_server, got %s", staticRoute.Handle[0].Handler)
 	}
-	if staticRoute.Handle[0].Root != "/var/www/public/@platform" {
+	if staticRoute.Handle[0].Root != "/var/www/public/@platform/public" {
 		t.Fatalf("unexpected static root: %s", staticRoute.Handle[0].Root)
 	}
 }

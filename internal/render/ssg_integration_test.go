@@ -77,7 +77,7 @@ func buildSite(t *testing.T, b *SSGBuilder, contents []ContentRecord, preFetched
 
 	_ = os.MkdirAll(b.outputDir, 0o755)
 
-	if err := b.buildSinglePages(site, contents); err != nil {
+	if _, err := b.buildSinglePages(site, contents); err != nil {
 		t.Fatalf("buildSinglePages: %v", err)
 	}
 	if err := b.buildListPages(site, contents); err != nil {
@@ -568,4 +568,80 @@ func min(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// TestSSGIntegration_BranchBundleSkipped verifies that Hugo-style branch
+// bundles (_index.md / index.md used as section/home metadata) are never
+// rendered as standalone pages and never appear in list summaries.
+func TestSSGIntegration_BranchBundleSkipped(t *testing.T) {
+	themeDir := t.TempDir()
+	outputDir := t.TempDir()
+	contentDir := t.TempDir()
+
+	buildMinimalTheme(t, themeDir)
+
+	pub := time.Now()
+	realMD := writeContentFile(t, contentDir, "real-post", "# Real Post\nContent here.\n")
+	// Branch bundles: these must NOT produce files under outputDir.
+	rootBundleMD := writeContentFile(t, contentDir, "_index", "# Home\nSite intro.\n")
+	sectionBundleMD := writeContentFile(t, contentDir, "blog_index", "# Blog Section\n")
+
+	contents := []ContentRecord{
+		{
+			ID: 1, Title: "Real Post", Slug: "real-post", Type: "article",
+			Status: "published", Visibility: "public",
+			PublishedAt: &pub, UpdatedAt: pub, BlockFilePath: realMD,
+		},
+		// Root _index.md — slug="_index"
+		{
+			ID: 2, Title: "Home Bundle", Slug: "_index", Type: "page",
+			Status: "published", Visibility: "public",
+			PublishedAt: &pub, UpdatedAt: pub, BlockFilePath: rootBundleMD,
+		},
+		// Section _index.md — type="section"
+		{
+			ID: 3, Title: "Blog Bundle", Slug: "blog/_index", Type: "section",
+			Status: "published", Visibility: "public",
+			PublishedAt: &pub, UpdatedAt: pub, BlockFilePath: sectionBundleMD,
+		},
+		// Explicit "home" type
+		{
+			ID: 4, Title: "Home v2 Bundle", Slug: "index", Type: "home",
+			Status: "published", Visibility: "public",
+			PublishedAt: &pub, UpdatedAt: pub, BlockFilePath: rootBundleMD,
+		},
+	}
+
+	pf := &PreFetchedData{Contents: contents}
+	b := newTestBuilder(t, themeDir, outputDir, contentDir)
+	buildSite(t, b, contents, pf)
+
+	// The real article must be rendered.
+	if _, err := os.Stat(filepath.Join(outputDir, "real-post", "index.html")); err != nil {
+		t.Errorf("real-post/index.html not written: %v", err)
+	}
+
+	// Branch bundles must NOT produce standalone pages.
+	for _, badSlug := range []string{"_index", "index"} {
+		p := filepath.Join(outputDir, badSlug, "index.html")
+		if _, err := os.Stat(p); err == nil {
+			t.Errorf("branch bundle %q was incorrectly rendered as a standalone page", badSlug)
+		}
+	}
+
+	// Branch bundles must NOT appear in list summaries.
+	indexHTML, err := os.ReadFile(filepath.Join(outputDir, "index.html"))
+	if err != nil {
+		t.Fatalf("index.html not written: %v", err)
+	}
+	html := string(indexHTML)
+	if !strings.Contains(html, "real-post") {
+		t.Errorf("real post missing from list page:\n%s", html)
+	}
+	// Branch bundle slugs/titles must not appear as article links.
+	for _, bundleTitle := range []string{"Home Bundle", "Blog Bundle", "Home v2 Bundle"} {
+		if strings.Contains(html, bundleTitle) {
+			t.Errorf("branch bundle %q leaked into list page as a post:\n%s", bundleTitle, html)
+		}
+	}
 }

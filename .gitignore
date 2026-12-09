@@ -8,6 +8,7 @@
 # Build output
 /content-files/
 /storage/
+/data/
 
 # IDE
 .idea/
@@ -28,10 +29,13 @@ vendor/
 frontend/node_modules/
 frontend/.next/
 frontend/out/
+frontend/tsconfig.tsbuildinfo
 
-# Config (may contain secrets)
+# Config (may contain secrets) — keep only the *.example.yaml templates in VCS
 config/config.yaml
 config/config.local.yaml
+config/router.yaml
+config/builder.yaml
 
 # Claude
 .claude/
@@ -41,3 +45,6 @@ config/config.local.yaml
 .env.local
 .env.*.local
 export/
+
+# Runtime/imported Hugo themes live outside source control.
+themes/*

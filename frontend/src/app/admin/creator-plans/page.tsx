@@ -1,9 +1,9 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import Link from 'next/link';
 import { api } from '@/lib/api';
-import type { CreatorPlan, PlanFeatures, ApiResponse } from '@/types';
+import { centsToYuan, yuanToCents } from '@/lib/money';
+import type { CreatorPlan, PlanFeatures, ApiResponse, CapabilityCatalog } from '@/types';
 import {
   CreditCard,
   Loader2,
@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 
 type ModalMode = 'none' | 'create' | 'edit';
+type CapabilityEffect = 'inherit' | 'allow' | 'deny';
 
 const STATUS_STYLES: Record<string, string> = {
   active: 'bg-green-100 text-green-700',
@@ -82,6 +83,18 @@ function featuresSummary(features: string | PlanFeatures): string {
   return parts.join(' / ');
 }
 
+const CAPABILITY_LAYER_LABELS: Record<string, string> = {
+  menu: '后台菜单',
+  action: '后台操作',
+  data: '数据范围',
+};
+
+const CAPABILITY_EFFECT_LABELS: Record<CapabilityEffect, string> = {
+  inherit: '跟随套餐',
+  allow: '强制开启',
+  deny: '强制关闭',
+};
+
 interface FormData {
   name: string;
   slug: string;
@@ -112,6 +125,7 @@ const EMPTY_FORM: FormData = {
 
 export default function CreatorPlansPage() {
   const [plans, setPlans] = useState<CreatorPlan[]>([]);
+  const [capabilities, setCapabilities] = useState<CapabilityCatalog[]>([]);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState('');
 
@@ -121,6 +135,8 @@ export default function CreatorPlansPage() {
   const [form, setForm] = useState<FormData>({ ...EMPTY_FORM });
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [capabilitiesLoading, setCapabilitiesLoading] = useState(false);
+  const [capabilityEffects, setCapabilityEffects] = useState<Record<string, CapabilityEffect>>({});
 
   const fetchPlans = useCallback(async () => {
     setLoading(true);
@@ -134,24 +150,62 @@ export default function CreatorPlansPage() {
     }
   }, [statusFilter]);
 
+  const loadCapabilityEditor = useCallback(async (planID?: number) => {
+    setCapabilitiesLoading(true);
+    try {
+      const [capRes, mapRes] = await Promise.all([
+        api.adminGetCapabilities({ page: 1, per_page: 200, status: 'active' }) as Promise<ApiResponse<CapabilityCatalog[]>>,
+        planID
+          ? api.adminGetCreatorPlanCapabilities(planID)
+          : Promise.resolve({
+              code: 0,
+              message: 'ok',
+              data: { allows: [] as string[], denies: [] as string[] },
+            } as ApiResponse<{ allows: string[]; denies: string[] }>),
+      ]);
+
+      const allCaps = (capRes.data || []).slice().sort((a, b) => {
+        if (a.layer !== b.layer) return a.layer.localeCompare(b.layer);
+        return a.name.localeCompare(b.name);
+      });
+      setCapabilities(allCaps);
+
+      const allows = new Set(mapRes.data.allows || []);
+      const denies = new Set(mapRes.data.denies || []);
+      const nextEffects: Record<string, CapabilityEffect> = {};
+      allCaps.forEach((cap) => {
+        if (denies.has(cap.code)) nextEffects[cap.code] = 'deny';
+        else if (allows.has(cap.code)) nextEffects[cap.code] = 'allow';
+        else nextEffects[cap.code] = 'inherit';
+      });
+      setCapabilityEffects(nextEffects);
+    } catch (err) {
+      console.error('Failed to load creator plan capabilities:', err);
+      setFeedback('计划能力加载失败，请稍后重试');
+    } finally {
+      setCapabilitiesLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     fetchPlans();
   }, [fetchPlans]);
 
-  const openCreate = () => {
+  const openCreate = async () => {
     setEditingPlan(null);
     setForm({ ...EMPTY_FORM });
     setModalMode('create');
     setFeedback(null);
+    await loadCapabilityEditor();
   };
 
-  const openEdit = (plan: CreatorPlan) => {
+  const openEdit = async (plan: CreatorPlan) => {
     setEditingPlan(plan);
     setForm({
       name: plan.name,
       slug: plan.slug,
       description: plan.description || '',
-      price: plan.price,
+      price: centsToYuan(plan.price),
       currency: plan.currency,
       billing_cycle: plan.billing_cycle,
       trial_days: plan.trial_days,
@@ -162,12 +216,14 @@ export default function CreatorPlansPage() {
     });
     setModalMode('edit');
     setFeedback(null);
+    await loadCapabilityEditor(plan.id);
   };
 
   const closeModal = () => {
     setModalMode('none');
     setEditingPlan(null);
     setFeedback(null);
+    setCapabilityEffects({});
   };
 
   const handleSave = async () => {
@@ -181,7 +237,7 @@ export default function CreatorPlansPage() {
         name: form.name,
         slug: form.slug,
         description: form.description,
-        price: Number(form.price),
+        price: yuanToCents(form.price),
         currency: form.currency,
         billing_cycle: form.billing_cycle,
         trial_days: Number(form.trial_days),
@@ -191,13 +247,28 @@ export default function CreatorPlansPage() {
         highlight: form.highlight,
       };
 
+      let savedPlanID = editingPlan?.id ?? 0;
+
       if (modalMode === 'create') {
-        await api.adminCreateCreatorPlan(payload);
+        const res = await api.adminCreateCreatorPlan(payload);
+        savedPlanID = res.data.id;
         setFeedback('计划已创建');
       } else if (editingPlan) {
         await api.adminUpdateCreatorPlan(editingPlan.id, payload);
+        savedPlanID = editingPlan.id;
         setFeedback('计划已更新');
       }
+
+      if (savedPlanID > 0) {
+        const allows = Object.entries(capabilityEffects)
+          .filter(([, effect]) => effect === 'allow')
+          .map(([code]) => code);
+        const denies = Object.entries(capabilityEffects)
+          .filter(([, effect]) => effect === 'deny')
+          .map(([code]) => code);
+        await api.adminUpdateCreatorPlanCapabilities(savedPlanID, allows, denies);
+      }
+
       await fetchPlans();
       setTimeout(closeModal, 800);
     } catch {
@@ -223,15 +294,26 @@ export default function CreatorPlansPage() {
     }));
   };
 
+  const updateCapabilityEffect = (code: string, effect: CapabilityEffect) => {
+    setCapabilityEffects((prev) => ({ ...prev, [code]: effect }));
+  };
+
+  const capabilityGroups = capabilities.reduce<Record<string, CapabilityCatalog[]>>((acc, cap) => {
+    const layer = cap.layer || 'action';
+    if (!acc[layer]) acc[layer] = [];
+    acc[layer].push(cap);
+    return acc;
+  }, {});
+
   return (
     <div className="max-w-full">
       <div className="flex items-center justify-between mb-8">
         <div>
           <h1 className="text-2xl font-bold text-text">创作者计划</h1>
-          <p className="text-sm text-text-muted mt-1">管理创作者订阅计划和功能配置</p>
+          <p className="text-sm text-text-muted mt-1">统一管理创作者套餐、配额、功能开关和高级权限覆盖</p>
         </div>
         <button
-          onClick={openCreate}
+          onClick={() => void openCreate()}
           className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium rounded-lg bg-primary text-white hover:bg-primary/90 transition-colors"
         >
           <Plus size={16} />
@@ -302,7 +384,7 @@ export default function CreatorPlansPage() {
                   </td>
                   <td className="px-4 py-3">
                     <span className="text-sm text-text">
-                      {plan.price === 0 ? '免费' : `${plan.price} ${plan.currency}`}
+                      {plan.price === 0 ? '免费' : `${centsToYuan(plan.price)} ${plan.currency}`}
                     </span>
                   </td>
                   <td className="px-4 py-3">
@@ -342,18 +424,12 @@ export default function CreatorPlansPage() {
                   </td>
                   <td className="px-4 py-3 text-right">
                     <div className="inline-flex items-center gap-2">
-                      <Link
-                        href={`/admin/creator-plans/${plan.id}/capabilities`}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-border text-text-secondary hover:bg-bg-secondary transition-colors"
-                      >
-                        能力
-                      </Link>
                       <button
-                        onClick={() => openEdit(plan)}
+                        onClick={() => void openEdit(plan)}
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-border text-text-secondary hover:bg-bg-secondary transition-colors"
                       >
                         <Pencil size={14} />
-                        编辑
+                        编辑计划
                       </button>
                     </div>
                   </td>
@@ -531,6 +607,71 @@ export default function CreatorPlansPage() {
                       </div>
                     </label>
                   ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-sm font-semibold text-text mb-1">高级权限覆盖</label>
+                <p className="text-xs text-text-muted mb-3">
+                  默认情况下，创作者菜单、操作和数据权限跟随上面的套餐配额与功能开关。只有当某个计划需要“单独例外”时，才在这里强制开启或关闭。
+                </p>
+
+                <div className="rounded-xl border border-border overflow-hidden">
+                  {capabilitiesLoading ? (
+                    <div className="px-4 py-8 text-sm text-text-muted flex items-center justify-center gap-2">
+                      <Loader2 size={16} className="animate-spin" />
+                      正在加载权限覆盖项...
+                    </div>
+                  ) : capabilities.length === 0 ? (
+                    <div className="px-4 py-8 text-sm text-text-muted text-center">当前没有可配置的权限覆盖项</div>
+                  ) : (
+                    Object.entries(capabilityGroups).map(([layer, items]) => (
+                      <div key={layer} className="border-t border-border first:border-t-0">
+                        <div className="px-4 py-3 bg-bg-secondary/70 text-sm font-medium text-text">
+                          {CAPABILITY_LAYER_LABELS[layer] || layer}
+                        </div>
+                        <div className="divide-y divide-border-light">
+                          {items.map((cap) => {
+                            const effect = capabilityEffects[cap.code] || 'inherit';
+                            return (
+                              <div key={cap.code} className="px-4 py-3 flex items-start justify-between gap-4">
+                                <div className="min-w-0">
+                                  <div className="text-sm font-medium text-text">{cap.name}</div>
+                                  <div className="text-xs text-text-muted mt-0.5">
+                                    <span className="font-mono">{cap.code}</span>
+                                    {cap.quota_key ? ` · 默认跟随 ${cap.quota_key}` : ''}
+                                  </div>
+                                  {cap.description && (
+                                    <div className="text-xs text-text-muted mt-1">{cap.description}</div>
+                                  )}
+                                </div>
+                                <div className="shrink-0 inline-flex rounded-lg border border-border overflow-hidden">
+                                  {(['inherit', 'allow', 'deny'] as CapabilityEffect[]).map((option) => (
+                                    <button
+                                      key={option}
+                                      type="button"
+                                      onClick={() => updateCapabilityEffect(cap.code, option)}
+                                      className={`px-3 py-2 text-xs font-medium border-l border-border first:border-l-0 transition-colors ${
+                                        effect === option
+                                          ? option === 'allow'
+                                            ? 'bg-green-50 text-green-700'
+                                            : option === 'deny'
+                                              ? 'bg-red-50 text-red-700'
+                                              : 'bg-blue-50 text-blue-700'
+                                          : 'bg-white text-text-secondary hover:bg-bg-secondary'
+                                      }`}
+                                    >
+                                      {CAPABILITY_EFFECT_LABELS[option]}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))
+                  )}
                 </div>
               </div>
 

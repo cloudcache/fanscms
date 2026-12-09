@@ -13,6 +13,15 @@ type BuildMessage struct {
 	Reason      string   `json:"reason"`
 	ContentIDs  []uint64 `json:"content_ids"`
 	FullRebuild bool     `json:"full_rebuild"`
+	// Generation is the build_jobs.generation this message was published for. A
+	// worker skips the message when the job has since moved to a newer generation.
+	Generation uint64 `json:"generation,omitempty"`
+	// WorkspaceRevisionID pins the build to a specific workspace revision when
+	// the builder is running in workspace-aware mode.
+	WorkspaceRevisionID *uint64 `json:"workspace_revision_id,omitempty"`
+	// BuildInputMode indicates how the build input was produced.
+	// Examples: "db_export_legacy", "workspace_overlay".
+	BuildInputMode string `json:"build_input_mode,omitempty"`
 
 	// Git source
 	GitMode    string `json:"git_mode"`     // "local" | "remote"
@@ -43,7 +52,8 @@ type BuildPayload struct {
 	Categories []CategoryPayload `json:"categories"`
 	Tags       []TagPayload      `json:"tags"`
 	// TierLevels maps tier slug → tier_level for paid-content gating.
-	TierLevels map[string]uint `json:"tier_levels,omitempty"`
+	TierLevels   map[string]uint      `json:"tier_levels,omitempty"`
+	VisitorPlans []VisitorPlanPayload `json:"visitor_plans,omitempty"`
 }
 
 // TenantPayload mirrors render.TenantBuildConfig; defined here so pkg/mq
@@ -67,28 +77,45 @@ type TenantPayload struct {
 	ThemeParams string  `json:"theme_params,omitempty"`
 	CustomCSS   string  `json:"custom_css,omitempty"`
 	Settings    string  `json:"settings,omitempty"`
+	// SiteURL is the resolved canonical URL for this tenant's site, e.g.
+	// "https://alice.263x.com" or "https://custom.com".  Used as Hugo --baseURL.
+	SiteURL string `json:"site_url,omitempty"`
 }
 
 // ContentPayload carries content metadata for a single published piece.
 // Block file content is still read from disk; this carries only DB-sourced fields.
 type ContentPayload struct {
-	ID            uint64     `json:"id"`
-	Title         string     `json:"title"`
-	Slug          string     `json:"slug"`
-	Type          string     `json:"type"`
-	Excerpt       string     `json:"excerpt,omitempty"`
-	CoverImage    string     `json:"cover_image,omitempty"`
-	AuthorID      uint64     `json:"author_id"`
-	AuthorName    string     `json:"author_name"`
-	AuthorAvatar  string     `json:"author_avatar,omitempty"`
-	Status        string     `json:"status"`
-	Visibility    string     `json:"visibility"`
-	RequiredTier  string     `json:"required_tier,omitempty"`
-	Language      string     `json:"language,omitempty"`
-	Version       int        `json:"version"`
-	PublishedAt   *time.Time `json:"published_at,omitempty"`
-	UpdatedAt     time.Time  `json:"updated_at"`
-	BlockFilePath string     `json:"block_file_path,omitempty"`
+	ID                uint64   `json:"id"`
+	Title             string   `json:"title"`
+	Slug              string   `json:"slug"`
+	Type              string   `json:"type"`
+	ContentKind       string   `json:"content_kind,omitempty"`
+	Excerpt           string   `json:"excerpt,omitempty"`
+	CoverImage        string   `json:"cover_image,omitempty"`
+	AuthorID          uint64   `json:"author_id"`
+	AuthorName        string   `json:"author_name"`
+	AuthorAvatar      string   `json:"author_avatar,omitempty"`
+	Status            string   `json:"status"`
+	Visibility        string   `json:"visibility"`
+	RequiredTier      string   `json:"required_tier,omitempty"`
+	RequiredPlanSlugs []string `json:"required_plan_slugs,omitempty"`
+	Language          string   `json:"language,omitempty"`
+	// Layout — Hugo front matter "layout" passthrough (theme contract driven).
+	// See docs/theme-fallback-architecture.md §4.5.
+	Layout string `json:"layout,omitempty"`
+	// MetaJSON — theme-specific front matter (JSON object string, free-form).
+	// Reserved system keys are filtered at export time.
+	MetaJSON            string     `json:"meta_json,omitempty"`
+	SourcePath          string     `json:"source_path,omitempty"`
+	LogicalPath         string     `json:"logical_path,omitempty"`
+	BundleKind          string     `json:"bundle_kind,omitempty"`
+	SectionPath         string     `json:"section_path,omitempty"`
+	SourceFormat        string     `json:"source_format,omitempty"`
+	WorkspaceRevisionID *uint64    `json:"workspace_revision_id,omitempty"`
+	Version             int        `json:"version"`
+	PublishedAt         *time.Time `json:"published_at,omitempty"`
+	UpdatedAt           time.Time  `json:"updated_at"`
+	BlockFilePath       string     `json:"block_file_path,omitempty"`
 	// Per-content associations
 	Categories   []ContentCategoryPayload `json:"categories,omitempty"`
 	Tags         []ContentTagPayload      `json:"tags,omitempty"`
@@ -127,6 +154,12 @@ type TagPayload struct {
 	Name  string `json:"name"`
 	Slug  string `json:"slug"`
 	Count int    `json:"count"`
+}
+
+type VisitorPlanPayload struct {
+	ID        uint64 `json:"id"`
+	Slug      string `json:"slug"`
+	TierLevel uint   `json:"tier_level"`
 }
 
 // BuildResultMessage is published by Build Worker for API Server to consume (optional).

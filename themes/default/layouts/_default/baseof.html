@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="{{ if .Site }}{{ .Site.Language }}{{ else }}en{{ end }}">
+<html lang="{{ if .Site }}{{ .Site.Language.Lang }}{{ else }}en{{ end }}">
 <head>
     {{ template "partials/head.html" . }}
 </head>

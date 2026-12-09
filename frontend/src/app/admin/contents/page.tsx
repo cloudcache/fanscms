@@ -5,7 +5,8 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import type { Content, ApiResponse } from '@/types';
-import { Plus, Search, ChevronLeft, ChevronRight, Trash2, Pencil } from 'lucide-react';
+import CurationModal from '@/components/CurationModal';
+import { Plus, Search, ChevronLeft, ChevronRight, Trash2, Pencil, Pin } from 'lucide-react';
 
 const STATUS_OPTIONS = [
   { value: '', label: '全部状态' },
@@ -80,6 +81,7 @@ export default function ContentsPage() {
   const [keyword, setKeyword] = useState('');
   const [searchInput, setSearchInput] = useState('');
   const [statusDropdownId, setStatusDropdownId] = useState<string | null>(null);
+  const [curationTarget, setCurationTarget] = useState<Content | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchMessage, setBatchMessage] = useState('');
 
@@ -121,8 +123,14 @@ export default function ContentsPage() {
 
   const handleStatusChange = async (id: string, newStatus: string) => {
     try {
-      await api.adminUpdateStatus(id, newStatus);
+      const res = (await api.adminUpdateStatus(id, newStatus)) as ApiResponse<{
+        content: Content;
+        build_queued?: boolean;
+      }>;
       setStatusDropdownId(null);
+      if (res.data?.build_queued === false) {
+        setBatchMessage('内容状态已更新，但构建未入队，线上站点可能仍是旧内容，请稍后重试或检查消息队列');
+      }
       fetchContents();
     } catch (err) {
       console.error('Failed to update status:', err);
@@ -163,9 +171,11 @@ export default function ContentsPage() {
         total: number;
         success: number;
         failed: Array<{ id: string; error: string }>;
+        build_queued?: boolean;
       }>;
       const failed = res.data.failed?.length ?? 0;
-      setBatchMessage(`批量更新完成：成功 ${res.data.success}，失败 ${failed}`);
+      const queuedNote = res.data.build_queued === false ? '（构建未入队，线上可能仍是旧内容）' : '';
+      setBatchMessage(`批量更新完成：成功 ${res.data.success}，失败 ${failed}${queuedNote}`);
       setSelectedIds(new Set());
       fetchContents();
     } catch (err) {
@@ -362,6 +372,13 @@ export default function ContentsPage() {
                     )}
                   </div>
                   <button
+                    onClick={() => setCurationTarget(content)}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-xs text-amber-700 hover:bg-amber-50 rounded transition-colors"
+                  >
+                    <Pin size={13} />
+                    平台运营
+                  </button>
+                  <button
                     onClick={() => handleDelete(content.id, content.title)}
                     className="inline-flex items-center gap-1 px-2 py-1 text-xs text-red-500 hover:bg-red-50 rounded transition-colors"
                   >
@@ -478,6 +495,14 @@ export default function ContentsPage() {
                         </div>
 
                         <button
+                          onClick={() => setCurationTarget(content)}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-xs text-amber-700 hover:bg-amber-50 rounded transition-colors"
+                        >
+                          <Pin size={13} />
+                          运营
+                        </button>
+
+                        <button
                           onClick={() => handleDelete(content.id, content.title)}
                           className="inline-flex items-center gap-1 px-2 py-1 text-xs text-red-500 hover:bg-red-50 rounded transition-colors"
                         >
@@ -543,6 +568,14 @@ export default function ContentsPage() {
           </div>
         )}
       </div>
+      {curationTarget && (
+        <CurationModal
+          ownerType="platform"
+          contentId={curationTarget.id}
+          contentTitle={curationTarget.title}
+          onClose={() => setCurationTarget(null)}
+        />
+      )}
     </div>
   );
 }

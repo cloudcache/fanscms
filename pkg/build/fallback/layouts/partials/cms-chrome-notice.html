@@ -1,0 +1,38 @@
+{{- /*
+  Chrome partial-translation notice — rendered at the top of the body when the
+  current page's language is in the "partial chrome" set, i.e. site declares
+  this language but the theme provides no native i18n dictionary for it.
+
+  Driven by data/cms_runtime.json.partial_chrome_langs (written by exporter).
+  When theme uses its own baseof and never calls this, Layer 4 post-processor
+  injects an equivalent.
+*/ -}}
+{{- $rt := .Site.Data.cms_runtime -}}
+{{- if $rt -}}
+{{- $cur := "" -}}
+{{- with .Site.Language -}}{{- $cur = .Lang -}}{{- end -}}
+{{- if and $cur (in $rt.partial_chrome_langs $cur) -}}
+
+<!-- 使用 container 确保宽度与主内容一致，my-3 增加上下间距 -->
+<div class="container my-3">
+  <!-- alert 是通用类；d-flex, align-items-center 用于内部垂直居中；justify-content-between 用于文字和关闭按钮两端对齐 -->
+  <div class="alert alert-warning d-flex align-items-center justify-content-between shadow-sm" role="status">
+    
+    <div class="d-flex align-items-center">
+      <span class="me-2">ℹ</span>
+      <span>{{ i18n "chrome_partial_translation_notice" | default "当前主题对此语言支持不完整" }}</span>
+    </div>
+
+    <!-- 移除按钮：使用 text-reset 去掉默认链接色 -->
+    <button type="button" 
+            class="btn-close border-0 bg-transparent fs-4 text-reset" 
+            onclick="this.closest('.container').remove()" 
+            aria-label="dismiss">
+      &times;
+    </button>
+    
+  </div>
+</div>
+
+{{- end -}}
+{{- end -}}

@@ -350,7 +350,7 @@ func (m *Manager) buildConfig(dynamicBindings map[string]DomainBinding) (caddyCo
 //
 // Route branches:
 //  1. /api/* -> reverse_proxy backend
-//  2. catch-all -> file_server with root public/@tenant_slug
+//  2. catch-all -> file_server with root public/@tenant_slug/public
 //     (fallback to frontend proxy when tenant slug is unavailable)
 func (m *Manager) domainRoute(binding DomainBinding) caddyRoute {
 	subroutes := []caddyRoute{
@@ -377,7 +377,7 @@ func (m *Manager) domainRoute(binding DomainBinding) caddyRoute {
 			},
 		})
 	} else {
-		tenantRoot := filepath.Join(m.cfg.PublicRoot, "@"+binding.TenantSlug)
+		tenantRoot := filepath.Join(m.cfg.PublicRoot, "@"+binding.TenantSlug, "public")
 		subroutes = append(subroutes, caddyRoute{
 			Handle: []caddyHandler{
 				{

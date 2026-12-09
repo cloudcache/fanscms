@@ -39,7 +39,9 @@ func (h *Handler) RegisterRoutes(creatorGroup *gin.RouterGroup, adminGroup ...*g
 	creatorGroup.PUT("/notifications/:id/read", h.MarkRead)
 
 	if len(adminGroup) > 0 && adminGroup[0] != nil {
-		ag := adminGroup[0]
+		// Shared adminGroup enforces auth only; these platform build-ops require admin+.
+		ag := adminGroup[0].Group("")
+		ag.Use(middleware.RequireRole("admin"))
 		ag.GET("/builds", h.AdminListBuilds)
 		ag.POST("/builds/trigger", h.AdminTriggerBuild)
 		ag.POST("/builds/cache-purge", h.AdminPurgeCache)
@@ -73,11 +75,10 @@ func (h *Handler) ListBuilds(c *gin.Context) {
 		Limit(perPage).
 		Find(&jobs)
 
-	response.Success(c, gin.H{
-		"items":    jobs,
-		"total":    total,
-		"page":     page,
-		"per_page": perPage,
+	response.SuccessWithMeta(c, jobs, &response.Meta{
+		Page:    page,
+		PerPage: perPage,
+		Total:   total,
 	})
 }
 
@@ -164,11 +165,10 @@ func (h *Handler) ListNotifications(c *gin.Context) {
 		Limit(perPage).
 		Find(&notifications)
 
-	response.Success(c, gin.H{
-		"items":    notifications,
-		"total":    total,
-		"page":     page,
-		"per_page": perPage,
+	response.SuccessWithMeta(c, notifications, &response.Meta{
+		Page:    page,
+		PerPage: perPage,
+		Total:   total,
 	})
 }
 
@@ -256,10 +256,11 @@ func (h *Handler) AdminTriggerBuild(c *gin.Context) {
 	}
 
 	var req struct {
-		TenantID    uint64   `json:"tenant_id" binding:"required,min=1"`
-		FullRebuild bool     `json:"full_rebuild"`
-		ContentIDs  []uint64 `json:"content_ids"`
-		Reason      string   `json:"reason"`
+		TenantID            uint64   `json:"tenant_id" binding:"required,min=1"`
+		FullRebuild         bool     `json:"full_rebuild"`
+		ContentIDs          []uint64 `json:"content_ids"`
+		Reason              string   `json:"reason"`
+		WorkspaceRevisionID uint64   `json:"workspace_revision_id"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "请求参数无效: "+err.Error())
@@ -279,15 +280,23 @@ func (h *Handler) AdminTriggerBuild(c *gin.Context) {
 
 	reason := strings.TrimSpace(req.Reason)
 	if reason == "" {
-		if req.FullRebuild {
+		if req.WorkspaceRevisionID > 0 {
+			reason = "workspace_publish"
+		} else if req.FullRebuild {
 			reason = "full_rebuild"
 		} else {
 			reason = "manual_sync"
 		}
 	}
 
-	opts := make([]BuildOption, 0, 2)
-	if req.FullRebuild {
+	opts := make([]BuildOption, 0, 3)
+	if req.WorkspaceRevisionID > 0 {
+		opts = append(opts,
+			WithWorkspaceRevision(req.WorkspaceRevisionID),
+			WithBuildInputMode(BuildInputModeOverlay),
+			WithFullRebuild(),
+		)
+	} else if req.FullRebuild {
 		opts = append(opts, WithFullRebuild())
 	} else {
 		contentIDs := req.ContentIDs
@@ -316,8 +325,9 @@ func (h *Handler) AdminTriggerBuild(c *gin.Context) {
 	}
 
 	response.Success(c, gin.H{
-		"status":       "build_queued",
-		"build_job_id": jobID,
+		"status":                "build_queued",
+		"build_job_id":          jobID,
+		"workspace_revision_id": req.WorkspaceRevisionID,
 	})
 }
 
@@ -438,7 +448,11 @@ func (h *Handler) detectChangedContentIDs(tenantID uint64) ([]uint64, error) {
 	}
 
 	query := h.db.Table("contents").
-		Where("tenant_id = ? AND deleted_at IS NULL", tenantID)
+		// Only published content is eligible for incremental SSG rendering.
+		// Draft / scheduled / archived content is excluded — including them would
+		// cause the builder to waste cycles trying to render pages that must not
+		// appear in the static output.
+		Where("tenant_id = ? AND status = ? AND deleted_at IS NULL", tenantID, "published")
 
 	// If we have a successful build baseline, use it for incremental scan.
 	if !since.IsZero() {
@@ -473,10 +487,16 @@ func (h *Handler) purgeStagingOutputDirs() error {
 			continue
 		}
 		name := entry.Name()
-		if strings.HasSuffix(name, ".staging") || strings.HasSuffix(name, ".old") {
-			if err := os.RemoveAll(filepath.Join(base, name)); err != nil {
-				return err
-			}
+		if !strings.HasSuffix(name, ".staging") && !strings.HasSuffix(name, ".old") {
+			continue
+		}
+		// Never delete an in-flight swap directory: atomicSwap uses these names and
+		// does not take the purge lock. Only reclaim dirs idle for over an hour.
+		if info, statErr := entry.Info(); statErr == nil && time.Since(info.ModTime()) < time.Hour {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(base, name)); err != nil {
+			return err
 		}
 	}
 

@@ -7,46 +7,46 @@
   {{/* ── Hero banner ── */}}
   <section class="hmd-hero">
     <div class="hmd-hero-inner">
-      {{ if .Site }}{{ if .Site.Cover }}
-      <div class="hmd-hero-bg" style="--hero-bg: url('{{ .Site.Cover }}');"></div>
+      {{ if .Site }}{{ with .Site.Params.cover }}
+      <div class="hmd-hero-bg" style="--hero-bg: url('{{ . }}');"></div>
       {{ end }}{{ end }}
       <div class="hmd-hero-content">
         <h1 class="hmd-hero-title">{{ if .Site }}{{ .Site.Title }}{{ end }}</h1>
-        {{ if .Site }}{{ if .Site.Tagline }}<p class="hmd-hero-tagline">{{ .Site.Tagline }}</p>{{ end }}{{ end }}
-        {{ if .Site }}{{ if .Site.Description }}
-        <p class="hmd-hero-desc">{{ .Site.Description }}</p>
+        {{ if .Site }}{{ with .Site.Params.tagline }}<p class="hmd-hero-tagline">{{ . }}</p>{{ end }}{{ end }}
+        {{ if .Site }}{{ with .Site.Params.description }}
+        <p class="hmd-hero-desc">{{ . }}</p>
         {{ end }}{{ end }}
       </div>
     </div>
   </section>
 
-  {{ if .Pages }}
+  {{ if .Paginator.Pages }}
 
   {{/* ── Featured first post ── */}}
-  {{ $first := index .Pages 0 }}
+  {{ $first := index .Paginator.Pages 0 }}
   <section class="hmd-featured-wrap">
     <div class="hmd-container">
-      <a href="/{{ $first.Slug }}/" class="hmd-featured-card">
-        {{ if $first.CoverImage }}
+      <a href="{{ $first.RelPermalink }}" class="hmd-featured-card">
+        {{ with $first.Params.image }}
         <div class="hmd-featured-cover">
-          <img src="{{ $first.CoverImage }}" alt="{{ $first.Title }}" loading="eager" />
+          <img src="{{ . }}" alt="{{ $first.Title }}" loading="eager" />
         </div>
         {{ end }}
         <div class="hmd-featured-body">
           <div class="hmd-featured-meta">
             <span class="hmd-tag hmd-tag--accent">Featured</span>
-            <time datetime="{{ dateISO $first.PublishedAt }}">{{ formatDate $first.PublishedAt "January 2, 2006" }}</time>
-            {{ if $first.ReadTime }}<span>&middot; {{ $first.ReadTime }} min read</span>{{ end }}
+            <time datetime="{{ $first.Date.Format "2006-01-02T15:04:05Z07:00" }}">{{ $first.Date.Format "January 2, 2006" }}</time>
+            {{ if $first.ReadingTime }}<span>&middot; {{ $first.ReadingTime }} min read</span>{{ end }}
           </div>
           <h2 class="hmd-featured-title">{{ $first.Title }}</h2>
-          {{ if $first.Excerpt }}<p class="hmd-featured-excerpt">{{ truncate $first.Excerpt 200 }}</p>{{ end }}
+          {{ with $first.Description }}<p class="hmd-featured-excerpt">{{ truncate 200 . }}</p>{{ end }}
           <div class="hmd-featured-author">
-            {{ if $first.Author.AvatarURL }}
-            <img class="hmd-avatar hmd-avatar--sm" src="{{ $first.Author.AvatarURL }}" alt="{{ $first.Author.DisplayName }}" />
+            {{ with $first.Params.author.avatar }}
+            <img class="hmd-avatar hmd-avatar--sm" src="{{ . }}" alt="{{ $first.Params.author.name }}" />
             {{ else }}
-            <span class="hmd-avatar-placeholder hmd-avatar--sm">{{ if $first.Author.DisplayName }}{{ slice $first.Author.DisplayName 0 1 }}{{ else }}?{{ end }}</span>
+            <span class="hmd-avatar-placeholder hmd-avatar--sm">{{ with $first.Params.author.name }}{{ substr . 0 1 }}{{ else }}?{{ end }}</span>
             {{ end }}
-            <span>{{ $first.Author.DisplayName }}</span>
+            <span>{{ $first.Params.author.name }}</span>
           </div>
           <span class="hmd-btn hmd-btn--outline">Read more →</span>
         </div>
@@ -55,12 +55,12 @@
   </section>
 
   {{/* ── Remaining posts grid ── */}}
-  {{ if gt (len .Pages) 1 }}
+  {{ if gt (len .Paginator.Pages) 1 }}
   <section class="hmd-grid-wrap">
     <div class="hmd-container">
       <h2 class="hmd-section-title">Latest Notes</h2>
       <div class="hmd-grid">
-        {{ range $i, $p := .Pages }}
+        {{ range $i, $p := .Paginator.Pages }}
         {{ if gt $i 0 }}
         {{ template "partials/post-card.html" $p }}
         {{ end }}

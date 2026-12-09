@@ -15,8 +15,9 @@ import (
 
 // Service handles tenant business logic.
 type Service struct {
-	db        *gorm.DB
-	lookupTXT func(ctx context.Context, host string) ([]string, error)
+	db                 *gorm.DB
+	lookupTXT          func(ctx context.Context, host string) ([]string, error)
+	workspaceBootstrap func(ctx context.Context, tx *gorm.DB, tenantID uint64, slug, themeMode, themeName string, themeID *uint64) error
 }
 
 // NewService creates a new tenant service.
@@ -27,6 +28,10 @@ func NewService(db *gorm.DB) *Service {
 	}
 }
 
+func (s *Service) SetWorkspaceBootstrapper(fn func(context.Context, *gorm.DB, uint64, string, string, string, *uint64) error) {
+	s.workspaceBootstrap = fn
+}
+
 var ErrDomainTXTRecordNotFound = errors.New("dns txt record not found")
 
 // ─────────────────────────── Tenant CRUD ───────────────────────────
@@ -34,17 +39,9 @@ var ErrDomainTXTRecordNotFound = errors.New("dns txt record not found")
 // GetByCreatorID returns the tenant belonging to a creator user.
 func (s *Service) GetByCreatorID(ctx context.Context, creatorID uint64) (*Tenant, error) {
 	var t Tenant
-	err := s.db.WithContext(ctx).
-		Preload("Domains").
-		Preload("ThemeConfig").
-		Where("creator_id = ?", creatorID).
-		First(&t).Error
-	if isMissingTenantDomainsTableErr(err) {
-		err = s.db.WithContext(ctx).
-			Preload("ThemeConfig").
-			Where("creator_id = ?", creatorID).
-			First(&t).Error
-	}
+	err := s.queryTenantWithFallback(ctx, true, func(q *gorm.DB) *gorm.DB {
+		return q.Where("creator_id = ?", creatorID).First(&t)
+	})
 	if err == nil && strings.TrimSpace(t.PlatformSubdomain) == "" {
 		t.PlatformSubdomain = strings.TrimSpace(t.Slug)
 	}
@@ -54,14 +51,13 @@ func (s *Service) GetByCreatorID(ctx context.Context, creatorID uint64) (*Tenant
 // GetBySlug returns a tenant by its slug.
 func (s *Service) GetBySlug(ctx context.Context, slug string) (*Tenant, error) {
 	var t Tenant
-	tx := s.db.WithContext(ctx).
-		Preload("ThemeConfig").
-		Where("slug = ?", slug).
-		Limit(1).Find(&t)
-	if tx.Error != nil {
-		return nil, tx.Error
+	err := s.queryTenantWithFallback(ctx, false, func(q *gorm.DB) *gorm.DB {
+		return q.Where("slug = ?", slug).Limit(1).Find(&t)
+	})
+	if err != nil {
+		return nil, err
 	}
-	if tx.RowsAffected == 0 {
+	if t.ID == 0 {
 		return nil, gorm.ErrRecordNotFound
 	}
 	if strings.TrimSpace(t.PlatformSubdomain) == "" {
@@ -78,15 +74,15 @@ func (s *Service) GetByPlatformSubdomain(ctx context.Context, subdomain string) 
 	}
 
 	var t Tenant
-	tx := s.db.WithContext(ctx).
-		Preload("ThemeConfig").
-		Where("(platform_subdomain = ?) OR ((platform_subdomain IS NULL OR platform_subdomain = '') AND slug = ?)", subdomain, subdomain).
-		Limit(1).
-		Find(&t)
-	if tx.Error != nil {
-		return nil, tx.Error
+	err := s.queryTenantWithFallback(ctx, false, func(q *gorm.DB) *gorm.DB {
+		return q.Where("(platform_subdomain = ?) OR ((platform_subdomain IS NULL OR platform_subdomain = '') AND slug = ?)", subdomain, subdomain).
+			Limit(1).
+			Find(&t)
+	})
+	if err != nil {
+		return nil, err
 	}
-	if tx.RowsAffected == 0 {
+	if t.ID == 0 {
 		return nil, gorm.ErrRecordNotFound
 	}
 	if strings.TrimSpace(t.PlatformSubdomain) == "" {
@@ -103,7 +99,9 @@ func (s *Service) GetByDomain(ctx context.Context, domain string) (*Tenant, erro
 		return nil, err
 	}
 	var t Tenant
-	err = s.db.WithContext(ctx).Preload("ThemeConfig").First(&t, td.TenantID).Error
+	err = s.queryTenantWithFallback(ctx, false, func(q *gorm.DB) *gorm.DB {
+		return q.First(&t, td.TenantID)
+	})
 	if err == nil && strings.TrimSpace(t.PlatformSubdomain) == "" {
 		t.PlatformSubdomain = strings.TrimSpace(t.Slug)
 	}
@@ -113,15 +111,9 @@ func (s *Service) GetByDomain(ctx context.Context, domain string) (*Tenant, erro
 // GetByID returns a tenant by its numeric ID.
 func (s *Service) GetByID(ctx context.Context, id uint64) (*Tenant, error) {
 	var t Tenant
-	err := s.db.WithContext(ctx).
-		Preload("Domains").
-		Preload("ThemeConfig").
-		First(&t, id).Error
-	if isMissingTenantDomainsTableErr(err) {
-		err = s.db.WithContext(ctx).
-			Preload("ThemeConfig").
-			First(&t, id).Error
-	}
+	err := s.queryTenantWithFallback(ctx, true, func(q *gorm.DB) *gorm.DB {
+		return q.First(&t, id)
+	})
 	if err == nil && strings.TrimSpace(t.PlatformSubdomain) == "" {
 		t.PlatformSubdomain = strings.TrimSpace(t.Slug)
 	}
@@ -137,6 +129,63 @@ func isMissingTenantDomainsTableErr(err error) bool {
 		(strings.Contains(msg, "no such table") || strings.Contains(msg, "doesn't exist"))
 }
 
+func isMissingTenantThemeConfigTableErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "tenant_theme_config") &&
+		(strings.Contains(msg, "no such table") || strings.Contains(msg, "doesn't exist"))
+}
+
+func (s *Service) queryTenantWithFallback(
+	ctx context.Context,
+	includeDomains bool,
+	apply func(*gorm.DB) *gorm.DB,
+) error {
+	type combo struct {
+		domains bool
+		theme   bool
+	}
+	combos := []combo{{domains: includeDomains, theme: true}}
+	if includeDomains {
+		combos = append(combos,
+			combo{domains: false, theme: true},
+			combo{domains: true, theme: false},
+			combo{domains: false, theme: false},
+		)
+	} else {
+		combos = append(combos, combo{domains: false, theme: false})
+	}
+
+	seen := make(map[combo]bool)
+	var lastErr error
+	for _, c := range combos {
+		if seen[c] {
+			continue
+		}
+		seen[c] = true
+
+		q := s.db.WithContext(ctx)
+		if c.domains {
+			q = q.Preload("Domains")
+		}
+		if c.theme {
+			q = q.Preload("ThemeConfig")
+		}
+		err := apply(q).Error
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if isMissingTenantDomainsTableErr(err) || isMissingTenantThemeConfigTableErr(err) {
+			continue
+		}
+		return err
+	}
+	return lastErr
+}
+
 // CreateForCreator creates a tenant for a newly approved creator.
 func (s *Service) CreateForCreator(ctx context.Context, creatorID uint64, slug, name string) (*Tenant, error) {
 	t := &Tenant{
@@ -149,7 +198,17 @@ func (s *Service) CreateForCreator(ctx context.Context, creatorID uint64, slug, 
 		Status:            "active",
 		Language:          "zh",
 	}
-	err := s.db.WithContext(ctx).Create(t).Error
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(t).Error; err != nil {
+			return err
+		}
+		if s.workspaceBootstrap != nil {
+			if err := s.workspaceBootstrap(ctx, tx, t.ID, t.Slug, t.ThemeMode, t.ThemeName, t.ThemeID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	return t, err
 }
 
@@ -267,6 +326,44 @@ func (s *Service) UpdateNavigation(ctx context.Context, tenantID uint64, items [
 	settingsStr := string(data)
 	err = s.db.WithContext(ctx).Model(&Tenant{}).Where("id = ?", tenantID).Update("settings", settingsStr).Error
 	if err != nil {
+		return nil, err
+	}
+	return s.GetByID(ctx, tenantID)
+}
+
+// UpdateMenus replaces tenants.settings.navigation with the multi-language
+// menu structure { menuName: { lang: [items] } }. Used by
+// PUT /creator/site/menus. Empty inner maps and arrays are preserved as
+// "explicit empty" intent (see three-state semantics in
+// docs/theme-fallback-architecture.md §4.3.2).
+func (s *Service) UpdateMenus(
+	ctx context.Context, tenantID uint64,
+	menus map[string]map[string][]MenuItemPayload,
+) (*Tenant, error) {
+
+	t, err := s.GetByID(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+
+	settings := make(map[string]interface{})
+	if t.Settings != nil && *t.Settings != "" {
+		_ = json.Unmarshal([]byte(*t.Settings), &settings)
+	}
+
+	// Pass through verbatim — the build pipeline (BuildAllMenus) is the
+	// canonical interpreter of three-state semantics. Storing as plain
+	// maps avoids a Go-side schema and keeps the JSON exactly what the
+	// frontend sent.
+	if menus == nil {
+		menus = map[string]map[string][]MenuItemPayload{}
+	}
+	settings["navigation"] = menus
+
+	data, _ := json.Marshal(settings)
+	settingsStr := string(data)
+	if err := s.db.WithContext(ctx).Model(&Tenant{}).
+		Where("id = ?", tenantID).Update("settings", settingsStr).Error; err != nil {
 		return nil, err
 	}
 	return s.GetByID(ctx, tenantID)
@@ -542,26 +639,13 @@ func (s *Service) AddDomain(ctx context.Context, tenantID uint64, domain string)
 		return nil, fmt.Errorf("域名不能为空")
 	}
 
-	// Check domain limit by plan
-	t, err := s.GetByID(ctx, tenantID)
-	if err != nil {
-		return nil, err
-	}
-
-	var count int64
-	s.db.WithContext(ctx).Model(&TenantDomain{}).Where("tenant_id = ?", tenantID).Count(&count)
-	maxDomains := s.maxDomainsForPlan(t.Plan)
-	if count >= int64(maxDomains) {
-		return nil, fmt.Errorf("当前套餐最多绑定 %d 个自定义域名", maxDomains)
-	}
-
 	td := &TenantDomain{
 		TenantID:    tenantID,
 		Domain:      domain,
 		VerifyToken: uuid.New().String()[:32],
 		SSLStatus:   "pending",
 	}
-	err = s.db.WithContext(ctx).Create(td).Error
+	err := s.db.WithContext(ctx).Create(td).Error
 	s.decorateDomainVerificationRecord(td)
 	return td, err
 }
@@ -614,17 +698,6 @@ func (s *Service) VerifyDomain(ctx context.Context, tenantID uint64, domainID ui
 		return nil, fmt.Errorf("%w: 请为 %s 添加 TXT 记录，值为 %s", ErrDomainTXTRecordNotFound, verifyHost, td.VerifyToken)
 	}
 	return &td, nil
-}
-
-func (s *Service) maxDomainsForPlan(plan string) int {
-	switch plan {
-	case "enterprise":
-		return 5
-	case "creator_pro":
-		return 1
-	default:
-		return 0
-	}
 }
 
 func defaultLookupTXT(ctx context.Context, host string) ([]string, error) {
@@ -888,12 +961,30 @@ func (s *Service) UninstallTheme(ctx context.Context, tenantID, themeID uint64) 
 }
 
 // ActivateTheme sets the active theme for a tenant.
-func (s *Service) ActivateTheme(ctx context.Context, tenantID uint64, themeMode, themeName string, themeID *uint64) (*Tenant, error) {
+//
+// engineType is the caller-supplied engine override ("go" or "hugo").
+// When non-empty it is written directly to theme_engine.
+// When empty, the engine is auto-detected from the marketplace record
+// (if themeID is provided). Falls back to leaving theme_engine unchanged
+// so existing tenants are never accidentally flipped.
+func (s *Service) ActivateTheme(ctx context.Context, tenantID uint64, themeMode, themeName string, themeID *uint64, engineType string) (*Tenant, error) {
 	updates := map[string]interface{}{
 		"theme_mode": themeMode,
 		"theme_name": themeName,
 		"theme_id":   themeID, // nil-safe: sets to NULL when themeID is nil
 	}
+
+	switch {
+	case engineType != "":
+		// Caller already detected the engine (e.g. from disk for platform themes).
+		updates["theme_engine"] = engineType
+	case themeID != nil:
+		// Marketplace theme — read engine from DB record.
+		if theme, err := s.getThemeByID(ctx, *themeID); err == nil && theme.EngineType != "" {
+			updates["theme_engine"] = theme.EngineType
+		}
+	}
+
 	if err := s.upsertThemeConfig(ctx, tenantID, updates); err != nil {
 		return nil, err
 	}
@@ -949,10 +1040,9 @@ func (s *Service) ResolveTenant(ctx context.Context, slug, domain string) (*Tena
 	}
 	// Default tenant (main site)
 	var t Tenant
-	err := s.db.WithContext(ctx).
-		Preload("ThemeConfig").
-		Where("slug = 'main'").
-		First(&t).Error
+	err := s.queryTenantWithFallback(ctx, false, func(q *gorm.DB) *gorm.DB {
+		return q.Where("slug = 'main'").First(&t)
+	})
 	return &t, err
 }
 

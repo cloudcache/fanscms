@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"cms/internal/migrate"
+
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
@@ -57,9 +59,9 @@ type StorageParams struct {
 // SiteParams holds site/platform configuration.
 type SiteParams struct {
 	PlatformDomain string `json:"platform_domain"` // e.g. "example.com"
-	BaseURL        string `json:"base_url"`         // e.g. "https://example.com"
-	ContentPath    string `json:"content_path"`     // default "./content-files"
-	Port           int    `json:"port"`             // default 8080
+	BaseURL        string `json:"base_url"`        // e.g. "https://example.com"
+	ContentPath    string `json:"content_path"`    // default "./content-files"
+	Port           int    `json:"port"`            // default 8080
 }
 
 // AdminParams holds the initial admin user to create.
@@ -138,6 +140,12 @@ func RunInstall(req InstallRequest, initSQLPath string, configPath string) error
 
 	if err := runInitSQL(db, initSQLPath); err != nil {
 		return fmt.Errorf("初始化数据库失败: %w", err)
+	}
+	// init.sql is the consolidated head of the migration set. Record every current
+	// migration as applied so the startup runner doesn't re-execute conflicting
+	// ALTERs on a fresh install (report 12 §P0-6).
+	if err := migrate.Baseline(db, filepath.Dir(initSQLPath)); err != nil {
+		return fmt.Errorf("记录数据库迁移基线失败: %w", err)
 	}
 
 	// ── 3. Create admin user ─────────────────────────────────────────────
@@ -393,7 +401,8 @@ security:
   account_lock_minutes: 15
 
 media:
-  max_image_size: 10485760
+  max_image_size: 209715200
+  max_video_size: 209715200
 
 comment:
   allow_guest: true

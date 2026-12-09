@@ -1,0 +1,16 @@
+{{- $src := or (.Get "src") (.Get "url") -}}
+{{- if and $src (in $src "/api/v1/media/") (not (in $src "?")) -}}
+  {{- $src = printf "%s?v=1" $src -}}
+{{- end -}}
+{{- $title := or (.Get "title") "Video" -}}
+{{- $poster := .Get "poster" -}}
+{{- $type := or (.Get "type") "video/mp4" -}}
+{{- if $src -}}
+<div class="video-embed video-embed--native">
+  <video controls preload="metadata" title="{{ $title }}"{{ with $poster }} poster="{{ . | safeURL }}"{{ end }}>
+    <source src="{{ $src | safeURL }}" type="{{ $type }}">
+  </video>
+</div>
+{{- else -}}
+<!-- video: missing src -->
+{{- end -}}

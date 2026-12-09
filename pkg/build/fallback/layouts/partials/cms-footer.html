@@ -1,0 +1,13 @@
+{{- /* CMS fallback footer — site info + optional nav + social */ -}}
+<footer class="border-top mt-auto">
+  <div class="container d-flex flex-wrap justify-content-between align-items-center py-3 small text-muted">
+    <span>© {{ now.Year }} {{ .Site.Title }}</span>
+    <div class="d-flex gap-3 align-items-center">
+      {{- $foot := index .Site.Menus "footer" -}}
+      {{- range $foot -}}
+        <a href="{{ .URL }}" class="text-muted text-decoration-none">{{ partial "cms-menu-name.html" . }}</a>
+      {{- end -}}
+      {{- partial "cms-social-links.html" . -}}
+    </div>
+  </div>
+</footer>

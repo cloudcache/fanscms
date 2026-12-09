@@ -24,6 +24,7 @@ export interface Content {
   cover_image_url?: string;
   author?: Author;
   type: string;
+  content_kind?: 'article' | 'text_post' | 'photo' | 'video';
   status: string;
   render_mode: string;
   visibility: string;
@@ -34,13 +35,24 @@ export interface Content {
   updated_at: string;
   categories?: Category[];
   tags?: Tag[];
+  // Populated on editor reads so saves don't wipe existing taxonomy.
+  category_ids?: number[];
+  tag_ids?: number[];
   reaction_counts?: { like: number; dislike: number };
   comment_count?: number;
   reading_time?: number;
   body?: string;
   admin_note?: string;
+  access_policy?: string;
+  pricing_rule?: string;
   single_price?: number | null;
   single_currency?: string;
+  // Hugo front matter `layout` slug (theme-specific). Empty = default lookup.
+  layout?: string;
+  // Theme-specific front matter (JSON object stringified).
+  meta_json?: string;
+  workspace_revision_id?: number;
+  media?: Media[];
 }
 
 export interface Author {
@@ -59,6 +71,7 @@ export interface Category {
   parent_id?: number;
   description?: string;
   sort_order: number;
+  show_in_menu?: boolean;
   children?: Category[];
 }
 
@@ -68,6 +81,74 @@ export interface Tag {
   slug: string;
   tenant_id?: number;
   tenant_slug?: string;
+}
+
+// Editorial curation (featured / recommended / pinned) — report 11 §C.
+export type CurationKind = 'featured' | 'recommended' | 'pinned';
+export type CurationScopeType = 'global' | 'category' | 'tag';
+
+export interface CurationItem {
+  kind: CurationKind;
+  scope_type: CurationScopeType;
+  scope_id?: number;   // creator scope: local category/tag id
+  scope_key?: string;  // slug for the scope term ('' for global)
+  sort_order?: number;
+}
+
+export interface CurationEntry extends CurationItem {
+  id: number;
+  content_id: number;
+  owner_type: 'creator' | 'platform';
+  tenant_id: number;
+}
+
+// Tenant collaborators (report 11 §B).
+export type MemberRole = 'admin' | 'editor' | 'author';
+
+export interface TenantMember {
+  id: number;
+  tenant_id: number;
+  user_id: number;
+  role: MemberRole;
+  status: 'active' | 'suspended' | 'revoked';
+  username?: string;
+  email?: string;
+  created_at: string;
+}
+
+export interface TenantMemberInvite {
+  id: number;
+  tenant_id: number;
+  email: string;
+  role: MemberRole;
+  status: 'pending' | 'accepted' | 'revoked' | 'expired';
+  expires_at: string;
+  created_at: string;
+}
+
+export interface InviteInfo {
+  site_name: string;
+  email: string;
+  role: MemberRole;
+  valid: boolean;
+}
+
+export interface TenantRef {
+  tenant_id: number;
+  slug: string;
+  name: string;
+  role: string; // "owner" or member role
+}
+
+// Git-sync binding (report 11 §Git binding).
+export interface GitConfig {
+  repo_url?: string | null;
+  branch: string;
+  sync_enabled: boolean;
+  has_secret: boolean;
+  last_synced_at?: string | null;
+  last_commit?: string | null;
+  webhook_url: string;
 }
 
 export interface Comment {
@@ -149,10 +230,24 @@ export interface Media {
   file_size: number;
   width?: number;
   height?: number;
+  duration_ms?: number;
+  metadata_json?: string;
   alt_text?: string;
   access_level: string;
   uploader_id: number;
   created_at: string;
+}
+
+export type ComposeAction = 'text_post' | 'photo' | 'video';
+
+export interface ComposeContentPayload {
+  action: ComposeAction;
+  title?: string;
+  body?: string;
+  media_ids?: string[];
+  status?: 'draft' | 'published';
+  visibility?: string;
+  language?: string;
 }
 
 export interface Order {
@@ -223,6 +318,58 @@ export interface MarkdownContent {
   content: string;
 }
 
+export interface VisualEditorFieldRef {
+  name: string;
+  source: string;
+  type: string;
+}
+
+export interface VisualEditorComponent {
+  id: string;
+  kind: string;
+  editor: string;
+  enabled: boolean;
+  editable: boolean;
+  source_layer: string;
+  source_path?: string;
+  fields: VisualEditorFieldRef[];
+  paid_block_count?: number;
+  metadata?: Record<string, unknown>;
+}
+
+export interface VisualEditorBlock {
+  id: string;
+  kind: string;
+  order: number;
+  label: string;
+  editable: boolean;
+  marker?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface VisualEditorContentProfile {
+  content_id: string;
+  workspace_revision_id?: number;
+  logical_path?: string;
+  bundle_kind?: string;
+  section_path?: string;
+  layout?: string;
+  route_path?: string;
+  components: VisualEditorComponent[];
+  blocks?: VisualEditorBlock[];
+}
+
+export interface WorkspaceVisualEditorProfile {
+  workspace_revision_id?: number;
+  preview_url?: string;
+  capability_tier: string;
+  target_mode: string;
+  workspace_status?: string;
+  editable_surfaces: string[];
+  visual_components: string[];
+  workspace_profile?: Record<string, unknown>;
+}
+
 export interface UploadResult {
   url: string;
   filename: string;
@@ -281,6 +428,12 @@ export interface BuildJob {
   started_at?: string;
   finished_at?: string;
   error_log?: string;
+  diagnostics_json?: string;
+  error_file?: string;
+  error_line?: number;
+  git_mode?: string;
+  retry_count?: number;
+  max_retry?: number;
 }
 
 export interface BuildStats {
@@ -406,11 +559,12 @@ export interface TenantDomain {
 }
 
 export interface PlatformTheme {
-  dir_name: string;  // filesystem directory slug — use this as theme_name when activating
-  name: string;      // human-readable display name
+  dir_name: string;     // filesystem directory slug — use this as theme_name when activating
+  name: string;         // human-readable display name
   description?: string;
   author?: string;
   version?: string;
+  engine_type: 'go' | 'hugo';  // build engine — shown in UI, used to set theme_engine on activate
 }
 
 export interface MarketplaceTheme {
@@ -423,7 +577,7 @@ export interface MarketplaceTheme {
   author_id?: number;
   author_name: string;
   version: string;
-  engine_type: 'go';
+  engine_type: 'go' | 'hugo';
   source_format: 'native' | 'hugo' | 'ghost';
   category: string;
   tags?: string;
@@ -466,6 +620,17 @@ export interface ThemeInstallation {
 export interface NavigationItem {
   label: string;
   url: string;
+}
+
+export interface WorkspaceEditorContext {
+  scope: 'platform' | 'tenant';
+  tenant_id?: number;
+  tenant_slug?: string;
+  theme_mode: string;
+  theme_name: string;
+  revision_id?: number;
+  parent_revision_id?: number;
+  editor_target: string;
 }
 
 // ─────────────────────────── Creator Plans ───────────────────────────
@@ -756,9 +921,93 @@ export interface WithdrawalRequest {
   admin_note?: string;
   processed_by?: number;
   processed_at?: string;
+  payout_reference?: string;
+  payout_proof?: string;
+  paid_at?: string;
   created_at: string;
   updated_at: string;
   tenant_slug?: string;
   tenant_name?: string;
   creator_username?: string;
+}
+
+export interface MemberLabel {
+  id: number;
+  tenant_id?: number;
+  name: string;
+  slug: string;
+  color?: string;
+}
+
+export interface MemberRow {
+  user_id: number;
+  username: string;
+  email: string;
+  display_name: string;
+  subscription_status: string;
+  plan_name: string;
+  expires_at?: string;
+  labels: MemberLabel[];
+}
+
+export interface NewsletterCampaign {
+  id: number;
+  subject: string;
+  body_html: string;
+  audience_type: string;
+  label_id?: number;
+  status: string;
+  recipient_count: number;
+  sent_count: number;
+  failed_count: number;
+  created_at: string;
+  sent_at?: string;
+}
+
+export interface MemberImportSummary {
+  imported: number;
+  subscribed: number;
+  labels_assigned: number;
+  skipped: number;
+  errors: string[];
+}
+
+export interface MemberWebhook {
+  id: number;
+  url: string;
+  events: string[];
+  active: boolean;
+  created_at: string;
+}
+
+export interface MemberSegment {
+  id: number;
+  name: string;
+  slug: string;
+  rules: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface MemberWebhookDelivery {
+  id: number;
+  webhook_id: number;
+  event: string;
+  status: string;
+  attempts: number;
+  last_error?: string;
+  next_attempt_at?: string;
+  delivered_at?: string;
+  created_at: string;
+}
+
+export interface MemberAnalytics {
+  days: number;
+  total_members: number;
+  active_members: number;
+  new_members: number;
+  growth: Array<{ date: string; new: number }>;
+  attribution: Array<{ source: string; count: number }>;
+  plans: Array<{ plan_name: string; count: number }>;
+  statuses: Array<{ status: string; count: number }>;
+  newsletter: { sent: number; opened: number; open_rate: number; campaigns_sent: number };
 }

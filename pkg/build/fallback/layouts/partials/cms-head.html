@@ -1,0 +1,39 @@
+{{- /*
+  CMS fallback <head> contents.
+  Used by the fallback baseof when the theme provides no head partial.
+*/ -}}
+{{- $title := .Title -}}
+{{- if .IsHome -}}{{- $title = .Site.Title -}}{{- end -}}
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>{{ $title }}{{ if not .IsHome }} | {{ .Site.Title }}{{ end }}</title>
+
+{{- with (.Description | default .Site.Params.description) }}
+<meta name="description" content="{{ . }}" />
+{{- end }}
+
+{{- if .Params.cms_fallback.reason }}
+<meta name="robots" content="noindex,follow" />
+{{- end }}
+
+{{- with .Site.Params.favicon }}
+<link rel="icon" href="{{ . }}" />
+{{- end }}
+
+<link rel="stylesheet" href="/css/cms-shell.css" />
+
+{{- with .Site.Params.customCSS }}
+<link rel="stylesheet" href="{{ . }}" />
+{{- end }}
+
+<meta property="og:title" content="{{ $title }}" />
+<meta property="og:type" content="{{ if .IsHome }}website{{ else }}article{{ end }}" />
+<meta property="og:url" content="{{ .Permalink }}" />
+{{- with (.Params.image | default .Site.Params.cover) }}
+<meta property="og:image" content="{{ . }}" />
+{{- end }}
+
+<link rel="alternate" type="application/rss+xml" title="{{ .Site.Title }} RSS" href="/index.xml" />
+{{- range .AllTranslations }}
+<link rel="alternate" hreflang="{{ .Lang }}" href="{{ .Permalink }}" />
+{{- end -}}

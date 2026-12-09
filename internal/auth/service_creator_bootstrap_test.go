@@ -48,7 +48,7 @@ func setupAuthTestService(t *testing.T) (*AuthService, *gorm.DB) {
 	return NewAuthService(db, cfg), db
 }
 
-func TestRegister_AutoPromotesCreatorAndCreatesTenant(t *testing.T) {
+func TestRegister_DoesNotAutoCreateCreatorOrTenant(t *testing.T) {
 	svc, db := setupAuthTestService(t)
 
 	user, err := svc.Register(context.Background(), &RegisterRequest{
@@ -59,36 +59,36 @@ func TestRegister_AutoPromotesCreatorAndCreatesTenant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Register: %v", err)
 	}
-
-	role := svc.getUserRole(context.Background(), user.ID)
-	if role != "creator" {
-		t.Fatalf("expected creator role, got %s", role)
+	if role := svc.getUserRole(context.Background(), user.ID); role != "member" {
+		t.Fatalf("registered user role = %s, want member", role)
+	}
+	var tenantCount int64
+	db.Model(&testTenant{}).Where("creator_id = ?", user.ID).Count(&tenantCount)
+	if tenantCount != 0 {
+		t.Fatalf("register must not create a tenant, got %d", tenantCount)
 	}
 
-	var roleCount int64
-	if err := db.Table("user_roles ur").
-		Joins("JOIN roles r ON r.id = ur.role_id").
-		Where("ur.user_id = ? AND r.name = 'creator'", user.ID).
-		Count(&roleCount).Error; err != nil {
-		t.Fatalf("query creator role: %v", err)
+	// Explicit opt-in creates the creator role + site and returns fresh tokens.
+	resp, err := svc.BecomeCreator(context.Background(), user.ID)
+	if err != nil {
+		t.Fatalf("BecomeCreator: %v", err)
 	}
-	if roleCount != 1 {
-		t.Fatalf("expected creator role mapping count=1, got %d", roleCount)
+	if resp == nil || resp.AccessToken == "" {
+		t.Fatal("expected tokens after BecomeCreator")
 	}
-
+	if role := svc.getUserRole(context.Background(), user.ID); role != "creator" {
+		t.Fatalf("role after BecomeCreator = %s, want creator", role)
+	}
 	var tenant testTenant
 	if err := db.Where("creator_id = ?", user.ID).First(&tenant).Error; err != nil {
 		t.Fatalf("creator tenant should exist: %v", err)
 	}
-	if tenant.Plan != "free" {
-		t.Fatalf("expected free plan, got %s", tenant.Plan)
-	}
-	if tenant.Slug == "" {
-		t.Fatalf("expected non-empty tenant slug")
+	if tenant.Plan != "free" || tenant.Slug == "" {
+		t.Fatalf("unexpected tenant: %+v", tenant)
 	}
 }
 
-func TestRegister_SlugConflictFallsBackToUniqueSlug(t *testing.T) {
+func TestBecomeCreator_SlugConflictFallsBackToUniqueSlug(t *testing.T) {
 	svc, db := setupAuthTestService(t)
 	db.Create(&testTenant{
 		UUID:      "existing-tenant",
@@ -110,7 +110,9 @@ func TestRegister_SlugConflictFallsBackToUniqueSlug(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Register: %v", err)
 	}
-
+	if _, err := svc.BecomeCreator(context.Background(), user.ID); err != nil {
+		t.Fatalf("BecomeCreator: %v", err)
+	}
 	var tenant testTenant
 	if err := db.Where("creator_id = ?", user.ID).First(&tenant).Error; err != nil {
 		t.Fatalf("creator tenant should exist: %v", err)
@@ -120,7 +122,7 @@ func TestRegister_SlugConflictFallsBackToUniqueSlug(t *testing.T) {
 	}
 }
 
-func TestLogin_BootstrapsLegacyMemberToCreator(t *testing.T) {
+func TestLogin_DoesNotBootstrapLegacyMember(t *testing.T) {
 	svc, db := setupAuthTestService(t)
 
 	passwordHash, err := utils.HashPassword("password123", 4)
@@ -138,7 +140,6 @@ func TestLogin_BootstrapsLegacyMemberToCreator(t *testing.T) {
 	if err := db.Create(legacyUser).Error; err != nil {
 		t.Fatalf("create legacy user: %v", err)
 	}
-	// legacy account only has member role.
 	memberRole := &Role{Name: "member", DisplayName: "Member", Description: "Default member role"}
 	if err := db.Create(memberRole).Error; err != nil {
 		t.Fatalf("create member role: %v", err)
@@ -147,24 +148,18 @@ func TestLogin_BootstrapsLegacyMemberToCreator(t *testing.T) {
 		t.Fatalf("create member mapping: %v", err)
 	}
 
-	_, err = svc.Login(context.Background(), &LoginRequest{
+	if _, err := svc.Login(context.Background(), &LoginRequest{
 		Email:    legacyUser.Email,
 		Password: "password123",
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("Login: %v", err)
 	}
-
-	role := svc.getUserRole(context.Background(), legacyUser.ID)
-	if role != "creator" {
-		t.Fatalf("expected creator role after login bootstrap, got %s", role)
+	if role := svc.getUserRole(context.Background(), legacyUser.ID); role != "member" {
+		t.Fatalf("login must not promote to creator, got %s", role)
 	}
-
 	var tenantCount int64
-	if err := db.Model(&testTenant{}).Where("creator_id = ?", legacyUser.ID).Count(&tenantCount).Error; err != nil {
-		t.Fatalf("count tenant: %v", err)
-	}
-	if tenantCount != 1 {
-		t.Fatalf("expected tenant created for legacy user, got %d", tenantCount)
+	db.Model(&testTenant{}).Where("creator_id = ?", legacyUser.ID).Count(&tenantCount)
+	if tenantCount != 0 {
+		t.Fatalf("login must not create a tenant, got %d", tenantCount)
 	}
 }

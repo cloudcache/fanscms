@@ -40,16 +40,18 @@ func (h *WebhookHandler) HandleGitPush(c *gin.Context) {
 	}
 	tenantID, _ := strconv.ParseUint(tenantIDStr, 10, 64)
 
-	// Load tenant to get webhook secret
+	// Load git config from tenant_git_config (canonical; split out of tenants in
+	// migration 022). The previous query read dropped tenants.git_* columns.
 	var tenant struct {
-		ID               uint64 `gorm:"column:id"`
-		GitWebhookSecret string `gorm:"column:git_webhook_secret"`
-		GitBranch        string `gorm:"column:git_branch"`
-		GitRepoURL       string `gorm:"column:git_repo_url"`
+		ID               uint64 `gorm:"column:tenant_id"`
+		GitWebhookSecret string `gorm:"column:webhook_secret"`
+		GitBranch        string `gorm:"column:branch"`
+		GitRepoURL       string `gorm:"column:repo_url"`
 	}
-	if err := h.db.Table("tenants").
-		Select("id, git_webhook_secret, git_branch, git_repo_url").
-		Where("id = ? AND deleted_at IS NULL AND git_sync_enabled = ?", tenantID, true).
+	if err := h.db.Table("tenant_git_config AS g").
+		Select("g.tenant_id, g.webhook_secret, g.branch, g.repo_url").
+		Joins("JOIN tenants t ON t.id = g.tenant_id AND t.deleted_at IS NULL").
+		Where("g.tenant_id = ? AND g.sync_enabled = ?", tenantID, true).
 		Scan(&tenant).Error; err != nil || tenant.ID == 0 {
 		response.NotFound(c, "tenant not found or git not enabled")
 		return
@@ -99,8 +101,11 @@ func (h *WebhookHandler) HandleGitPush(c *gin.Context) {
 }
 
 func (h *WebhookHandler) verifySignature(c *gin.Context, secret string, body []byte) bool {
+	// Fail closed: an unset secret must NEVER accept unsigned pushes. Sync can only
+	// be enabled after a secret is generated (SaveGitConfig enforces this), so this
+	// is defense-in-depth against an empty secret slipping through.
 	if secret == "" {
-		return true // no secret configured, skip verification
+		return false
 	}
 
 	// GitHub: X-Hub-Signature-256 = sha256=...

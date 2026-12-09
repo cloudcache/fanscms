@@ -2,6 +2,7 @@ package main
 
 import (
 	"cms/internal/build"
+	"cms/internal/workspace"
 	"cms/pkg/mq"
 	"cms/pkg/tenantfs"
 	"context"
@@ -67,18 +68,21 @@ func main() {
 	workerID := fmt.Sprintf("%s:%d", hostname, os.Getpid())
 
 	tfs := tenantfs.NewManager(cfg.Template.TenantDataRoot, cfg.Template.ThemesDir)
+	workspaceSvc := workspace.NewService(db, tfs)
 	executor := build.NewExecutor(build.ExecutorConfig{
-		DB:           db,
-		RepoBasePath: cfg.Git.RepoBasePath,
-		OutputBase:   cfg.Build.OutputPath,
-		ContentBase:  cfg.Build.ContentPath,
-		ThemesDir:    cfg.Template.ThemesDir,
-		BaseURL:        cfg.Template.BaseURL,       // site root URL; SSGBuilder appends /@slug per tenant
-		PlatformURL:    cfg.Template.PlatformURL,   // platform frontend URL for auth/subscribe links
+		DB:             db,
+		RepoBasePath:   cfg.Git.RepoBasePath,
+		OutputBase:     cfg.Build.OutputPath,
+		ContentBase:    cfg.Build.ContentPath,
+		ThemesDir:      cfg.Template.ThemesDir,
+		BaseURL:        cfg.Template.BaseURL,        // site root URL; SSGBuilder appends /@slug per tenant
+		PlatformURL:    cfg.Template.PlatformURL,    // platform frontend URL for auth/subscribe links
 		PlatformDomain: cfg.Template.PlatformDomain, // root domain for cross-subdomain cookie sharing
-		BuildTimeout: cfg.Build.Timeout,
-		WorkerID:     workerID,
-		TenantFS:     tfs,
+		BuildTimeout:   cfg.Build.Timeout,
+		WorkerID:       workerID,
+		TenantFS:       tfs,
+		WorkspaceSvc:   workspaceSvc,
+		Hugo:           cfg.Build.Hugo, // Hugo binary path + extra args
 	})
 
 	// Create worker pool

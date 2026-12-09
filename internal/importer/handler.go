@@ -23,25 +23,27 @@ func NewHandler(svc *Service) *Handler {
 
 func (h *Handler) RegisterRoutes(creator *gin.RouterGroup, requireCapability func(string) gin.HandlerFunc) {
 	if requireCapability == nil {
-		creator.POST("/imports/upload", h.Upload)
+		creator.POST("/imports/upload", middleware.LimitUploadBody(), h.Upload)
 		creator.POST("/imports", h.CreateJob)
 		creator.GET("/imports", h.ListJobs)
 		creator.GET("/imports/:id", h.GetJob)
 		creator.GET("/imports/:id/report", h.GetReport)
 		creator.POST("/imports/:id/preflight", h.Preflight)
 		creator.POST("/imports/:id/execute", h.Execute)
+		creator.POST("/imports/:id/retry-build", h.RetryBuild)
 		creator.POST("/imports/:id/cancel", h.Cancel)
 		creator.POST("/imports/:id/rollback", h.Rollback)
 		return
 	}
 
-	creator.POST("/imports/upload", requireCapability("action.import.create"), h.Upload)
+	creator.POST("/imports/upload", middleware.LimitUploadBody(), requireCapability("action.import.create"), h.Upload)
 	creator.POST("/imports", requireCapability("action.import.create"), h.CreateJob)
 	creator.GET("/imports", requireCapability("data.import.read.tenant"), h.ListJobs)
 	creator.GET("/imports/:id", requireCapability("data.import.read.tenant"), h.GetJob)
 	creator.GET("/imports/:id/report", requireCapability("data.import.read.tenant"), h.GetReport)
 	creator.POST("/imports/:id/preflight", requireCapability("action.import.preflight"), h.Preflight)
 	creator.POST("/imports/:id/execute", requireCapability("action.import.execute"), h.Execute)
+	creator.POST("/imports/:id/retry-build", requireCapability("action.import.execute"), h.RetryBuild)
 	creator.POST("/imports/:id/cancel", requireCapability("action.import.cancel"), h.Cancel)
 	creator.POST("/imports/:id/rollback", requireCapability("action.import.rollback"), h.Rollback)
 }
@@ -243,6 +245,28 @@ func (h *Handler) Cancel(c *gin.Context) {
 		return
 	}
 	job, err := h.svc.Cancel(c.Request.Context(), tenant.ID, id)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			response.NotFound(c, "任务不存在")
+			return
+		}
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.Success(c, job)
+}
+
+func (h *Handler) RetryBuild(c *gin.Context) {
+	tenant, ok := h.requireTenant(c)
+	if !ok {
+		return
+	}
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		response.BadRequest(c, "无效的任务 ID")
+		return
+	}
+	job, err := h.svc.RetryBuild(c.Request.Context(), tenant.ID, id)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			response.NotFound(c, "任务不存在")

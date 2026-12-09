@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="{{ if .Site }}{{ .Site.Language }}{{ else }}zh{{ end }}">
+<html lang="{{ if .Site }}{{ .Site.Language.Lang }}{{ else }}zh{{ end }}">
 <head>
 {{ template "partials/head.html" . }}
 </head>
@@ -10,19 +10,17 @@
   <article class="docs-article docs-shell">
     <header class="docs-article-head">
       <h1>{{ .Title }}</h1>
-      {{ if .Excerpt }}<p class="docs-article-excerpt">{{ .Excerpt }}</p>{{ end }}
+      {{ with .Description }}<p class="docs-article-excerpt">{{ . }}</p>{{ end }}
 
       <div class="docs-meta">
-        <time datetime="{{ dateISO .PublishedAt }}">{{ formatDate .PublishedAt "2006-01-02" }}</time>
-        <span>{{ .ReadTime }} min read</span>
-        <span>&#128077; {{ .Reactions.Like }}</span>
-        <span>&#128172; {{ .CommentCount }}</span>
+        <time datetime="{{ .Date.Format "2006-01-02T15:04:05Z07:00" }}">{{ .Date.Format "2006-01-02" }}</time>
+        <span>{{ .ReadingTime }} min read</span>
       </div>
     </header>
 
-    {{ if .CoverImage }}
+    {{ with .Params.image }}
     <figure class="docs-cover">
-      <img src="{{ .CoverImage }}" alt="{{ .Title }}" />
+      <img src="{{ . }}" alt="{{ $.Title }}" />
     </figure>
     {{ end }}
 
@@ -31,20 +29,20 @@
     </div>
 
     <footer class="docs-article-foot">
-      {{ if .Tags }}
+      {{ if .GetTerms "tags" }}
       <div class="docs-tags">
-        {{ range .Tags }}
-        <a href="/tag/{{ .Slug }}/" class="docs-tag">#{{ .Name }}</a>
+        {{ range .GetTerms "tags" }}
+        <a href="{{ .RelPermalink }}" class="docs-tag">#{{ .Title }}</a>
         {{ end }}
       </div>
       {{ end }}
 
       <nav class="docs-post-nav">
-        {{ if .PrevPost }}
-        <a href="/{{ .PrevPost.Slug }}/" class="docs-post-link">&larr; {{ .PrevPost.Title }}</a>
+        {{ with .PrevInSection }}
+        <a href="{{ .RelPermalink }}" class="docs-post-link">&larr; {{ .Title }}</a>
         {{ end }}
-        {{ if .NextPost }}
-        <a href="/{{ .NextPost.Slug }}/" class="docs-post-link">{{ .NextPost.Title }} &rarr;</a>
+        {{ with .NextInSection }}
+        <a href="{{ .RelPermalink }}" class="docs-post-link">{{ .Title }} &rarr;</a>
         {{ end }}
       </nav>
     </footer>
@@ -52,10 +50,10 @@
 </main>
 
 {{ template "partials/footer.html" . }}
-{{ if .HasBlurredContent }}
+{{ if .Params.paid }}
 <script>
 (function () {
-  var COOKIE_DOMAIN = '{{ .Site.CookieDomain }}';
+  var COOKIE_DOMAIN = '{{ .Site.Data.platform.cookie_domain }}';
   var returnTo = encodeURIComponent(window.location.pathname + window.location.search);
   document.querySelectorAll('a[href="/login"],a[href^="/login?"]').forEach(function (a) {
     a.href = '/login?return_to=' + returnTo;

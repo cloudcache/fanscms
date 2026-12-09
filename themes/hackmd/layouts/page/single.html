@@ -8,13 +8,13 @@
     <article class="hmd-page-article">
       <header class="hmd-page-header">
         <h1 class="hmd-page-title">{{ .Title }}</h1>
-        {{ if .Excerpt }}
-        <p class="hmd-page-subtitle">{{ .Excerpt }}</p>
+        {{ with .Description }}
+        <p class="hmd-page-subtitle">{{ . }}</p>
         {{ end }}
-        {{ if .UpdatedAt }}
+        {{ if not .Lastmod.IsZero }}
         <p class="hmd-page-updated">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-          Last updated <time datetime="{{ dateISO .UpdatedAt }}">{{ formatDate .UpdatedAt "January 2, 2006" }}</time>
+          Last updated <time datetime="{{ .Lastmod.Format "2006-01-02T15:04:05Z07:00" }}">{{ .Lastmod.Format "January 2, 2006" }}</time>
         </p>
         {{ end }}
       </header>
@@ -23,10 +23,10 @@
         {{ .Content }}
       </div>
 
-      {{ if .Tags }}
+      {{ if .GetTerms "tags" }}
       <div class="hmd-article-tags">
-        {{ range .Tags }}
-        <a href="/tag/{{ .Slug }}/" class="hmd-tag">{{ .Name }}</a>
+        {{ range .GetTerms "tags" }}
+        <a href="{{ .RelPermalink }}" class="hmd-tag">{{ .Title }}</a>
         {{ end }}
       </div>
       {{ end }}

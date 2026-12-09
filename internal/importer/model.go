@@ -2,21 +2,31 @@ package importer
 
 import "time"
 
+const (
+	ImportModeContentOnly = "content_only"
+	ImportModeFullSite    = "full_site"
+	ImportModeHybrid      = "hybrid"
+)
+
 type ImportJob struct {
-	ID           uint64     `json:"id" gorm:"primaryKey;autoIncrement"`
-	TenantID     uint64     `json:"tenant_id"`
-	SourceType   string     `json:"source_type" gorm:"type:enum('hugo','ghost','wordpress')"`
-	SourceMode   string     `json:"source_mode" gorm:"type:enum('upload_file','remote_url','api_pull')"`
-	Status       string     `json:"status" gorm:"type:enum('draft','preflight_running','preflight_failed','ready','running','completed','failed','canceled','rolled_back')"`
-	ArtifactID   *uint64    `json:"artifact_id,omitempty"`
-	OptionsJSON  *string    `json:"options_json,omitempty" gorm:"type:json"`
-	SummaryJSON  *string    `json:"summary_json,omitempty" gorm:"type:json"`
-	ErrorMessage *string    `json:"error_message,omitempty" gorm:"type:text"`
-	CreatedBy    uint64     `json:"created_by"`
-	StartedAt    *time.Time `json:"started_at,omitempty"`
-	FinishedAt   *time.Time `json:"finished_at,omitempty"`
-	CreatedAt    time.Time  `json:"created_at"`
-	UpdatedAt    time.Time  `json:"updated_at"`
+	ID                  uint64     `json:"id" gorm:"primaryKey;autoIncrement"`
+	TenantID            uint64     `json:"tenant_id"`
+	SourceType          string     `json:"source_type" gorm:"type:enum('hugo','ghost','wordpress')"`
+	SourceMode          string     `json:"source_mode" gorm:"type:enum('upload_file','remote_url','api_pull')"`
+	Status              string     `json:"status" gorm:"type:enum('draft','preflight_running','preflight_failed','ready','running','completed','failed','canceled','rolled_back')"`
+	ArtifactID          *uint64    `json:"artifact_id,omitempty"`
+	ImportMode          *string    `json:"import_mode,omitempty" gorm:"type:varchar(32)"`
+	TargetMode          *string    `json:"target_mode,omitempty" gorm:"type:varchar(32)"`
+	WorkspaceRevisionID *uint64    `json:"workspace_revision_id,omitempty"`
+	OptionsJSON         *string    `json:"options_json,omitempty" gorm:"type:json"`
+	SummaryJSON         *string    `json:"summary_json,omitempty" gorm:"type:json"`
+	PreflightReportJSON *string    `json:"preflight_report_json,omitempty" gorm:"type:json"`
+	ErrorMessage        *string    `json:"error_message,omitempty" gorm:"type:text"`
+	CreatedBy           uint64     `json:"created_by"`
+	StartedAt           *time.Time `json:"started_at,omitempty"`
+	FinishedAt          *time.Time `json:"finished_at,omitempty"`
+	CreatedAt           time.Time  `json:"created_at"`
+	UpdatedAt           time.Time  `json:"updated_at"`
 }
 
 func (ImportJob) TableName() string { return "import_jobs" }
@@ -30,6 +40,7 @@ type ImportArtifact struct {
 	SizeBytes    uint64    `json:"size_bytes"`
 	SHA256       string    `json:"sha256" gorm:"type:char(64)"`
 	DetectedType string    `json:"detected_type" gorm:"type:enum('hugo','ghost','wordpress','unknown')"`
+	ArtifactRole *string   `json:"artifact_role,omitempty" gorm:"type:varchar(32)"`
 	CreatedAt    time.Time `json:"created_at"`
 }
 
@@ -81,6 +92,8 @@ type CreateJobRequest struct {
 	SourceType string                 `json:"source_type" binding:"required,oneof=hugo ghost wordpress"`
 	SourceMode string                 `json:"source_mode" binding:"required,oneof=upload_file remote_url api_pull"`
 	ArtifactID *uint64                `json:"artifact_id"`
+	ImportMode string                 `json:"import_mode"`
+	TargetMode string                 `json:"target_mode"`
 	Options    map[string]interface{} `json:"options"`
 }
 
@@ -92,6 +105,8 @@ type PreflightRequest struct {
 
 type ExecuteRequest struct {
 	ConfirmToken     string                 `json:"confirm_token"`
+	ImportMode       string                 `json:"import_mode"`
+	TargetMode       string                 `json:"target_mode"`
 	NavigationMode   string                 `json:"navigation_mode"`
 	SlugStrategy     string                 `json:"slug_strategy"`
 	LanguageStrategy string                 `json:"language_strategy"`

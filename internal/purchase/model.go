@@ -9,7 +9,7 @@ type ContentPurchase struct {
 	ContentID   uint64    `json:"content_id"`
 	UserID      uint64    `json:"user_id"`
 	OrderID     *uint64   `json:"order_id,omitempty"`
-	Amount      float64   `gorm:"type:decimal(10,2)" json:"amount"`
+	Amount      int64     `json:"amount"` // minor units (cents/分)
 	Currency    string    `gorm:"type:varchar(8);default:CNY" json:"currency"`
 	Status      string    `gorm:"type:varchar(20);default:completed" json:"status"` // completed | refunded
 	PurchasedAt time.Time `json:"purchased_at"`

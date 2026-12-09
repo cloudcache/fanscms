@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/pelletier/go-toml/v2"
 	"gopkg.in/yaml.v3"
 )
 
@@ -57,7 +58,13 @@ func parseFrontMatter(raw string) (params map[string]interface{}, body string) {
 		if end >= 0 {
 			fm := rest[:end]
 			body = strings.TrimLeft(rest[end+4:], "\r\n")
-			params = parseTOMLFlat(fm)
+			// Use go-toml/v2 for full TOML support (tables, arrays, nested).
+			// Fall back to the hand-rolled parser on parse error so that
+			// simple single-line values still work even if the content is
+			// not strictly valid TOML.
+			if err := toml.Unmarshal([]byte(fm), &params); err != nil {
+				params = parseTOMLFlat(fm)
+			}
 			return params, body
 		}
 	}

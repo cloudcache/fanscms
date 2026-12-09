@@ -7,7 +7,7 @@ import (
 )
 
 var (
-	nonAlphanumeric = regexp.MustCompile(`[^a-zA-Z0-9\-]+`)
+	nonAlphanumeric = regexp.MustCompile(`[^\p{L}\p{N}\-]+`)
 	multiDash       = regexp.MustCompile(`-{2,}`)
 )
 

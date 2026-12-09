@@ -30,6 +30,7 @@ var allowedMIMETypes = map[string]bool{
 	"image/svg+xml":   true,
 	"video/mp4":       true,
 	"video/webm":      true,
+	"video/quicktime": true,
 	"audio/mpeg":      true,
 	"audio/ogg":       true,
 	"audio/wav":       true,
@@ -63,9 +64,9 @@ func (s *MediaService) Upload(ctx context.Context, tenantID uint64, uploaderID u
 	if err != nil && err != io.EOF {
 		return nil, fmt.Errorf("read file header: %w", err)
 	}
-	detectedMIME := http.DetectContentType(buf[:n])
+	detectedMIME := detectUploadMIME(header, http.DetectContentType(buf[:n]))
 
-	if !allowedMIMETypes[detectedMIME] {
+	if !isAllowedUploadMIME(detectedMIME) {
 		return nil, fmt.Errorf("unsupported file type: %s", detectedMIME)
 	}
 
@@ -79,6 +80,18 @@ func (s *MediaService) Upload(ctx context.Context, tenantID uint64, uploaderID u
 	if maxBytes > 0 && header.Size > maxBytes {
 		maxMB := maxBytes / (1024 * 1024)
 		return nil, fmt.Errorf("file exceeds the %d MB upload limit for your plan. Please upgrade or contact the administrator", maxMB)
+	}
+
+	// Enforce the plan's total storage quota (report 12 §P1). Blocks further uploads
+	// once the tenant is at/over its storage_mb limit, preventing unbounded growth.
+	if tenantID > 0 {
+		res, qerr := plangate.NewGate(s.db).CheckQuota(ctx, tenantID, "storage_mb")
+		if qerr != nil {
+			return nil, fmt.Errorf("检查存储配额失败，请稍后重试")
+		}
+		if res == nil || !res.Allowed {
+			return nil, fmt.Errorf("storage quota exceeded for your plan. Please free up space or upgrade")
+		}
 	}
 
 	// Seek back to the beginning to read the full file.
@@ -96,12 +109,10 @@ func (s *MediaService) Upload(ctx context.Context, tenantID uint64, uploaderID u
 	fileUUID := uuid.New().String()
 	storagePath := fmt.Sprintf("tenant_%d/%s/%s/%s%s", tenantID, now.Format("2006"), now.Format("01"), fileUUID, ext)
 
-	data, err := io.ReadAll(file)
-	if err != nil {
-		return nil, fmt.Errorf("read file: %w", err)
-	}
-
-	if err := s.storage.Save(storagePath, data); err != nil {
+	// Stream the file to storage instead of buffering it all in memory.
+	// `file` was already seeked back to the start above; SaveReader copies it
+	// incrementally so large video uploads do not blow up server memory.
+	if err := s.storage.SaveReader(storagePath, file); err != nil {
 		return nil, fmt.Errorf("save file: %w", err)
 	}
 
@@ -125,7 +136,7 @@ func (s *MediaService) Upload(ctx context.Context, tenantID uint64, uploaderID u
 		CreatedAt:   now,
 	}
 
-	if err := s.repo.Create(m); err != nil {
+	if err := s.repo.WithContext(ctx).Create(m); err != nil {
 		return nil, fmt.Errorf("create media record: %w", err)
 	}
 
@@ -140,20 +151,20 @@ func (s *MediaService) List(ctx context.Context, params ListParams) ([]Media, in
 	if params.PerPage < 1 || params.PerPage > 100 {
 		params.PerPage = 20
 	}
-	return s.repo.List(params)
+	return s.repo.WithContext(ctx).List(params)
 }
 
 // GetByID retrieves a media record by internal ID.
 func (s *MediaService) GetByID(ctx context.Context, id uint64) (*Media, error) {
-	return s.repo.FindByID(id)
+	return s.repo.WithContext(ctx).FindByID(id)
 }
 
 // GetByUUID retrieves a media record by UUID.
 func (s *MediaService) GetByUUID(ctx context.Context, uuid string, tenantID uint64) (*Media, error) {
 	if tenantID > 0 {
-		return s.repo.FindByUUIDAndTenant(uuid, tenantID)
+		return s.repo.WithContext(ctx).FindByUUIDAndTenant(uuid, tenantID)
 	}
-	return s.repo.FindByUUID(uuid)
+	return s.repo.WithContext(ctx).FindByUUID(uuid)
 }
 
 // Delete removes a media record. Authors can only delete their own media;
@@ -162,9 +173,9 @@ func (s *MediaService) Delete(ctx context.Context, mediaUUID string, userID uint
 	var m *Media
 	var err error
 	if tenantID > 0 && !middleware.HasMinRole(userRole, "admin") {
-		m, err = s.repo.FindByUUIDAndTenant(mediaUUID, tenantID)
+		m, err = s.repo.WithContext(ctx).FindByUUIDAndTenant(mediaUUID, tenantID)
 	} else {
-		m, err = s.repo.FindByUUID(mediaUUID)
+		m, err = s.repo.WithContext(ctx).FindByUUID(mediaUUID)
 	}
 	if err != nil {
 		return fmt.Errorf("media not found")
@@ -177,7 +188,7 @@ func (s *MediaService) Delete(ctx context.Context, mediaUUID string, userID uint
 	// Remove file from storage.
 	_ = s.storage.Delete(m.StoragePath)
 
-	return s.repo.DeleteByUUID(mediaUUID)
+	return s.repo.WithContext(ctx).DeleteByUUID(mediaUUID)
 }
 
 // GetFileAccess checks whether the requesting user may access the media file
@@ -186,17 +197,17 @@ func (s *MediaService) GetFileAccess(ctx context.Context, mediaUUID string, user
 	var m *Media
 	var err error
 	if tenantID > 0 && !middleware.HasMinRole(userRole, "admin") {
-		m, err = s.repo.FindByUUIDAndTenant(mediaUUID, tenantID)
+		m, err = s.repo.WithContext(ctx).FindByUUIDAndTenant(mediaUUID, tenantID)
 		if err != nil && errors.Is(err, gorm.ErrRecordNotFound) {
 			// Backward compatibility for legacy records created before tenant_id backfill.
-			legacy, legacyErr := s.repo.FindByUUID(mediaUUID)
+			legacy, legacyErr := s.repo.WithContext(ctx).FindByUUID(mediaUUID)
 			if legacyErr == nil && legacy.TenantID == 0 {
 				m = legacy
 				err = nil
 			}
 		}
 	} else {
-		m, err = s.repo.FindByUUID(mediaUUID)
+		m, err = s.repo.WithContext(ctx).FindByUUID(mediaUUID)
 	}
 	if err != nil {
 		return "", "", fmt.Errorf("media not found")
@@ -249,6 +260,8 @@ func extensionFromMIME(mime string) string {
 		return ".mp4"
 	case "video/webm":
 		return ".webm"
+	case "video/quicktime":
+		return ".mov"
 	case "audio/mpeg":
 		return ".mp3"
 	case "audio/ogg":
@@ -259,6 +272,39 @@ func extensionFromMIME(mime string) string {
 		return ".pdf"
 	default:
 		return ".bin"
+	}
+}
+
+func detectUploadMIME(header *multipart.FileHeader, sniffed string) string {
+	sniffed = strings.TrimSpace(strings.ToLower(sniffed))
+	if sniffed != "application/octet-stream" {
+		return sniffed
+	}
+	if header == nil || !isVideoExtension(header.Filename) {
+		return sniffed
+	}
+	switch strings.ToLower(filepath.Ext(header.Filename)) {
+	case ".mp4", ".m4v":
+		return "video/mp4"
+	case ".mov", ".qt":
+		return "video/quicktime"
+	case ".webm":
+		return "video/webm"
+	default:
+		return sniffed
+	}
+}
+
+func isAllowedUploadMIME(mimeType string) bool {
+	return allowedMIMETypes[strings.TrimSpace(strings.ToLower(mimeType))]
+}
+
+func isVideoExtension(filename string) bool {
+	switch strings.ToLower(filepath.Ext(filename)) {
+	case ".mp4", ".m4v", ".mov", ".qt", ".webm":
+		return true
+	default:
+		return false
 	}
 }
 

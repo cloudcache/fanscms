@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
 import { api } from '@/lib/api';
-import type { Subscription, UserAccessInfo, ApiResponse } from '@/types';
+import type { Subscription, UserAccessInfo, ApiResponse, AuthTokens } from '@/types';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import ProtectedRoute from '@/components/ProtectedRoute';
@@ -56,6 +56,9 @@ function ProfileContent() {
   const [passwordSaving, setPasswordSaving] = useState(false);
   const [passwordError, setPasswordError] = useState('');
   const [passwordSuccess, setPasswordSuccess] = useState('');
+  const [becomeCreatorLoading, setBecomeCreatorLoading] = useState(false);
+  const [closingAccount, setClosingAccount] = useState(false);
+  const [closeError, setCloseError] = useState('');
 
   const fetchSubscriptionData = useCallback(async () => {
     setLoadingSubs(true);
@@ -96,6 +99,20 @@ function ProfileContent() {
       setSaveError(err.message || '保存失败');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleBecomeCreator = async () => {
+    setBecomeCreatorLoading(true);
+    try {
+      const res = (await api.becomeCreator()) as ApiResponse<AuthTokens>;
+      api.setToken(res.data.access_token);
+      if (typeof window !== 'undefined') localStorage.setItem('refresh_token', res.data.refresh_token);
+      window.location.href = '/creator';
+    } catch (err: any) {
+      alert(err?.message || '开通创作者站点失败');
+    } finally {
+      setBecomeCreatorLoading(false);
     }
   };
 
@@ -149,6 +166,24 @@ function ProfileContent() {
     setConfirmPassword('');
     setPasswordError('');
     setPasswordSuccess('');
+  };
+
+  const handleCloseAccount = async () => {
+    if (!window.confirm('确定要注销账户吗？账户将立即停用，并在保留期后永久删除。')) return;
+    setCloseError('');
+    setClosingAccount(true);
+    try {
+      await api.closeAccount();
+      api.setToken(null);
+      if (typeof window !== 'undefined') {
+        localStorage.removeItem('refresh_token');
+      }
+      window.location.href = '/login';
+    } catch (err: any) {
+      setCloseError(err?.message || '注销失败，请稍后重试');
+    } finally {
+      setClosingAccount(false);
+    }
   };
 
   if (!user) return null;
@@ -255,6 +290,20 @@ function ProfileContent() {
               </div>
             )}
           </div>
+
+          {user && !(user.roles || []).includes('creator') && (
+            <div className="bg-bg border border-border rounded-2xl p-6 mb-6">
+              <h2 className="text-lg font-semibold text-text mb-2">开通创作者站点</h2>
+              <p className="text-sm text-text-secondary mb-4">注册账号默认是会员。如果你要发布内容、开通独立站点并变现，可以一键开通创作者站点。</p>
+              <button
+                onClick={handleBecomeCreator}
+                disabled={becomeCreatorLoading}
+                className="px-5 py-2 bg-primary text-white rounded-full text-sm font-medium hover:bg-primary-hover transition-colors disabled:opacity-60"
+              >
+                {becomeCreatorLoading ? '开通中...' : '开通创作者站点'}
+              </button>
+            </div>
+          )}
 
           {/* Subscriptions Section */}
           <div className="bg-bg border border-border rounded-2xl p-6 mb-6">
@@ -419,6 +468,23 @@ function ProfileContent() {
                 </div>
               </div>
             )}
+          </div>
+          {/* Danger Zone */}
+          <div className="bg-bg border border-red-200 rounded-2xl p-6">
+            <h2 className="text-lg font-semibold text-red-600 mb-2">注销账户</h2>
+            <p className="text-sm text-text-secondary mb-4">
+              注销后账户会立即停用并退出登录，保留期结束后数据将被永久删除。此操作不可自助撤销。
+            </p>
+            {closeError && (
+              <div className="mb-3 p-3 rounded-lg bg-red-50 text-red-600 text-sm">{closeError}</div>
+            )}
+            <button
+              onClick={handleCloseAccount}
+              disabled={closingAccount}
+              className="px-5 py-2 bg-red-600 text-white rounded-full text-sm font-medium hover:bg-red-700 transition-colors disabled:opacity-60"
+            >
+              {closingAccount ? '处理中...' : '注销账户'}
+            </button>
           </div>
         </div>
       </main>

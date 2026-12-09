@@ -8,41 +8,31 @@
 {{ end }}
 
 {{ if .Site }}
-<meta name="description" content="{{ if .Excerpt }}{{ .Excerpt }}{{ else }}{{ .Site.Description }}{{ end }}" />
+<meta name="description" content="{{ with .Description }}{{ . }}{{ else }}{{ .Site.Params.description }}{{ end }}" />
 {{ end }}
+
+{{ if .Site }}{{ with .Site.Params.favicon }}
+<link rel="icon" href="{{ . }}" />
+{{ end }}{{ end }}
 
 <!-- Open Graph -->
 {{ if .Title }}
 <meta property="og:title" content="{{ .Title }}" />
 <meta property="og:type" content="article" />
 {{ end }}
-{{ if .Excerpt }}
-<meta property="og:description" content="{{ .Excerpt }}" />
-{{ end }}
-{{ if .CoverImage }}
-<meta property="og:image" content="{{ .CoverImage }}" />
-{{ end }}
-{{ if .Site }}
-<meta property="og:site_name" content="{{ .Site.Title }}" />
-{{ end }}
-{{ if .Slug }}
-{{ if .Site }}
-<meta property="og:url" content="{{ .Site.BaseURL }}/{{ .Slug }}/" />
-{{ end }}
-{{ end }}
+{{ with .Description }}<meta property="og:description" content="{{ . }}" />{{ end }}
+{{ with .Params.image }}<meta property="og:image" content="{{ . }}" />{{ end }}
+{{ if .Site }}<meta property="og:site_name" content="{{ .Site.Title }}" />{{ end }}
+{{ if .Slug }}{{ if .Site }}
+<meta property="og:url" content="{{ .Permalink }}" />
+{{ end }}{{ end }}
 
 <!-- Twitter Card -->
 <meta name="twitter:card" content="summary_large_image" />
-{{ if .Title }}
-<meta name="twitter:title" content="{{ .Title }}" />
-{{ end }}
-{{ if .Excerpt }}
-<meta name="twitter:description" content="{{ .Excerpt }}" />
-{{ end }}
-{{ if .CoverImage }}
-<meta name="twitter:image" content="{{ .CoverImage }}" />
-{{ end }}
+{{ if .Title }}<meta name="twitter:title" content="{{ .Title }}" />{{ end }}
+{{ with .Description }}<meta name="twitter:description" content="{{ . }}" />{{ end }}
+{{ with .Params.image }}<meta name="twitter:image" content="{{ . }}" />{{ end }}
 
-<link rel="alternate" type="application/atom+xml" title="Feed" href="/feed.xml" />
+<link rel="alternate" type="application/atom+xml" title="Feed" href="/index.xml" />
 <link rel="sitemap" type="application/xml" href="/sitemap.xml" />
-<link rel="stylesheet" href="/static/css/style.css" />
+<link rel="stylesheet" href="/css/style.css" />

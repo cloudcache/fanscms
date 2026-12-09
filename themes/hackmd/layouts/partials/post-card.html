@@ -1,31 +1,31 @@
 <article class="hmd-card">
-  <a href="/{{ .Slug }}/" class="hmd-card-link" tabindex="-1" aria-hidden="true">
-    {{ if .CoverImage }}
+  <a href="{{ .RelPermalink }}" class="hmd-card-link" tabindex="-1" aria-hidden="true">
+    {{ with .Params.image }}
     <div class="hmd-card-cover">
-      <img src="{{ .CoverImage }}" alt="{{ .Title }}" loading="lazy" />
+      <img src="{{ . }}" alt="{{ $.Title }}" loading="lazy" />
     </div>
     {{ end }}
   </a>
   <div class="hmd-card-body">
     <div class="hmd-card-meta-top">
       {{ if .Type }}<span class="hmd-badge hmd-badge--{{ .Type }}">{{ .Type }}</span>{{ end }}
-      <time class="hmd-card-date" datetime="{{ dateISO .PublishedAt }}">{{ formatDate .PublishedAt "Jan 2, 2006" }}</time>
-      {{ if .ReadTime }}<span class="hmd-card-read">{{ .ReadTime }} min</span>{{ end }}
+      <time class="hmd-card-date" datetime="{{ .Date.Format "2006-01-02T15:04:05Z07:00" }}">{{ .Date.Format "Jan 2, 2006" }}</time>
+      {{ if .ReadingTime }}<span class="hmd-card-read">{{ .ReadingTime }} min</span>{{ end }}
     </div>
     <h2 class="hmd-card-title">
-      <a href="/{{ .Slug }}/">{{ .Title }}</a>
+      <a href="{{ .RelPermalink }}">{{ .Title }}</a>
     </h2>
-    {{ if .Excerpt }}
-    <p class="hmd-card-excerpt">{{ truncate .Excerpt 140 }}</p>
+    {{ with .Description }}
+    <p class="hmd-card-excerpt">{{ truncate 140 . }}</p>
     {{ end }}
     <div class="hmd-card-footer">
       <div class="hmd-card-author">
-        {{ if .Author.AvatarURL }}
-        <img class="hmd-avatar hmd-avatar--sm" src="{{ .Author.AvatarURL }}" alt="{{ .Author.DisplayName }}" loading="lazy" />
+        {{ with .Params.author.avatar }}
+        <img class="hmd-avatar hmd-avatar--sm" src="{{ . }}" alt="{{ $.Params.author.name }}" loading="lazy" />
         {{ else }}
-        <span class="hmd-avatar-placeholder hmd-avatar--sm">{{ if .Author.DisplayName }}{{ slice .Author.DisplayName 0 1 }}{{ else }}?{{ end }}</span>
+        <span class="hmd-avatar-placeholder hmd-avatar--sm">{{ with .Params.author.name }}{{ substr . 0 1 }}{{ else }}?{{ end }}</span>
         {{ end }}
-        <span class="hmd-card-author-name">{{ .Author.DisplayName }}</span>
+        <span class="hmd-card-author-name">{{ .Params.author.name }}</span>
       </div>
     </div>
   </div>

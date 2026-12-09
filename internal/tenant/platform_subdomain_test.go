@@ -202,3 +202,31 @@ func TestMiddleware_SkipsLookupWhenHostIsIP(t *testing.T) {
 		t.Fatalf("expected fallback tenant_id=1 for IP host, got %d", body["tenant_id"])
 	}
 }
+
+func TestMiddleware_TreatsAppSubdomainAsPlatformAggregate(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := setupSubdomainService(t)
+
+	r := gin.New()
+	r.Use(Middleware(svc, "263x.com"))
+	r.GET("/check", func(c *gin.Context) {
+		tenantID, _ := GetTenantID(c)
+		c.JSON(http.StatusOK, gin.H{"tenant_id": tenantID})
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/check", nil)
+	req.Host = "app.263x.com"
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
+	}
+	var body map[string]uint64
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if body["tenant_id"] != 0 {
+		t.Fatalf("expected platform aggregate tenant_id=0 for app subdomain, got %d", body["tenant_id"])
+	}
+}

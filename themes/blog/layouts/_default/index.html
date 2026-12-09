@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="{{ if .Site }}{{ .Site.Language }}{{ else }}zh{{ end }}">
+<html lang="{{ if .Site }}{{ .Site.Language.Lang }}{{ else }}zh{{ end }}">
 <head>
 {{ template "partials/head.html" . }}
 </head>
@@ -10,37 +10,37 @@
   <main class="main-content">
 
     {{/* ── Featured first post ── */}}
-    {{ if .Pages }}
-    {{ with index .Pages 0 }}
+    {{ if .Paginator.Pages }}
+    {{ with index .Paginator.Pages 0 }}
     <section class="featured-post">
-      {{ if .CoverImage }}
+      {{ with .Params.image }}
       <div class="featured-cover">
-        <a href="/{{ .Slug }}/"><img src="{{ .CoverImage }}" alt="{{ .Title }}" /></a>
+        <a href="{{ $.RelPermalink }}"><img src="{{ . }}" alt="{{ $.Title }}" /></a>
       </div>
       {{ end }}
       <div class="featured-body">
-        {{ if .Categories }}
+        {{ if .GetTerms "categories" }}
         <div class="post-categories">
-          {{ range .Categories }}<a href="/category/{{ .Slug }}/" class="post-category">{{ .Name }}</a>{{ end }}
+          {{ range .GetTerms "categories" }}<a href="{{ .RelPermalink }}" class="post-category">{{ .Title }}</a>{{ end }}
         </div>
         {{ end }}
-        <h2 class="featured-title"><a href="/{{ .Slug }}/">{{ .Title }}</a></h2>
-        {{ if .Excerpt }}<p class="featured-excerpt">{{ truncate .Excerpt 240 }}</p>{{ end }}
+        <h2 class="featured-title"><a href="{{ .RelPermalink }}">{{ .Title }}</a></h2>
+        {{ with .Description }}<p class="featured-excerpt">{{ truncate 240 . }}</p>{{ end }}
         <div class="post-meta">
-          {{ if .Author.AvatarURL }}
-          <img class="post-avatar" src="{{ .Author.AvatarURL }}" alt="{{ .Author.DisplayName }}" />
+          {{ with .Params.author.avatar }}
+          <img class="post-avatar" src="{{ . }}" alt="{{ $.Params.author.name }}" />
           {{ end }}
-          <span class="post-author-name">{{ .Author.DisplayName }}</span>
-          <time datetime="{{ dateISO .PublishedAt }}">{{ formatDate .PublishedAt "2006-01-02" }}</time>
-          <span>{{ .ReadTime }} min read</span>
+          <span class="post-author-name">{{ .Params.author.name }}</span>
+          <time datetime="{{ .Date.Format "2006-01-02T15:04:05Z07:00" }}">{{ .Date.Format "2006-01-02" }}</time>
+          <span>{{ .ReadingTime }} min read</span>
         </div>
       </div>
     </section>
     {{ end }}
 
-    {{/* ── Post list (all items) ── */}}
+    {{/* ── Post list (all items on this page) ── */}}
     <div class="post-list">
-      {{ range .Pages }}
+      {{ range .Paginator.Pages }}
       {{ template "partials/post-item.html" . }}
       {{ end }}
     </div>

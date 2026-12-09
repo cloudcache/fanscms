@@ -122,23 +122,35 @@ func (p *WorkerPool) Shutdown() {
 	log.Printf("[build] worker pool shut down")
 }
 
-// isSuperseded checks if the build job has been cancelled or already completed.
+// isSuperseded checks if the build job has been cancelled, already completed at
+// this generation, or superseded by a newer enqueue (higher generation).
 // This guards against re-processing duplicate MQ messages that arise when the
 // publisher dedup merges two queued jobs and re-publishes the same job ID.
 func (p *WorkerPool) isSuperseded(msg *mq.BuildMessage) bool {
-	var status string
+	var job struct {
+		Status     string `gorm:"column:status"`
+		Generation uint64 `gorm:"column:generation"`
+	}
 	err := p.db.Table("build_jobs").
-		Select("status").
+		Select("status, generation").
 		Where("id = ?", msg.BuildJobID).
-		Scan(&status).Error
+		Scan(&job).Error
 	if err != nil {
 		return false // can't determine, don't skip
 	}
-	switch status {
+	// A newer enqueue has been merged into this job: this message's payload is
+	// stale and must not overwrite the newer build.
+	if msg.Generation > 0 && job.Generation > msg.Generation {
+		log.Printf("[build] job %d message generation %d superseded by generation %d, skipping",
+			msg.BuildJobID, msg.Generation, job.Generation)
+		return true
+	}
+	switch job.Status {
 	case StatusCancelled:
 		log.Printf("[build] job %d is cancelled, skipping", msg.BuildJobID)
 		return true
 	case StatusSuccess:
+		// Same (or unknown) generation already succeeded → duplicate delivery.
 		log.Printf("[build] job %d already succeeded, skipping duplicate delivery", msg.BuildJobID)
 		return true
 	case StatusFailed:

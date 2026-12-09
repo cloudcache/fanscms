@@ -1,8 +1,6 @@
 package reaction
 
 import (
-	"net/http"
-
 	"cms/pkg/middleware"
 	"cms/pkg/response"
 
@@ -28,6 +26,8 @@ func (h *ReactionHandler) RegisterRoutes(rg *gin.RouterGroup) {
 }
 
 // ToggleReaction handles POST /contents/:slug/reactions.
+// Always returns {my_reaction, reaction_counts:{like,dislike}} so the client
+// can sync its optimistic state with the authoritative server counts.
 func (h *ReactionHandler) ToggleReaction(c *gin.Context) {
 	slug := c.Param("slug")
 
@@ -49,21 +49,29 @@ func (h *ReactionHandler) ToggleReaction(c *gin.Context) {
 		return
 	}
 
-	reaction, cancelled, err := h.svc.ToggleReaction(contentID, userID, req.Type)
+	myReaction, cancelled, err := h.svc.ToggleReaction(contentID, userID, req.Type)
 	if err != nil {
 		response.InternalError(c, "操作失败")
 		return
 	}
 
-	if cancelled {
-		response.Success(c, gin.H{"cancelled": true})
+	counts, err := h.svc.GetCounts(contentID)
+	if err != nil {
+		response.InternalError(c, "获取计数失败")
 		return
 	}
 
-	c.JSON(http.StatusOK, response.Response{
-		Code:    0,
-		Message: "success",
-		Data:    reaction,
+	var myReactionType interface{} = nil
+	if !cancelled && myReaction != nil {
+		myReactionType = myReaction.Type
+	}
+
+	response.Success(c, gin.H{
+		"my_reaction": myReactionType,
+		"reaction_counts": gin.H{
+			"like":    counts.LikeCount,
+			"dislike": counts.DislikeCount,
+		},
 	})
 }
 
@@ -92,6 +100,7 @@ func (h *ReactionHandler) CancelReaction(c *gin.Context) {
 }
 
 // GetMyReaction handles GET /contents/:slug/reactions/me.
+// Always returns {type: "like"|"dislike"|null} for easy client consumption.
 func (h *ReactionHandler) GetMyReaction(c *gin.Context) {
 	slug := c.Param("slug")
 
@@ -113,10 +122,9 @@ func (h *ReactionHandler) GetMyReaction(c *gin.Context) {
 		return
 	}
 
-	if reaction == nil {
-		response.Success(c, gin.H{"reaction": nil})
-		return
+	var reactionType interface{} = nil
+	if reaction != nil {
+		reactionType = reaction.Type
 	}
-
-	response.Success(c, reaction)
+	response.Success(c, gin.H{"type": reactionType})
 }

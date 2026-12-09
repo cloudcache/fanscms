@@ -1,0 +1,42 @@
+{{- /*
+  CMS fallback baseof — universal shell.
+  Uses 4-tier degradation for head/header/footer partials:
+    1. theme's own partial (head.html / header.html / footer.html)
+    2. alternative naming (site-head.html / site-header.html / etc.)
+    3. CMS fallback partial (cms-head.html / cms-header.html / cms-footer.html)
+*/ -}}
+<!DOCTYPE html>
+<html lang="{{ with .Site.Language }}{{ .Lang }}{{ else }}zh{{ end }}">
+<head>
+{{- if templates.Exists "partials/head.html" -}}
+  {{- partial "head.html" . -}}
+{{- else if templates.Exists "partials/site-head.html" -}}
+  {{- partial "site-head.html" . -}}
+{{- else -}}
+  {{- partial "cms-head.html" . -}}
+{{- end -}}
+</head>
+<body>
+
+{{- if templates.Exists "partials/header.html" -}}
+  {{- partial "header.html" . -}}
+{{- else if templates.Exists "partials/site-header.html" -}}
+  {{- partial "site-header.html" . -}}
+{{- else if templates.Exists "partials/nav.html" -}}
+  {{- partial "nav.html" . -}}
+{{- else -}}
+  {{- partial "cms-header.html" . -}}
+{{- end -}}
+
+{{ block "main" . }}{{ end }}
+
+{{- if templates.Exists "partials/footer.html" -}}
+  {{- partial "footer.html" . -}}
+{{- else if templates.Exists "partials/site-footer.html" -}}
+  {{- partial "site-footer.html" . -}}
+{{- else -}}
+  {{- partial "cms-footer.html" . -}}
+{{- end -}}
+
+</body>
+</html>

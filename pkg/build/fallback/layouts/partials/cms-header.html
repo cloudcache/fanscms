@@ -1,0 +1,25 @@
+{{- /*
+  CMS fallback site header — logo + main menu.
+  Reads .Site.Menus.main (always populated, see Layer 1 §4.3).
+*/ -}}
+<header class="navbar navbar-expand-lg border-bottom shadow-sm">
+  <div class="container">
+    <!-- Logo 区域：使用 navbar-brand 标准类 -->
+    <a href="/" class="navbar-brand d-flex align-items-center">
+      {{- with .Site.Params.logo -}}
+        <img src="{{ . | relURL }}" alt="{{ $.Site.Title }}" class="d-inline-block align-top" style="max-height: 40px;" />
+      {{- else -}}
+        <span class="fw-bold">{{ .Site.Title }}</span>
+      {{- end -}}
+    </a>
+
+    <!-- 导航菜单区域：使用 nav 标准类 -->
+    <nav class="nav ms-auto" aria-label="primary">
+      {{- range .Site.Menus.main -}}
+        <a class="nav-link px-3 text-reset" href="{{ .URL | relURL }}">
+          {{ partial "cms-menu-name.html" . }}
+        </a>
+      {{- end -}}
+    </nav>
+  </div>
+</header>

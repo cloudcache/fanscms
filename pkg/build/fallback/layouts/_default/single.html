@@ -1,0 +1,33 @@
+{{ define "main" }}
+<article class="container py-5" style="max-width:900px">
+
+  <header class="mb-4">
+    <h1 class="display-5 fw-bold mb-3">{{ .Title }}</h1>
+    {{ with .Description }}<p class="lead text-muted">{{ . }}</p>{{ end }}
+    <div class="text-muted small d-flex flex-wrap gap-2">
+      {{ with .Params.author }}{{ if reflect.IsMap . }}{{ .name }}{{ else }}{{ . }}{{ end }}{{ end }}
+      {{ if not .Date.IsZero }}· {{ .Date.Format "2006-01-02" }}{{ end }}
+      {{ with .ReadingTime }}· {{ . }} min read{{ end }}
+    </div>
+  </header>
+
+  {{ with (.Params.image | default .Params.cover.image) }}
+  <figure class="mb-4">
+    <img src="{{ . }}" alt="" class="img-fluid rounded" />
+  </figure>
+  {{ end }}
+
+  <div class="cms-content">
+    {{ .Content }}
+  </div>
+
+  {{ with .GetTerms "tags" }}
+  <div class="mt-5 pt-3 border-top d-flex flex-wrap gap-2">
+    {{ range . }}
+    <a href="{{ .RelPermalink }}" class="badge bg-light text-dark border text-decoration-none p-2">{{ .LinkTitle }}</a>
+    {{ end }}
+  </div>
+  {{ end }}
+
+</article>
+{{ end }}

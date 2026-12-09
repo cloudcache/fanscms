@@ -4,27 +4,27 @@
 {{ if .Title }}
 <title>{{ .Title }}{{ if .Site }} | {{ .Site.Title }}{{ end }}</title>
 {{ else if .Site }}
-<title>{{ .Site.Title }}{{ if .Site.Tagline }} - {{ .Site.Tagline }}{{ end }}</title>
+<title>{{ .Site.Title }}{{ with .Site.Params.tagline }} - {{ . }}{{ end }}</title>
 {{ end }}
 
 {{ if .Site }}
-<meta name="description" content="{{ if .Excerpt }}{{ .Excerpt }}{{ else }}{{ .Site.Description }}{{ end }}" />
+<meta name="description" content="{{ with .Description }}{{ . }}{{ else }}{{ .Site.Params.description }}{{ end }}" />
 {{ end }}
 
-{{ if .Site }}{{ if .Site.Favicon }}
-<link rel="icon" href="{{ .Site.Favicon }}" />
+{{ if .Site }}{{ with .Site.Params.favicon }}
+<link rel="icon" href="{{ . }}" />
 {{ end }}{{ end }}
 
 <!-- Open Graph -->
 {{ if .Title }}<meta property="og:title" content="{{ .Title }}" />{{ end }}
 <meta property="og:type" content="article" />
-{{ if .Excerpt }}<meta property="og:description" content="{{ .Excerpt }}" />{{ end }}
-{{ if .CoverImage }}<meta property="og:image" content="{{ .CoverImage }}" />{{ end }}
+{{ with .Description }}<meta property="og:description" content="{{ . }}" />{{ end }}
+{{ with .Params.image }}<meta property="og:image" content="{{ . }}" />{{ end }}
 {{ if .Site }}<meta property="og:site_name" content="{{ .Site.Title }}" />{{ end }}
 
 <!-- Twitter Card -->
 <meta name="twitter:card" content="summary_large_image" />
 
-<link rel="alternate" type="application/atom+xml" title="Feed" href="/feed.xml" />
+<link rel="alternate" type="application/atom+xml" title="Feed" href="/index.xml" />
 <link rel="sitemap" type="application/xml" href="/sitemap.xml" />
-<link rel="stylesheet" href="/static/css/style.css" />
+<link rel="stylesheet" href="/css/style.css" />

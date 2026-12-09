@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"cms/internal/auth"
+	"cms/pkg/contentpolicy"
 	"cms/pkg/utils"
 
 	"gorm.io/gorm"
@@ -144,6 +145,19 @@ func (s *UserService) UpdateStatusByID(_ context.Context, id uint64, status stri
 	return s.db.Model(&auth.User{}).Where("id = ?", id).Update("status", status).Error
 }
 
+// CloseAccount performs self-service account closure (report 12 §P1): the account
+// is deactivated (login already rejects non-active) and all sessions are revoked
+// (token_version bump). It is reversible by an admin within the retention window;
+// the scheduler erases PII after the window.
+func (s *UserService) CloseAccount(_ context.Context, id uint64) error {
+	return s.db.Model(&auth.User{}).Where("id = ? AND status = 'active'", id).
+		Updates(map[string]interface{}{
+			"status":         "deactivated",
+			"deactivated_at": time.Now(),
+			"token_version":  gorm.Expr("token_version + 1"),
+		}).Error
+}
+
 // UpdateRoles replaces all roles for a user identified by UUID.
 func (s *UserService) UpdateRoles(_ context.Context, uuid string, roleIDs []uint) error {
 	user, err := s.repo.FindByUUID(uuid)
@@ -238,9 +252,11 @@ func (s *UserService) AdminResetPassword(_ context.Context, uuid string, newPass
 		return fmt.Errorf("hash password: %w", err)
 	}
 	return s.repo.UpdateFields(user.ID, map[string]interface{}{
-		"password":       hashed,
+		"password":         hashed,
 		"login_fail_count": 0,
-		"locked_until":   nil,
+		"locked_until":     nil,
+		// J4: revoke all existing refresh tokens for this user.
+		"token_version": gorm.Expr("token_version + 1"),
 	})
 }
 
@@ -259,6 +275,8 @@ func (s *UserService) ChangePassword(_ context.Context, userID uint64, oldPasswo
 	}
 	return s.repo.UpdateFields(user.ID, map[string]interface{}{
 		"password": hashed,
+		// J4: revoke all existing refresh tokens so old sessions can't be refreshed.
+		"token_version": gorm.Expr("token_version + 1"),
 	})
 }
 
@@ -355,8 +373,10 @@ func (s *UserService) GetPublicContents(_ context.Context, username string, page
 	var contents []map[string]interface{}
 	var total int64
 
+	now := time.Now()
 	query := s.db.Table("contents").
-		Where("author_id = ? AND status = 'published'", user.ID)
+		Where("author_id = ?", user.ID).
+		Where(contentpolicy.SQLPredicate(""), now, now)
 
 	query.Count(&total)
 

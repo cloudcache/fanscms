@@ -1,26 +1,26 @@
 <article class="article-card">
-  <a href="/{{ .Slug }}/" class="card-link">
-    {{ if .CoverImage }}
+  <a href="{{ .RelPermalink }}" class="card-link">
+    {{ with .Params.image }}
     <div class="card-image">
-      <img src="{{ .CoverImage }}" alt="{{ .Title }}" loading="lazy" />
+      <img src="{{ . }}" alt="{{ $.Title }}" loading="lazy" />
     </div>
     {{ end }}
     <div class="card-body">
       <h2 class="card-title">{{ .Title }}</h2>
-      {{ if .Excerpt }}
-      <p class="card-excerpt">{{ truncate .Excerpt 160 }}</p>
+      {{ with .Description }}
+      <p class="card-excerpt">{{ truncate 160 . }}</p>
       {{ end }}
       <div class="card-meta">
         <div class="card-author">
-          {{ if .Author.AvatarURL }}
-          <img class="card-avatar" src="{{ .Author.AvatarURL }}" alt="{{ .Author.DisplayName }}" />
+          {{ with .Params.author.avatar }}
+          <img class="card-avatar" src="{{ . }}" alt="{{ $.Params.author.name }}" />
           {{ end }}
-          <span class="card-author-name">{{ .Author.DisplayName }}</span>
+          <span class="card-author-name">{{ .Params.author.name }}</span>
         </div>
         <div class="card-details">
-          <time datetime="{{ dateISO .PublishedAt }}">{{ formatDate .PublishedAt "Jan 2, 2006" }}</time>
+          <time datetime="{{ .Date.Format "2006-01-02T15:04:05Z07:00" }}">{{ .Date.Format "Jan 2, 2006" }}</time>
           <span class="meta-sep">&middot;</span>
-          <span>{{ .ReadTime }} min read</span>
+          <span>{{ .ReadingTime }} min read</span>
         </div>
       </div>
     </div>

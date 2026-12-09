@@ -336,11 +336,27 @@ func (s *CreatorService) GetUserStats(ctx context.Context, userID uint64) (*User
 		if err := s.db.WithContext(ctx).Create(&stats).Error; err != nil {
 			return nil, err
 		}
-		return &stats, nil
-	}
-	if err != nil {
+	} else if err != nil {
 		return nil, err
 	}
+
+	// post_count and total_likes_received are not maintained as denormalized counters
+	// (J6), so derive them live. follower/following counts ARE maintained in the row.
+	var postCount int64
+	s.db.WithContext(ctx).
+		Raw(`SELECT COUNT(*) FROM contents WHERE author_id = ? AND status = 'published' AND deleted_at IS NULL`, userID).
+		Scan(&postCount)
+	stats.PostCount = int(postCount)
+
+	var likes int64
+	s.db.WithContext(ctx).
+		Raw(`SELECT COALESCE(SUM(rc.like_count), 0)
+		       FROM reaction_counts rc
+		       JOIN contents c ON c.id = rc.content_id
+		      WHERE c.author_id = ? AND c.deleted_at IS NULL`, userID).
+		Scan(&likes)
+	stats.TotalLikesReceived = int(likes)
+
 	return &stats, nil
 }
 

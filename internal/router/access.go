@@ -6,16 +6,16 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
 // accessCheckParams holds the parameters extracted from a manifest entry
 // for the backend access-check call.
 type accessCheckParams struct {
-	TenantID          uint64
-	ContentID         uint64
-	RequiredTierLevel uint
-	HasPaidOnceBlocks bool
+	TenantID  uint64
+	RoutePath string
+	RuleID    string
 }
 
 // checkAccess determines whether the current request has permission to view
@@ -33,10 +33,17 @@ func (r *Router) checkAccess(req *http.Request, params accessCheckParams) bool {
 	ctx, cancel := context.WithTimeout(req.Context(), r.cfg.AccessCheckTimeout)
 	defer cancel()
 
-	url := fmt.Sprintf("http://%s/api/v1/internal/router/access-check?tenant_id=%d&content_id=%d&required_tier=%d&has_paid_once=%v",
-		r.cfg.BackendAddr, params.TenantID, params.ContentID, params.RequiredTierLevel, params.HasPaidOnceBlocks)
+	query := url.Values{}
+	query.Set("tenant_id", fmt.Sprintf("%d", params.TenantID))
+	if strings.TrimSpace(params.RoutePath) != "" {
+		query.Set("route_path", params.RoutePath)
+	}
+	if strings.TrimSpace(params.RuleID) != "" {
+		query.Set("rule_id", params.RuleID)
+	}
+	checkURL := fmt.Sprintf("http://%s/api/v1/internal/router/access-check?%s", r.cfg.BackendAddr, query.Encode())
 
-	checkReq, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	checkReq, err := http.NewRequestWithContext(ctx, http.MethodGet, checkURL, nil)
 	if err != nil {
 		log.Printf("[router] access-check request build failed: %v", err)
 		return false
@@ -66,6 +73,13 @@ func (r *Router) checkAccess(req *http.Request, params accessCheckParams) bool {
 		return false
 	}
 	return result.Allowed
+}
+
+func accessRuleID(rule *routeAccessRule) string {
+	if rule == nil {
+		return ""
+	}
+	return strings.TrimSpace(rule.RuleID)
 }
 
 // extractToken gets the visitor's JWT from Cookie or Authorization header.

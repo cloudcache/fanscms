@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="{{ if .Site }}{{ .Site.Language }}{{ else }}zh{{ end }}">
+<html lang="{{ if .Site }}{{ .Site.Language.Lang }}{{ else }}zh{{ end }}">
 <head>
 {{ template "partials/head.html" . }}
 </head>
@@ -9,32 +9,32 @@
 <main class="main-content">
   <article class="article">
     <header class="article-header">
-      {{ if .CoverImage }}
+      {{ with .Params.image }}
       <div class="article-cover">
-        <img src="{{ .CoverImage }}" alt="{{ .Title }}" />
+        <img src="{{ . }}" alt="{{ $.Title }}" />
       </div>
       {{ end }}
 
       <h1 class="article-title">{{ .Title }}</h1>
 
-      {{ if .Excerpt }}
-      <p class="article-subtitle">{{ .Excerpt }}</p>
+      {{ with .Description }}
+      <p class="article-subtitle">{{ . }}</p>
       {{ end }}
 
       <div class="article-meta">
         <div class="article-author">
-          {{ if .Author.AvatarURL }}
-          <img class="author-avatar" src="{{ .Author.AvatarURL }}" alt="{{ .Author.DisplayName }}" />
+          {{ with .Params.author.avatar }}
+          <img class="author-avatar" src="{{ . }}" alt="{{ $.Params.author.name }}" />
           {{ end }}
           <div class="author-info">
-            <span class="author-name">{{ .Author.DisplayName }}</span>
+            <span class="author-name">{{ .Params.author.name }}</span>
             <div class="meta-details">
-              <time datetime="{{ dateISO .PublishedAt }}">{{ formatDate .PublishedAt "Jan 2, 2006" }}</time>
+              <time datetime="{{ .Date.Format "2006-01-02T15:04:05Z07:00" }}">{{ .Date.Format "Jan 2, 2006" }}</time>
               <span class="meta-sep">&middot;</span>
-              <span>{{ .ReadTime }} min read</span>
-              {{ if .Categories }}
+              <span>{{ .ReadingTime }} min read</span>
+              {{ if .GetTerms "categories" }}
               <span class="meta-sep">&middot;</span>
-              {{ range $i, $cat := .Categories }}{{ if $i }}, {{ end }}<a href="/category/{{ $cat.Slug }}/">{{ $cat.Name }}</a>{{ end }}
+              {{ range $i, $cat := .GetTerms "categories" }}{{ if $i }}, {{ end }}<a href="{{ $cat.RelPermalink }}">{{ $cat.Title }}</a>{{ end }}
               {{ end }}
             </div>
           </div>
@@ -47,30 +47,27 @@
     </div>
 
     <footer class="article-footer">
-      {{ if .Tags }}
+      {{ if .GetTerms "tags" }}
       <div class="article-tags">
-        {{ range .Tags }}
-        <a href="/tag/{{ .Slug }}/" class="tag">{{ .Name }}</a>
+        {{ range .GetTerms "tags" }}
+        <a href="{{ .RelPermalink }}" class="tag">{{ .Title }}</a>
         {{ end }}
       </div>
       {{ end }}
 
-      <div class="article-reactions">
-        <span class="reaction">&#128077; {{ .Reactions.Like }}</span>
-        <span class="reaction">&#128172; {{ .CommentCount }}</span>
-      </div>
+      {{ template "partials/reactions.html" . }}
 
       <nav class="article-nav">
-        {{ if .PrevPost }}
-        <a class="nav-prev" href="/{{ .PrevPost.Slug }}/">
+        {{ with .PrevInSection }}
+        <a class="nav-prev" href="{{ .RelPermalink }}">
           <span class="nav-label">&larr; Previous</span>
-          <span class="nav-title">{{ .PrevPost.Title }}</span>
+          <span class="nav-title">{{ .Title }}</span>
         </a>
         {{ end }}
-        {{ if .NextPost }}
-        <a class="nav-next" href="/{{ .NextPost.Slug }}/">
+        {{ with .NextInSection }}
+        <a class="nav-next" href="{{ .RelPermalink }}">
           <span class="nav-label">Next &rarr;</span>
-          <span class="nav-title">{{ .NextPost.Title }}</span>
+          <span class="nav-title">{{ .Title }}</span>
         </a>
         {{ end }}
       </nav>
@@ -79,17 +76,14 @@
 </main>
 
 {{ template "partials/footer.html" . }}
-{{ if .HasBlurredContent }}
+{{ if .Params.paid }}
 <script>
 (function () {
-  var COOKIE_DOMAIN = '{{ .Site.CookieDomain }}'; // ".example.com" or ""
+  var COOKIE_DOMAIN = '{{ .Site.Data.platform.cookie_domain }}';
   var returnTo = encodeURIComponent(window.location.pathname + window.location.search);
   document.querySelectorAll('a[href="/login"],a[href^="/login?"]').forEach(function (a) {
     a.href = '/login?return_to=' + returnTo;
   });
-  // Blur-upgrade: sync token from localStorage → cookie, then reload so the
-  // router re-runs checkAccess and serves full content if access is granted.
-  // Guard: if cookie already present but blur still served → tier mismatch, skip.
   var token = localStorage.getItem('access_token');
   if (!token) return;
   var hasCookie = document.cookie.split(';').some(function (c) {

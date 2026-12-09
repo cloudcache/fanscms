@@ -1,0 +1,87 @@
+# CMS fallback i18n dictionary — English
+
+[home]
+other = "Home"
+
+[posts]
+other = "Posts"
+
+[articles]
+other = "Articles"
+
+[pages]
+other = "Pages"
+
+[categories]
+other = "Categories"
+
+[tags]
+other = "Tags"
+
+[about]
+other = "About"
+
+[contact]
+other = "Contact"
+
+[search]
+other = "Search"
+
+[read_more]
+other = "Read more"
+
+[prev_page]
+other = "Previous"
+
+[next_page]
+other = "Next"
+
+[recent_posts]
+other = "Recent posts"
+
+[featured]
+other = "Featured"
+
+[loading]
+other = "Loading"
+
+[error]
+other = "Error"
+
+[page_not_found]
+other = "Page not found"
+
+[empty_section]
+other = "No content yet."
+
+[lang_fallback_title]
+other = "This content is not available in your language"
+
+[lang_fallback_body]
+other = "Available in:"
+
+[read_in_other_lang]
+other = "Read in another language"
+
+[chrome_partial_translation_notice]
+other = "The active theme does not fully support this language; some interface text may remain in the original language."
+
+[powered_by]
+other = "Powered by"
+
+[lang_zh]
+other = "中文"
+[lang_en]
+other = "English"
+[lang_ja]
+other = "日本語"
+[lang_ko]
+other = "한국어"
+[lang_es]
+other = "Español"
+[lang_fr]
+other = "Français"
+[lang_de]
+other = "Deutsch"
+[lang_ru]
+other = "Русский"

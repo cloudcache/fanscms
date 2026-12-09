@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"cms/pkg/middleware"
 	"cms/pkg/response"
 
 	"github.com/gin-gonic/gin"
@@ -18,7 +19,7 @@ func NewHandler(svc *Service) *Handler {
 
 // RegisterRoutes registers audit-related routes on the admin router group.
 func (h *Handler) RegisterRoutes(admin *gin.RouterGroup) {
-	admin.GET("/audit-logs", h.ListAuditLogs)
+	admin.GET("/audit-logs", middleware.RequireRole("admin"), h.ListAuditLogs)
 }
 
 // ListAuditLogs handles GET /admin/audit-logs [admin+].

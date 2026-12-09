@@ -60,7 +60,7 @@ export default function SEOSettingsPage() {
 
   return (
     <div className="max-w-2xl">
-      <h1 className="text-2xl font-bold text-text mb-6">SEO 设置</h1>
+      <h1 className="text-2xl font-bold text-text mb-6">基础 GEO/SEO 设置</h1>
 
       {message && (
         <div
@@ -93,7 +93,7 @@ export default function SEOSettingsPage() {
             onChange={(e) => setMetaDescription(e.target.value)}
             rows={3}
             className="w-full px-3 py-2 border border-border rounded-lg text-sm focus:ring-2 focus:ring-primary/20 focus:border-primary resize-none"
-            placeholder="在搜索引擎结果中显示的描述文本"
+            placeholder="面向搜索引擎与生成式 AI 摘要的站点描述"
             maxLength={320}
           />
           <span className="text-xs text-text-muted">{metaDescription.length}/320</span>
@@ -117,7 +117,7 @@ export default function SEOSettingsPage() {
 
         {/* Preview */}
         <div>
-          <label className="block text-sm font-medium text-text mb-2">搜索结果预览</label>
+          <label className="block text-sm font-medium text-text mb-2">搜索与 AI 摘要预览</label>
           <div className="p-4 bg-bg-secondary rounded-lg">
             <div className="text-blue-700 text-base font-medium truncate">
               {metaTitle || '站点标题'}
@@ -136,7 +136,7 @@ export default function SEOSettingsPage() {
             className="inline-flex items-center gap-2 px-4 py-2 bg-primary text-white rounded-lg text-sm font-medium hover:bg-primary/90 disabled:opacity-50"
           >
             {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-            保存 SEO 设置
+            保存基础 GEO/SEO 设置
           </button>
         </div>
       </div>

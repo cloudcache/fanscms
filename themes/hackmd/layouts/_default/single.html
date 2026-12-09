@@ -11,47 +11,47 @@
     <article class="hmd-article" id="hmd-article">
 
       {{/* Cover image */}}
-      {{ if .CoverImage }}
+      {{ with .Params.image }}
       <div class="hmd-article-cover">
-        <img src="{{ .CoverImage }}" alt="{{ .Title }}" />
+        <img src="{{ . }}" alt="{{ $.Title }}" />
       </div>
       {{ end }}
 
       {{/* Header */}}
       <header class="hmd-article-header">
         {{/* Breadcrumb / categories */}}
-        {{ if .Categories }}
+        {{ if .GetTerms "categories" }}
         <div class="hmd-article-cats">
-          {{ range .Categories }}
-          <a href="/category/{{ .Slug }}/" class="hmd-cat-link">{{ .Name }}</a>
+          {{ range .GetTerms "categories" }}
+          <a href="{{ .RelPermalink }}" class="hmd-cat-link">{{ .Title }}</a>
           {{ end }}
         </div>
         {{ end }}
 
         <h1 class="hmd-article-title">{{ .Title }}</h1>
 
-        {{ if .Excerpt }}
-        <p class="hmd-article-subtitle">{{ .Excerpt }}</p>
+        {{ with .Description }}
+        <p class="hmd-article-subtitle">{{ . }}</p>
         {{ end }}
 
         <div class="hmd-article-meta">
           <div class="hmd-article-author-block">
-            {{ if .Author.AvatarURL }}
-            <img class="hmd-avatar hmd-avatar--md" src="{{ .Author.AvatarURL }}" alt="{{ .Author.DisplayName }}" />
+            {{ with .Params.author.avatar }}
+            <img class="hmd-avatar hmd-avatar--md" src="{{ . }}" alt="{{ $.Params.author.name }}" />
             {{ else }}
-            <span class="hmd-avatar-placeholder hmd-avatar--md">{{ if .Author.DisplayName }}{{ slice .Author.DisplayName 0 1 }}{{ else }}?{{ end }}</span>
+            <span class="hmd-avatar-placeholder hmd-avatar--md">{{ with $.Params.author.name }}{{ substr . 0 1 }}{{ else }}?{{ end }}</span>
             {{ end }}
             <div class="hmd-article-author-info">
-              <span class="hmd-article-author-name">{{ .Author.DisplayName }}</span>
+              <span class="hmd-article-author-name">{{ .Params.author.name }}</span>
               <div class="hmd-article-meta-row">
-                <time datetime="{{ dateISO .PublishedAt }}">{{ formatDate .PublishedAt "January 2, 2006" }}</time>
-                {{ if .ReadTime }}
+                <time datetime="{{ .Date.Format "2006-01-02T15:04:05Z07:00" }}">{{ .Date.Format "January 2, 2006" }}</time>
+                {{ if .ReadingTime }}
                 <span class="hmd-meta-sep">&middot;</span>
-                <span>{{ .ReadTime }} min read</span>
+                <span>{{ .ReadingTime }} min read</span>
                 {{ end }}
-                {{ if .Version }}
+                {{ with .Params.version }}
                 <span class="hmd-meta-sep">&middot;</span>
-                <span class="hmd-version-badge">v{{ .Version }}</span>
+                <span class="hmd-version-badge">v{{ . }}</span>
                 {{ end }}
               </div>
             </div>
@@ -61,11 +61,11 @@
           <div class="hmd-article-actions">
             <span class="hmd-reaction-count">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg>
-              {{ .Reactions.Like }}
+              <span id="hmd-like-count">0</span>
             </span>
             <span class="hmd-reaction-count">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-              {{ .CommentCount }}
+              0
             </span>
           </div>
         </div>
@@ -77,34 +77,34 @@
       </div>
 
       {{/* Tags */}}
-      {{ if .Tags }}
+      {{ if .GetTerms "tags" }}
       <div class="hmd-article-tags">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
-        {{ range .Tags }}
-        <a href="/tag/{{ .Slug }}/" class="hmd-tag">{{ .Name }}</a>
+        {{ range .GetTerms "tags" }}
+        <a href="{{ .RelPermalink }}" class="hmd-tag">{{ .Title }}</a>
         {{ end }}
       </div>
       {{ end }}
 
       {{/* Prev / Next navigation */}}
-      {{ if or .PrevPost .NextPost }}
+      {{ if or .PrevInSection .NextInSection }}
       <nav class="hmd-article-nav" aria-label="Article navigation">
-        {{ if .PrevPost }}
-        <a class="hmd-nav-card hmd-nav-card--prev" href="/{{ .PrevPost.Slug }}/">
+        {{ with .PrevInSection }}
+        <a class="hmd-nav-card hmd-nav-card--prev" href="{{ .RelPermalink }}">
           <span class="hmd-nav-card-label">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="15 18 9 12 15 6"/></svg>
             Previous
           </span>
-          <span class="hmd-nav-card-title">{{ .PrevPost.Title }}</span>
+          <span class="hmd-nav-card-title">{{ .Title }}</span>
         </a>
         {{ else }}<span></span>{{ end }}
-        {{ if .NextPost }}
-        <a class="hmd-nav-card hmd-nav-card--next" href="/{{ .NextPost.Slug }}/">
+        {{ with .NextInSection }}
+        <a class="hmd-nav-card hmd-nav-card--next" href="{{ .RelPermalink }}">
           <span class="hmd-nav-card-label">
             Next
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="9 18 15 12 9 6"/></svg>
           </span>
-          <span class="hmd-nav-card-title">{{ .NextPost.Title }}</span>
+          <span class="hmd-nav-card-title">{{ .Title }}</span>
         </a>
         {{ else }}<span></span>{{ end }}
       </nav>
@@ -127,10 +127,10 @@
 </main>
 
 {{ template "partials/footer.html" . }}
-{{ if .HasBlurredContent }}
+{{ if .Params.paid }}
 <script>
 (function () {
-  var COOKIE_DOMAIN = '{{ .Site.CookieDomain }}';
+  var COOKIE_DOMAIN = '{{ .Site.Data.platform.cookie_domain }}';
   var returnTo = encodeURIComponent(window.location.pathname + window.location.search);
   document.querySelectorAll('a[href="/login"],a[href^="/login?"]').forEach(function (a) {
     a.href = '/login?return_to=' + returnTo;

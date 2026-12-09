@@ -51,6 +51,7 @@ export default function CreatorPaymentSettingsPage() {
   const [provider, setProvider] = useState<ProviderKey | ''>('');
   const [fields, setFields] = useState<Record<string, string>>({});
   const [sandbox, setSandbox] = useState(false);
+  const [tenantId, setTenantId] = useState<number | null>(null);
 
   useEffect(() => { loadSettings(); }, []);
 
@@ -59,8 +60,10 @@ export default function CreatorPaymentSettingsPage() {
       const res = (await api.creatorGetPaymentSettings()) as ApiResponse<{
         configured: boolean;
         payment_gateway?: Record<string, unknown>;
+        tenant_id?: number;
       }>;
 
+      if (res.data?.tenant_id) setTenantId(res.data.tenant_id);
       if (res.data?.configured && res.data.payment_gateway) {
         const pg = res.data.payment_gateway;
         setConfigured(true);
@@ -122,7 +125,7 @@ export default function CreatorPaymentSettingsPage() {
   if (gateLocked) {
     return (
       <div className="max-w-2xl">
-        <h1 className="text-2xl font-bold text-text mb-6">支付设置</h1>
+        <h1 className="text-2xl font-bold text-text mb-6">收款设置</h1>
         <div className="bg-white rounded-xl border border-border p-8 text-center">
           <Lock size={40} className="mx-auto text-text-muted mb-4" />
           <h2 className="text-lg font-semibold text-text mb-2">当前套餐不支持自定义支付</h2>
@@ -147,7 +150,7 @@ export default function CreatorPaymentSettingsPage() {
     <div className="max-w-2xl">
       <div className="flex items-center justify-between mb-6">
         <div>
-          <h1 className="text-2xl font-bold text-text">支付设置</h1>
+          <h1 className="text-2xl font-bold text-text">收款设置</h1>
           <p className="text-sm text-text-muted mt-1">绑定你的支付网关，用于收取访客订阅费</p>
         </div>
         <button
@@ -174,6 +177,18 @@ export default function CreatorPaymentSettingsPage() {
         <div className="mb-4 px-4 py-2 rounded-lg bg-green-50 text-green-700 text-sm flex items-center gap-2">
           <Check size={14} />
           已配置 {PROVIDERS.find((p) => p.value === provider)?.label || provider} 支付网关
+        </div>
+      )}
+
+      {/* Webhook URL — the creator must register THIS exact URL in their own gateway's
+          dashboard so callbacks are verified with their key and access is granted. */}
+      {configured && tenantId && provider && provider !== 'x402' && (
+        <div className="mb-4 px-4 py-3 rounded-lg bg-amber-50 text-amber-800 text-sm">
+          <p className="font-medium mb-1">⚠️ 请在你的 {PROVIDERS.find((p) => p.value === provider)?.label || provider} 后台配置 Webhook 回调地址：</p>
+          <code className="block break-all bg-white/70 border border-amber-200 rounded px-2 py-1 text-xs text-amber-900">
+            {(typeof window !== 'undefined' ? window.location.origin : '')}/api/v1/webhooks/payment/tenant/{tenantId}?provider={provider}
+          </code>
+          <p className="mt-1 text-xs text-amber-700">未配置此回调，使用你自有网关的订单将无法自动确认。</p>
         </div>
       )}
 

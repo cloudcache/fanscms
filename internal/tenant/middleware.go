@@ -4,6 +4,8 @@ import (
 	"net"
 	"strings"
 
+	"cms/pkg/tenantctx"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -40,6 +42,12 @@ func Middleware(svc *Service, platformDomain string) gin.HandlerFunc {
 
 		lookupHost := normalizeLookupHost(host)
 		if lookupHost != "" && !strings.HasPrefix(lookupHost, "localhost") && !strings.HasPrefix(lookupHost, "127.") && !isIPHost(lookupHost) {
+			if isPlatformAppHost(lookupHost, normalizedPlatformDomain) {
+				c.Set(ContextKeyTenantID, uint64(0))
+				c.Next()
+				return
+			}
+
 			// Custom domain (including platform-like host explicitly bound in tenant_domains).
 			if lookupHost != normalizedPlatformDomain {
 				t, err = svc.GetByDomain(ctx, lookupHost)
@@ -98,6 +106,13 @@ func Middleware(svc *Service, platformDomain string) gin.HandlerFunc {
 	}
 }
 
+func isPlatformAppHost(host, platformDomain string) bool {
+	if host == "" || platformDomain == "" {
+		return false
+	}
+	return host == "app."+platformDomain || host == "www."+platformDomain
+}
+
 func normalizeLookupHost(host string) string {
 	h := strings.TrimSpace(strings.ToLower(host))
 	return strings.Trim(h, "[]")
@@ -110,6 +125,9 @@ func isIPHost(host string) bool {
 func setTenant(c *gin.Context, t *Tenant) {
 	c.Set(ContextKeyTenantID, t.ID)
 	c.Set(ContextKeyTenant, t)
+	// Also carry the tenant on the request context so the GORM tenant-isolation plugin
+	// can scope queries that use db.WithContext(c.Request.Context()).
+	c.Request = c.Request.WithContext(tenantctx.With(c.Request.Context(), t.ID))
 }
 
 // GetTenantID extracts the tenant ID from the gin context.

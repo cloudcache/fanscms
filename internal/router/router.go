@@ -22,6 +22,7 @@ type Router struct {
 	db            *gorm.DB
 	tenants       *tenantCache
 	manifests     *manifestCache
+	accessRules   *accessRulesCache
 	backendProxy  *httputil.ReverseProxy
 	frontendProxy *httputil.ReverseProxy
 	httpClient    *http.Client
@@ -31,11 +32,12 @@ type Router struct {
 // New creates a Router with the given config and DB connection.
 func New(cfg Config, db *gorm.DB) *Router {
 	r := &Router{
-		cfg:        cfg,
-		db:         db,
-		tenants:    newTenantCache(cfg.Cache.TenantTTL),
-		manifests:  newManifestCache(cfg.PublicRoot, cfg.Cache.ManifestTTL),
-		httpClient: &http.Client{Timeout: cfg.AccessCheckTimeout},
+		cfg:         cfg,
+		db:          db,
+		tenants:     newTenantCache(cfg.Cache.TenantTTL),
+		manifests:   newManifestCache(cfg.PublicRoot, cfg.Cache.ManifestTTL),
+		accessRules: newAccessRulesCache(cfg.PublicRoot, cfg.Cache.ManifestTTL),
+		httpClient:  &http.Client{Timeout: cfg.AccessCheckTimeout},
 	}
 
 	// Backend reverse proxy (cms-server)
@@ -74,6 +76,13 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	// 2a. Suspended / blocked tenants — serve a friendly unavailable page
+	// instead of routing normally (which would either show stale content or 404).
+	if !tenant.IsServable() {
+		r.serveTenantUnavailable(w, tenant)
+		return
+	}
+
 	p := cleanPath(req.URL.Path)
 
 	// 3. API requests → proxy to cms-server
@@ -109,11 +118,32 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// being redirected to the platform.
 	// The platform domain's /login and /register are handled by Next.js (step 1).
 	switch p {
-	case "/login":
+	case "/login", "/_cms/login":
 		r.serveLoginPage(w, req, tenant)
 		return
-	case "/register":
+	case "/register", "/_cms/register":
 		r.serveRegisterPage(w, req, tenant)
+		return
+	case "/subscribe", "/_cms/subscribe":
+		r.serveSubscribePage(w, req, tenant)
+		return
+	case "/_cms/recharge":
+		r.serveRechargePage(w, req, tenant)
+		return
+	case "/_cms/purchase":
+		r.servePurchasePage(w, req, tenant)
+		return
+	case "/_cms/account":
+		r.serveAccountPage(w, req, tenant)
+		return
+	case "/_cms/account/subscriptions":
+		r.serveAccountSubscriptionsPage(w, req, tenant)
+		return
+	case "/_cms/account/purchases":
+		r.serveAccountPurchasesPage(w, req, tenant)
+		return
+	case "/_cms/logout":
+		r.handleLogout(w, req)
 		return
 	}
 
@@ -141,9 +171,13 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// 6. Page routing via manifest
 	entry := m.LookupEntry(p)
 
-	// Non-manifest pages: try serving from output root (list pages, sitemap, etc.)
+	// Non-manifest pages: try serving from public/ (list pages, sitemap, etc.)
 	if entry == nil {
-		// Try direct file in tenant output dir (index.html, category/, tag/, sitemap.xml, etc.)
+		// Hugo output lives under public/ — try public/{path} first, then root {path}
+		// for backward compatibility with older builds.
+		if r.tryServeRootFile(w, req, tenant.Slug, filepath.Join("public", p)) {
+			return
+		}
 		if r.tryServeRootFile(w, req, tenant.Slug, p) {
 			return
 		}
@@ -158,16 +192,51 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 
 	// 7b. Protected page → access decision
+	applyProtectedPageCacheHeaders(w.Header())
+	rule := r.accessRules.getRule(tenant.Slug, p)
 	if r.checkAccess(req, accessCheckParams{
-		TenantID:          tenant.ID,
-		ContentID:         entry.ContentID,
-		RequiredTierLevel: entry.RequiredTierLevel,
-		HasPaidOnceBlocks: entry.HasPaidOnceBlocks,
+		TenantID:  tenant.ID,
+		RoutePath: p,
+		RuleID:    accessRuleID(rule),
 	}) {
-		r.serveFile(w, req, tenant.Slug, filepath.Join("protected", "full", p))
+		// Subscriber / authorised → full content; fall back to public if missing.
+		if !r.tryServeRootFile(w, req, tenant.Slug, filepath.Join("protected", "full", p)) {
+			r.serveFile(w, req, tenant.Slug, filepath.Join("public", p))
+		}
 	} else {
-		r.serveFile(w, req, tenant.Slug, filepath.Join("protected", "blur", p))
+		// Not authorised → blur version; fall back to login redirect if missing.
+		if !r.tryServeRootFile(w, req, tenant.Slug, filepath.Join("protected", "blur", p)) {
+			if !r.tryServeRootFile(w, req, tenant.Slug, filepath.Join("public", p)) {
+				http.Redirect(w, req, "/_cms/login?return_to="+req.URL.Path, http.StatusFound)
+			}
+		}
 	}
+}
+
+func applyProtectedPageCacheHeaders(h http.Header) {
+	if h == nil {
+		return
+	}
+	h.Set("Cache-Control", "private, no-store, max-age=0")
+	h.Set("Pragma", "no-cache")
+	appendVaryHeader(h, "Cookie")
+	appendVaryHeader(h, "Authorization")
+}
+
+func appendVaryHeader(h http.Header, value string) {
+	value = strings.TrimSpace(value)
+	if h == nil || value == "" {
+		return
+	}
+	existing := h.Values("Vary")
+	for _, headerValue := range existing {
+		for _, item := range strings.Split(headerValue, ",") {
+			if strings.EqualFold(strings.TrimSpace(item), value) {
+				return
+			}
+		}
+	}
+	h.Add("Vary", value)
 }
 
 // ---------------------------------------------------------------------------
@@ -198,7 +267,11 @@ func (r *Router) proxyBackend(w http.ResponseWriter, req *http.Request) {
 // serveFile serves a file from the tenant's build output directory.
 // relPath is relative to the tenant's output root (e.g. "public/posts/hello/index.html").
 func (r *Router) serveFile(w http.ResponseWriter, req *http.Request, slug, relPath string) {
-	absPath := filepath.Join(r.cfg.PublicRoot, "@"+slug, relPath)
+	absPath, ok := r.tenantAbsPath(slug, relPath)
+	if !ok {
+		r.serve404Page(w, req, slug)
+		return
+	}
 
 	// Normalise: if relPath doesn't end with a filename, try index.html
 	if !hasFileExtension(relPath) {
@@ -215,7 +288,10 @@ func (r *Router) serveFile(w http.ResponseWriter, req *http.Request, slug, relPa
 // (not under public/ or protected/) — e.g. index.html, sitemap.xml, feed.xml,
 // category/*/index.html, tag/*/index.html, page/*/index.html.
 func (r *Router) tryServeRootFile(w http.ResponseWriter, req *http.Request, slug, reqPath string) bool {
-	absPath := filepath.Join(r.cfg.PublicRoot, "@"+slug, reqPath)
+	absPath, ok := r.tenantAbsPath(slug, reqPath)
+	if !ok {
+		return false
+	}
 
 	// Try exact path
 	if info, err := os.Stat(absPath); err == nil && !info.IsDir() {
@@ -243,36 +319,115 @@ func (r *Router) serveNotFound(w http.ResponseWriter, req *http.Request, reason 
 }
 
 func (r *Router) serve404Page(w http.ResponseWriter, req *http.Request, slug string) {
-	// Try tenant's custom 404 page
-	custom404 := filepath.Join(r.cfg.PublicRoot, "@"+slug, "404.html")
-	if _, err := os.Stat(custom404); err == nil {
-		w.WriteHeader(http.StatusNotFound)
-		data, _ := os.ReadFile(custom404)
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Write(data)
+	// 1. Theme-rendered 404 at output root (GoEngine writes it here).
+	if r.tryServeStatus(w, http.StatusNotFound, filepath.Join(r.cfg.PublicRoot, "@"+slug, "404.html")) {
 		return
 	}
-	// Fallback: try public/404.html
-	custom404pub := filepath.Join(r.cfg.PublicRoot, "@"+slug, "public", "404.html")
-	if _, err := os.Stat(custom404pub); err == nil {
-		w.WriteHeader(http.StatusNotFound)
-		data, _ := os.ReadFile(custom404pub)
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Write(data)
+	// 2. Hugo output under public/ (framework build writes here).
+	if r.tryServeStatus(w, http.StatusNotFound, filepath.Join(r.cfg.PublicRoot, "@"+slug, "public", "404.html")) {
 		return
 	}
-	http.Error(w, "Not Found", http.StatusNotFound)
+	// 3. Built-in fallback — friendly HTML, never a bare text response.
+	r.serveBuiltin404(w, slug)
+}
+
+// tryServeStatus serves path with the given HTTP status code when the file
+// exists. Returns true on success so the caller can early-return.
+func (r *Router) tryServeStatus(w http.ResponseWriter, status int, path string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write(data)
+	return true
+}
+
+// serveBuiltin404 renders a minimal but friendly 404 page when the tenant has
+// no theme-generated 404.html (e.g. brand-new site, never built).
+func (r *Router) serveBuiltin404(w http.ResponseWriter, slug string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusNotFound)
+	fmt.Fprintf(w, `<!doctype html>
+<html><head><meta charset="utf-8"><title>页面不存在 · %s</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{display:flex;justify-content:center;align-items:center;min-height:100vh;
+     font-family:system-ui,-apple-system,sans-serif;background:#f9fafb;color:#111}
+.card{text-align:center;padding:3rem 2rem;max-width:420px}
+.code{font-size:4rem;font-weight:700;color:#e5e7eb;line-height:1;margin-bottom:1rem}
+h1{font-size:1.25rem;font-weight:600;margin-bottom:.75rem}
+p{color:#6b7280;line-height:1.6;font-size:.9rem;margin-bottom:1.5rem}
+a{color:#4f46e5;text-decoration:none}a:hover{text-decoration:underline}
+</style></head>
+<body><div class="card">
+  <div class="code">404</div>
+  <h1>页面不存在</h1>
+  <p>您访问的页面不存在或已被移除。</p>
+  <a href="/">← 返回首页</a>
+</div></body></html>`, slug)
 }
 
 func (r *Router) serveBuildPending(w http.ResponseWriter, tenant *TenantInfo) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusServiceUnavailable)
 	fmt.Fprintf(w, `<!doctype html>
-<html><head><meta charset="utf-8"><title>%s</title>
-<style>body{display:flex;justify-content:center;align-items:center;min-height:100vh;margin:0;font-family:system-ui;background:#f5f5f5;color:#333}
-.box{text-align:center;padding:2rem}h1{font-size:1.5rem}p{color:#666}</style></head>
-<body><div class="box"><h1>🚧 站点正在建设中</h1><p>%s 的站点尚未发布，请稍后再试。</p></div></body></html>`,
+<html><head><meta charset="utf-8"><title>即将上线 · %s</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{display:flex;justify-content:center;align-items:center;min-height:100vh;
+     font-family:system-ui,-apple-system,sans-serif;background:#f9fafb;color:#111}
+.card{text-align:center;padding:3rem 2rem;max-width:420px}
+.icon{font-size:3rem;margin-bottom:1.25rem}
+h1{font-size:1.5rem;font-weight:600;margin-bottom:.75rem}
+p{color:#6b7280;line-height:1.6;font-size:.95rem}
+</style></head>
+<body><div class="card">
+  <div class="icon">✨</div>
+  <h1>即将上线</h1>
+  <p>这里是 <strong>%s</strong> 的站点，内容正在准备中，敬请期待。</p>
+</div></body></html>`,
 		tenant.Slug, tenant.Slug)
+}
+
+// serveTenantUnavailable renders a friendly "site unavailable" page for
+// suspended or blocked tenants. It returns HTTP 451 (Unavailable For Legal
+// Reasons) for blocked accounts and 503 for temporarily suspended ones so
+// search-engine crawlers handle them correctly.
+func (r *Router) serveTenantUnavailable(w http.ResponseWriter, tenant *TenantInfo) {
+	statusCode := http.StatusServiceUnavailable // 503 — suspended
+	icon := "🔒"
+	heading := "站点已暂停"
+	body := "该站点目前暂时无法访问，请稍后再试。"
+
+	if tenant.Status == "blocked" {
+		statusCode = http.StatusUnavailableForLegalReasons // 451
+		icon = "🚫"
+		heading = "站点已停止服务"
+		body = "根据平台规定，该站点已被停止服务。"
+	}
+
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(statusCode)
+	fmt.Fprintf(w, `<!doctype html>
+<html><head><meta charset="utf-8"><title>%s · %s</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{display:flex;justify-content:center;align-items:center;min-height:100vh;
+     font-family:system-ui,-apple-system,sans-serif;background:#f9fafb;color:#111}
+.card{text-align:center;padding:3rem 2rem;max-width:420px}
+.icon{font-size:3rem;margin-bottom:1.25rem}
+h1{font-size:1.5rem;font-weight:600;margin-bottom:.75rem}
+p{color:#6b7280;line-height:1.6;font-size:.95rem}
+</style></head>
+<body><div class="card">
+  <div class="icon">%s</div>
+  <h1>%s</h1>
+  <p>%s</p>
+</div></body></html>`,
+		heading, tenant.Slug,
+		icon, heading, body)
 }
 
 // ---------------------------------------------------------------------------
@@ -287,6 +442,28 @@ func cleanPath(p string) string {
 	return path.Clean(p)
 }
 
+// tenantAbsPath resolves relPath under the tenant's output root and rejects any
+// path that escapes it (defence against encoded ".." / traversal in URLs).
+func (r *Router) tenantAbsPath(slug, relPath string) (string, bool) {
+	root := filepath.Join(r.cfg.PublicRoot, "@"+slug)
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return "", false
+	}
+	absTarget, err := filepath.Abs(filepath.Join(root, relPath))
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(absRoot, absTarget)
+	if err != nil {
+		return "", false
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", false
+	}
+	return absTarget, true
+}
+
 // hasFileExtension returns true if the path ends with a file extension.
 func hasFileExtension(p string) bool {
 	ext := filepath.Ext(filepath.Base(p))
@@ -295,4 +472,3 @@ func hasFileExtension(p string) bool {
 
 // Ensure Router implements http.Handler.
 var _ http.Handler = (*Router)(nil)
-

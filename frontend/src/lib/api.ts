@@ -4,6 +4,13 @@ import type {
   Content,
   Category,
   Tag,
+  CurationItem,
+  CurationEntry,
+  TenantMember,
+  TenantMemberInvite,
+  InviteInfo,
+  TenantRef,
+  GitConfig,
   Comment,
   AdminComment,
   SubscriptionProduct,
@@ -16,9 +23,19 @@ import type {
   AuditLog,
   SiteConfig,
   ContentVersion,
+  MemberLabel,
+  MemberRow,
+  NewsletterCampaign,
+  MemberImportSummary,
+  MemberWebhook,
+  MemberSegment,
+  MemberAnalytics,
+  MemberWebhookDelivery,
   DashboardStats,
   BuildJob,
   MarkdownContent,
+  WorkspaceVisualEditorProfile,
+  VisualEditorContentProfile,
   UploadResult,
   Theme,
   TemplateFile,
@@ -49,12 +66,23 @@ import type {
   CreatorEarnings,
   EarningRecord,
   WithdrawalRequest,
+  ComposeContentPayload,
 } from '@/types';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE || '/api/v1';
 
 class ApiClient {
   private token: string | null = null;
+
+  private getTenantForwardHeaders(): Record<string, string> {
+    if (typeof window === 'undefined') return {};
+    const host = window.location.host;
+    const proto = window.location.protocol.replace(':', '');
+    const headers: Record<string, string> = {};
+    if (host) headers['X-Forwarded-Host'] = host;
+    if (proto) headers['X-Forwarded-Proto'] = proto;
+    return headers;
+  }
 
   // ── Token refresh 三层防御 ──────────────────────────────────
   //
@@ -94,12 +122,21 @@ class ApiClient {
   private async request<T>(path: string, options: RequestInit = {}): Promise<T> {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
+      ...this.getTenantForwardHeaders(),
       ...(options.headers as Record<string, string>),
     };
 
     const token = this.getToken();
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
+    }
+
+    // Active-site selection for collaborators: send X-Tenant-ID on /creator routes
+    // so the backend resolves the chosen tenant + membership role (report 11 §B).
+    // Owners acting on their own site leave this unset.
+    if (typeof window !== 'undefined' && path.startsWith('/creator/')) {
+      const activeTenant = window.localStorage.getItem('active_tenant_id');
+      if (activeTenant) headers['X-Tenant-ID'] = activeTenant;
     }
 
     // 记住本次请求携带的 token，用于后面判断是否已被别人刷新
@@ -152,17 +189,35 @@ class ApiClient {
 
   /** Upload helper — does NOT set Content-Type (browser adds multipart boundary automatically) */
   private async upload<T>(path: string, formData: FormData): Promise<T> {
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = {
+      ...this.getTenantForwardHeaders(),
+    };
     const token = this.getToken();
     if (token) headers['Authorization'] = `Bearer ${token}`;
+    // Uploads (e.g. /media) resolve the tenant from the request; collaborators and
+    // admins must send the active site or the upload targets the wrong tenant.
+    if (typeof window !== 'undefined') {
+      const activeTenant = window.localStorage.getItem('active_tenant_id');
+      if (activeTenant) headers['X-Tenant-ID'] = activeTenant;
+    }
 
     const res = await fetch(`${API_BASE}${path}`, {
       method: 'POST',
       headers,
       body: formData,
     });
-    const data = await res.json();
-    if (data.code !== 0) throw new ApiError(data.code, data.message, data.errors);
+    const text = await res.text();
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      // Non-JSON response — typically a 413 Payload Too Large from a reverse
+      // proxy / WAF in front of the API, or a 502/504 gateway error.
+      throw new ApiError(res.status, text || `HTTP ${res.status}`, []);
+    }
+    if (!res.ok || data.code !== 0) {
+      throw new ApiError(data.code ?? res.status, data.message ?? `HTTP ${res.status}`, data.errors ?? []);
+    }
     return data;
   }
 
@@ -316,6 +371,20 @@ class ApiClient {
     });
   }
 
+  async requestMagicLink(email: string) {
+    return this.request<ApiResponse<{ message: string }>>('/auth/magic-link', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+  }
+
+  async verifyMagicLink(token: string) {
+    return this.request<ApiResponse<{ access_token: string; refresh_token: string; expires_in: number }>>('/auth/magic-link/verify', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    });
+  }
+
   async login(email: string, password: string) {
     return this.request<ApiResponse<AuthTokens>>('/auth/login', {
       method: 'POST',
@@ -330,11 +399,43 @@ class ApiClient {
     });
   }
 
+  async becomeCreator() {
+    return this.request<ApiResponse<AuthTokens>>('/users/me/become-creator', { method: 'POST' });
+  }
+
   async logout() {
     const rt = typeof window !== 'undefined' ? localStorage.getItem('refresh_token') : null;
     return this.request<ApiResponse<null>>('/auth/logout', {
       method: 'POST',
       body: JSON.stringify({ refresh_token: rt }),
+    });
+  }
+
+  async forgotPassword(email: string) {
+    return this.request<ApiResponse<{ message: string }>>('/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+  }
+
+  async resetPassword(token: string, password: string) {
+    return this.request<ApiResponse<{ message: string }>>('/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify({ token, password }),
+    });
+  }
+
+  async verifyEmail(token: string) {
+    return this.request<ApiResponse<{ message: string }>>('/auth/verify-email', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    });
+  }
+
+  async resendVerification(email: string) {
+    return this.request<ApiResponse<{ message: string }>>('/auth/resend-verification', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
     });
   }
 
@@ -356,6 +457,10 @@ class ApiClient {
       method: 'PUT',
       body: JSON.stringify({ old_password: oldPassword, new_password: newPassword }),
     });
+  }
+
+  async closeAccount() {
+    return this.request<ApiResponse<{ message: string }>>('/users/me/close', { method: 'POST' });
   }
 
   // ─────────────────────────── Public Contents ───────────────────────────
@@ -428,6 +533,10 @@ class ApiClient {
     });
   }
 
+  async getOrder(orderNo: string) {
+    return this.request<ApiResponse<Order>>(`/orders/${encodeURIComponent(orderNo)}`);
+  }
+
   // ─────────────────────────── Categories & Tags (public) ───────────────────────────
 
   async getCategories() {
@@ -456,14 +565,14 @@ class ApiClient {
     return this.request<ApiResponse<Category[]>>('/creator/categories');
   }
 
-  async creatorCreateCategory(data: { name: string; slug?: string; parent_id?: number; description?: string; sort_order?: number }) {
+  async creatorCreateCategory(data: { name: string; slug?: string; parent_id?: number; description?: string; sort_order?: number; show_in_menu?: boolean }) {
     return this.request<ApiResponse<Category>>('/creator/categories', {
       method: 'POST',
       body: JSON.stringify(data),
     });
   }
 
-  async creatorUpdateCategory(id: number, data: { name: string; slug?: string; parent_id?: number; description?: string; sort_order?: number }) {
+  async creatorUpdateCategory(id: number, data: { name: string; slug?: string; parent_id?: number; description?: string; sort_order?: number; show_in_menu?: boolean }) {
     return this.request<ApiResponse<Category>>(`/creator/categories/${id}`, {
       method: 'PUT',
       body: JSON.stringify(data),
@@ -494,6 +603,106 @@ class ApiClient {
 
   async creatorDeleteTag(id: number) {
     return this.request<ApiResponse<null>>(`/creator/tags/${id}`, { method: 'DELETE' });
+  }
+
+  // ─── content curation (featured / recommended / pinned) — report 11 §C ───
+  async creatorGetCurations(contentId: string) {
+    return this.request<ApiResponse<CurationEntry[]>>(`/creator/contents/${contentId}/curations`);
+  }
+
+  async creatorSetCurations(contentId: string, items: CurationItem[]) {
+    return this.request<ApiResponse<null>>(`/creator/contents/${contentId}/curations`, {
+      method: 'PUT',
+      body: JSON.stringify({ items }),
+    });
+  }
+
+  async adminGetCurations(contentId: string) {
+    return this.request<ApiResponse<CurationEntry[]>>(`/admin/contents/${contentId}/curations`);
+  }
+
+  async adminSetCurations(contentId: string, items: CurationItem[]) {
+    return this.request<ApiResponse<null>>(`/admin/contents/${contentId}/curations`, {
+      method: 'PUT',
+      body: JSON.stringify({ items }),
+    });
+  }
+
+  // ─── collaborators / team (report 11 §B) ───
+  async creatorListMembers() {
+    return this.request<ApiResponse<TenantMember[]>>('/creator/members');
+  }
+
+  async creatorListInvites() {
+    return this.request<ApiResponse<TenantMemberInvite[]>>('/creator/invites');
+  }
+
+  async creatorInviteMember(email: string, role: string) {
+    return this.request<ApiResponse<TenantMemberInvite>>('/creator/members/invite', {
+      method: 'POST',
+      body: JSON.stringify({ email, role }),
+    });
+  }
+
+  async creatorUpdateMemberRole(memberId: number, role: string) {
+    return this.request<ApiResponse<null>>(`/creator/members/${memberId}/role`, {
+      method: 'PUT',
+      body: JSON.stringify({ role }),
+    });
+  }
+
+  async creatorRemoveMember(memberId: number) {
+    return this.request<ApiResponse<null>>(`/creator/members/${memberId}`, { method: 'DELETE' });
+  }
+
+  async creatorRevokeInvite(inviteId: number) {
+    return this.request<ApiResponse<null>>(`/creator/invites/${inviteId}`, { method: 'DELETE' });
+  }
+
+  async getInviteInfo(token: string) {
+    return this.request<ApiResponse<InviteInfo>>(`/invite/${token}`);
+  }
+
+  async acceptInvite(token: string) {
+    return this.request<ApiResponse<TenantMember>>('/invite/accept', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    });
+  }
+
+  async myTenants() {
+    return this.request<ApiResponse<TenantRef[]>>('/me/tenants');
+  }
+
+  /** Active collaborator site selection (sent as X-Tenant-ID on /creator routes). */
+  setActiveTenant(id: number | null) {
+    if (typeof window === 'undefined') return;
+    if (id == null) window.localStorage.removeItem('active_tenant_id');
+    else window.localStorage.setItem('active_tenant_id', String(id));
+  }
+
+  getActiveTenant(): number | null {
+    if (typeof window === 'undefined') return null;
+    const v = window.localStorage.getItem('active_tenant_id');
+    return v ? Number(v) : null;
+  }
+
+  // ─── git-sync binding (report 11 §Git binding) ───
+  async getGitConfig() {
+    return this.request<ApiResponse<GitConfig>>('/creator/site/git');
+  }
+
+  async updateGitConfig(data: { repo_url: string; branch: string; sync_enabled: boolean }) {
+    return this.request<ApiResponse<null>>('/creator/site/git', {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async rotateGitSecret() {
+    return this.request<ApiResponse<{ webhook_secret: string; webhook_url: string }>>('/creator/site/git/secret', {
+      method: 'POST',
+    });
   }
 
   // ═══════════════════════════ ADMIN ════════════════════════��══
@@ -529,7 +738,7 @@ class ApiClient {
   }
 
   async adminUpdateStatus(id: string, status: string, scheduledAt?: string) {
-    return this.request<ApiResponse<Content>>(`/admin/contents/${id}/status`, {
+    return this.request<ApiResponse<{ content: Content; build_queued?: boolean }>>(`/admin/contents/${id}/status`, {
       method: 'PUT',
       body: JSON.stringify({ status, scheduled_at: scheduledAt }),
     });
@@ -540,6 +749,7 @@ class ApiClient {
       total: number;
       success: number;
       failed: Array<{ id: string; error: string }>;
+      build_queued?: boolean;
     }>>('/admin/contents/batch/status', {
       method: 'PUT',
       body: JSON.stringify({
@@ -602,7 +812,7 @@ class ApiClient {
 
   async adminPreviewContent(id: string, asRole?: string) {
     const qs = asRole ? `?as_role=${asRole}` : '';
-    return this.request<ApiResponse<{ content: Content; markdown: string }>>(`/admin/contents/${id}/preview${qs}`);
+    return this.request<ApiResponse<{ content: Content; markdown: string; workspace_id?: number; workspace_revision_id?: number; build_job_id?: number; preview_status_url?: string; preview_url?: string }>>(`/admin/contents/${id}/preview${qs}`);
   }
 
   // ─────────────────────────── Admin Users ───────────────────────────
@@ -645,14 +855,14 @@ class ApiClient {
 
   // ─────────────────────────── Admin Categories ───────────────────────────
 
-  async adminCreateCategory(data: { name: string; slug?: string; parent_id?: number }) {
+  async adminCreateCategory(data: { name: string; slug?: string; parent_id?: number; show_in_menu?: boolean }) {
     return this.request<ApiResponse<Category>>('/admin/categories', {
       method: 'POST',
       body: JSON.stringify(data),
     });
   }
 
-  async adminUpdateCategory(id: number, data: { name: string; slug?: string }) {
+  async adminUpdateCategory(id: number, data: { name: string; slug?: string; show_in_menu?: boolean }) {
     return this.request<ApiResponse<Category>>(`/admin/categories/${id}`, {
       method: 'PUT',
       body: JSON.stringify(data),
@@ -724,7 +934,7 @@ class ApiClient {
 
   async adminBatchUpdateUserStatus(ids: string[], status: string) {
     return this.request<ApiResponse<{ total: number; success: number; failed: Array<{ id: string; error: string }> }>>(
-      '/admin/users/batch/status',
+      '/users/batch/status',
       { method: 'PUT', body: JSON.stringify({ ids: ids.map(Number), status }) }
     );
   }
@@ -793,6 +1003,13 @@ class ApiClient {
     return this.request<ApiResponse<Order>>(`/admin/orders/${id}`);
   }
 
+  async adminRefundOrder(orderNo: string) {
+    return this.request<ApiResponse<{ order_no: string; status: string }>>(
+      `/admin/orders/${encodeURIComponent(orderNo)}/refund`,
+      { method: 'POST' }
+    );
+  }
+
   // ─────────────────────────── Admin Audit Logs ───────────────────────────
 
   async adminGetAuditLogs(params?: Record<string, string>) {
@@ -830,7 +1047,7 @@ class ApiClient {
     data: {
       theme_mode: 'platform' | 'marketplace' | 'custom';
       theme_name: string;
-      theme_engine?: 'go';
+      theme_engine?: 'go' | 'hugo';
       theme_id?: number;
     },
   ) {
@@ -907,12 +1124,58 @@ class ApiClient {
     return this.request<ApiResponse<string[]>>(`/admin/tenants/${tenantId}/template-tree`);
   }
 
+  async adminGetTemplateContext() {
+    return this.request<ApiResponse<import('@/types').WorkspaceEditorContext>>('/admin/template-context');
+  }
+
+  async adminGetTenantTemplateContext(tenantId: number) {
+    return this.request<ApiResponse<import('@/types').WorkspaceEditorContext>>(`/admin/tenants/${tenantId}/template-context`);
+  }
+
   async adminGetTenantTemplate(tenantId: number, path: string) {
     return this.request<ApiResponse<{ path: string; content: string }>>(`/admin/tenants/${tenantId}/templates/${path}`);
   }
 
   async adminSaveTenantTemplate(tenantId: number, path: string, content: string) {
     return this.request<ApiResponse<null>>(`/admin/tenants/${tenantId}/templates/${path}`, {
+      method: 'PUT',
+      body: JSON.stringify({ content }),
+    });
+  }
+
+  async adminGetDataContext() {
+    return this.request<ApiResponse<import('@/types').WorkspaceEditorContext>>('/admin/data-context');
+  }
+
+  async adminGetDataTree() {
+    return this.request<ApiResponse<string[]>>('/admin/data-tree');
+  }
+
+  async adminGetDataFile(path: string) {
+    return this.request<ApiResponse<{ path: string; content: string }>>(`/admin/data-files/${path}`);
+  }
+
+  async adminSaveDataFile(path: string, content: string) {
+    return this.request<ApiResponse<{ path: string }>>(`/admin/data-files/${path}`, {
+      method: 'PUT',
+      body: JSON.stringify({ content }),
+    });
+  }
+
+  async adminGetTenantDataContext(tenantId: number) {
+    return this.request<ApiResponse<import('@/types').WorkspaceEditorContext>>(`/admin/tenants/${tenantId}/data-context`);
+  }
+
+  async adminGetTenantDataTree(tenantId: number) {
+    return this.request<ApiResponse<string[]>>(`/admin/tenants/${tenantId}/data-tree`);
+  }
+
+  async adminGetTenantDataFile(tenantId: number, path: string) {
+    return this.request<ApiResponse<{ path: string; content: string }>>(`/admin/tenants/${tenantId}/data-files/${path}`);
+  }
+
+  async adminSaveTenantDataFile(tenantId: number, path: string, content: string) {
+    return this.request<ApiResponse<{ path: string }>>(`/admin/tenants/${tenantId}/data-files/${path}`, {
       method: 'PUT',
       body: JSON.stringify({ content }),
     });
@@ -1006,6 +1269,13 @@ class ApiClient {
     });
   }
 
+  async creatorComposeContent(payload: ComposeContentPayload) {
+    return this.request<ApiResponse<{ content: Content; edit_url: string; public_route_path: string }>>('/creator/contents/compose', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
   async creatorGetContent(id: string) {
     return this.request<ApiResponse<Content>>(`/creator/contents/${id}`);
   }
@@ -1018,7 +1288,7 @@ class ApiClient {
   }
 
   async creatorUpdateContentStatus(id: string, status: string) {
-    return this.request<ApiResponse<Content>>(`/creator/contents/${id}/status`, {
+    return this.request<ApiResponse<{ content: Content; build_queued?: boolean }>>(`/creator/contents/${id}/status`, {
       method: 'PUT',
       body: JSON.stringify({ status }),
     });
@@ -1059,6 +1329,14 @@ class ApiClient {
     return this.upload<ApiResponse<UploadResult>>(`/creator/contents/${id}/markdown/upload-image`, formData);
   }
 
+  async creatorUploadMedia(file: File, options?: { alt_text?: string; access_level?: string }) {
+    const formData = new FormData();
+    formData.append('file', file);
+    if (options?.alt_text) formData.append('alt_text', options.alt_text);
+    if (options?.access_level) formData.append('access_level', options.access_level);
+    return this.upload<ApiResponse<Media>>('/media', formData);
+  }
+
   async creatorGetVersions(id: string) {
     return this.request<ApiResponse<ContentVersion[]>>(`/creator/contents/${id}/versions`);
   }
@@ -1070,8 +1348,60 @@ class ApiClient {
     });
   }
 
+  async creatorPreviewMarkdown(markdown: string) {
+    return this.request<ApiResponse<{ html: string }>>('/creator/preview-markdown', {
+      method: 'POST',
+      body: JSON.stringify({ markdown }),
+    });
+  }
+
+  async creatorPreviewContent(id: string, asRole?: string) {
+    const qs = asRole ? `?as_role=${asRole}` : '';
+    return this.request<ApiResponse<{ content: Content; markdown: string; workspace_id?: number; workspace_revision_id?: number; build_job_id?: number; preview_status_url?: string; preview_url?: string }>>(`/creator/contents/${id}/preview${qs}`);
+  }
+
+  async creatorGetWorkspaceVisualEditorProfile() {
+    return this.request<ApiResponse<WorkspaceVisualEditorProfile>>('/creator/workspace/visual-editor');
+  }
+
+  async creatorPublishWorkspaceRevision(revisionID: number) {
+    return this.request<ApiResponse<{ workspace_revision_id: number; tenant_id: number; build_job_id?: number }>>(`/creator/workspace/revisions/${revisionID}/publish`, {
+      method: 'POST',
+    });
+  }
+
+  async creatorGetContentVisualEditorProfile(id: string) {
+    return this.request<ApiResponse<VisualEditorContentProfile>>(`/creator/contents/${id}/visual-editor`);
+  }
+
+  async creatorPatchVisualEditorComponent(id: string, component: string, fields: Record<string, unknown>, autoSave = false) {
+    return this.request<ApiResponse<VisualEditorContentProfile>>(`/creator/contents/${id}/visual-editor/components/${component}`, {
+      method: 'PUT',
+      body: JSON.stringify({ fields, auto_save: autoSave }),
+    });
+  }
+
   async creatorGetStats() {
     return this.request<ApiResponse<CreatorStats>>('/creator/stats');
+  }
+
+  // ─────────────────────────── Creator: Builds ───────────────────────────
+
+  async creatorListBuilds(params?: { page?: number; per_page?: number }) {
+    const q: Record<string, string> = {};
+    if (params?.page) q.page = String(params.page);
+    if (params?.per_page) q.per_page = String(params.per_page);
+    return this.request<ApiResponse<BuildJob[]>>(`/creator/builds${this.buildQs(q)}`);
+  }
+
+  async creatorGetBuild(id: number) {
+    return this.request<ApiResponse<BuildJob>>(`/creator/builds/${id}`);
+  }
+
+  // ─────────────────────────── Creator: Theme Layouts ───────────────────────────
+
+  async creatorGetThemeLayouts() {
+    return this.request<ApiResponse<string[]>>('/creator/themes/active/layouts');
   }
 
   async creatorGetDashboard() {
@@ -1277,12 +1607,35 @@ class ApiClient {
     return this.request<ApiResponse<string[]>>('/creator/template-tree');
   }
 
+  async creatorGetTemplateContext() {
+    return this.request<ApiResponse<import('@/types').WorkspaceEditorContext>>('/creator/template-context');
+  }
+
   async creatorReadTemplate(path: string) {
     return this.request<ApiResponse<{ path: string; content: string }>>(`/creator/templates/${path}`);
   }
 
   async creatorWriteTemplate(path: string, content: string) {
     return this.request<ApiResponse<{ path: string }>>(`/creator/templates/${path}`, {
+      method: 'PUT',
+      body: JSON.stringify({ content }),
+    });
+  }
+
+  async creatorGetDataContext() {
+    return this.request<ApiResponse<import('@/types').WorkspaceEditorContext>>('/creator/data-context');
+  }
+
+  async creatorGetDataTree() {
+    return this.request<ApiResponse<string[]>>('/creator/data-tree');
+  }
+
+  async creatorReadDataFile(path: string) {
+    return this.request<ApiResponse<{ path: string; content: string }>>(`/creator/data-files/${path}`);
+  }
+
+  async creatorWriteDataFile(path: string, content: string) {
+    return this.request<ApiResponse<{ path: string }>>(`/creator/data-files/${path}`, {
       method: 'PUT',
       body: JSON.stringify({ content }),
     });
@@ -1306,6 +1659,27 @@ class ApiClient {
     return this.request<ApiResponse<ImportJob>>('/creator/imports', {
       method: 'POST',
       body: JSON.stringify(payload),
+    });
+  }
+
+  async adminGetWorkspaceVisualEditorProfile() {
+    return this.request<ApiResponse<WorkspaceVisualEditorProfile>>('/admin/workspace/visual-editor');
+  }
+
+  async adminPublishWorkspaceRevision(revisionID: number) {
+    return this.request<ApiResponse<{ workspace_revision_id: number; tenant_id: number; build_job_id?: number }>>(`/admin/workspace/revisions/${revisionID}/publish`, {
+      method: 'POST',
+    });
+  }
+
+  async adminGetContentVisualEditorProfile(id: string) {
+    return this.request<ApiResponse<VisualEditorContentProfile>>(`/admin/contents/${id}/visual-editor`);
+  }
+
+  async adminPatchVisualEditorComponent(id: string, component: string, fields: Record<string, unknown>, autoSave = false) {
+    return this.request<ApiResponse<VisualEditorContentProfile>>(`/admin/contents/${id}/visual-editor/components/${component}`, {
+      method: 'PUT',
+      body: JSON.stringify({ fields, auto_save: autoSave }),
     });
   }
 
@@ -1463,6 +1837,20 @@ class ApiClient {
 
   async creatorGetPlan() {
     return this.request<ApiResponse<CreatorPlanInfo>>('/creator/plan');
+  }
+
+  async creatorUpgradePlan(planId: number, returnUrl?: string) {
+    return this.request<ApiResponse<{
+      order_no?: string;
+      amount?: number;
+      currency?: string;
+      checkout_url?: string;
+      payment_channel?: string;
+      message?: string;
+    }>>('/creator/plan/upgrade', {
+      method: 'POST',
+      body: JSON.stringify({ plan_id: planId, return_url: returnUrl || '' }),
+    });
   }
 
   async creatorGetPermissions(includeQuota = true, includeDenied = false) {
@@ -1669,6 +2057,13 @@ class ApiClient {
     return this.request<ApiResponse<WithdrawalRequest>>(`/admin/withdrawals/${id}/approve`, { method: 'PUT' });
   }
 
+  async adminMarkWithdrawalPaid(id: number, payoutReference: string, payoutProof?: string) {
+    return this.request<ApiResponse<WithdrawalRequest>>(`/admin/withdrawals/${id}/mark-paid`, {
+      method: 'PUT',
+      body: JSON.stringify({ payout_reference: payoutReference, payout_proof: payoutProof || '' }),
+    });
+  }
+
   async adminRejectWithdrawal(id: number, adminNote?: string) {
     return this.request<ApiResponse<WithdrawalRequest>>(`/admin/withdrawals/${id}/reject`, {
       method: 'PUT',
@@ -1695,6 +2090,155 @@ class ApiClient {
       body: JSON.stringify(data),
     });
   }
+  // ─────────────────────────── Member labels / newsletters ───────────────────────────
+
+  async creatorListMemberLabels() {
+    return this.request<ApiResponse<MemberLabel[]>>('/creator/member-labels');
+  }
+
+  async creatorCreateMemberLabel(data: { name: string; color?: string }) {
+    return this.request<ApiResponse<MemberLabel>>('/creator/member-labels', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async creatorDeleteMemberLabel(id: number) {
+    return this.request<ApiResponse<null>>(`/creator/member-labels/${id}`, { method: 'DELETE' });
+  }
+
+  async creatorListMemberDirectory(params?: { page?: number; per_page?: number; search?: string; label_id?: number }) {
+    const q = new URLSearchParams();
+    if (params?.page) q.set('page', String(params.page));
+    if (params?.per_page) q.set('per_page', String(params.per_page));
+    if (params?.search) q.set('search', params.search);
+    if (params?.label_id) q.set('label_id', String(params.label_id));
+    const qs = q.toString();
+    return this.request<ApiResponse<{ items: MemberRow[]; total: number; page: number; per_page: number }>>(
+      `/creator/member-directory${qs ? `?${qs}` : ''}`,
+    );
+  }
+
+  async creatorSetMemberLabels(userId: number, labelIds: number[]) {
+    return this.request<ApiResponse<null>>(`/creator/member-directory/${userId}/labels`, {
+      method: 'PUT',
+      body: JSON.stringify({ label_ids: labelIds }),
+    });
+  }
+
+  async creatorListNewsletters() {
+    return this.request<ApiResponse<NewsletterCampaign[]>>('/creator/newsletters');
+  }
+
+  async creatorCreateNewsletter(data: { subject: string; body_html: string; audience_type: string; label_id?: number; segment_id?: number }) {
+    return this.request<ApiResponse<NewsletterCampaign>>('/creator/newsletters', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async creatorSendNewsletter(id: number) {
+    return this.request<ApiResponse<NewsletterCampaign>>(`/creator/newsletters/${id}/send`, { method: 'POST' });
+  }
+
+  async creatorExportMembers(): Promise<Blob> {
+    const headers: Record<string, string> = { ...this.getTenantForwardHeaders() };
+    const token = this.getToken();
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    if (typeof window !== 'undefined') {
+      const t = window.localStorage.getItem('active_tenant_id');
+      if (t) headers['X-Tenant-ID'] = t;
+    }
+    const res = await fetch(`${API_BASE}/creator/member-directory/export`, { headers });
+    if (!res.ok) throw new ApiError(res.status, '导出失败', []);
+    return res.blob();
+  }
+
+  async creatorImportMembers(file: File) {
+    const form = new FormData();
+    form.append('file', file);
+    return this.upload<ApiResponse<MemberImportSummary>>('/creator/member-directory/import', form);
+  }
+
+  async creatorListMemberWebhooks() {
+    return this.request<ApiResponse<MemberWebhook[]>>('/creator/member-webhooks');
+  }
+
+  async creatorCreateMemberWebhook(data: { url: string; secret: string; events: string[] }) {
+    return this.request<ApiResponse<MemberWebhook>>('/creator/member-webhooks', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async creatorUpdateMemberWebhook(id: number, data: { url?: string; secret?: string; events?: string[]; active?: boolean }) {
+    return this.request<ApiResponse<MemberWebhook>>(`/creator/member-webhooks/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async creatorDeleteMemberWebhook(id: number) {
+    return this.request<ApiResponse<null>>(`/creator/member-webhooks/${id}`, { method: 'DELETE' });
+  }
+
+  async creatorTestMemberWebhook(id: number) {
+    return this.request<ApiResponse<{ message: string }>>(`/creator/member-webhooks/${id}/test`, { method: 'POST' });
+  }
+
+  async creatorListMemberSegments() {
+    return this.request<ApiResponse<MemberSegment[]>>('/creator/member-segments');
+  }
+
+  async creatorCreateMemberSegment(data: { name: string; rules: Record<string, unknown> }) {
+    return this.request<ApiResponse<MemberSegment>>('/creator/member-segments', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async creatorDeleteMemberSegment(id: number) {
+    return this.request<ApiResponse<null>>(`/creator/member-segments/${id}`, { method: 'DELETE' });
+  }
+
+  async creatorListMemberWebhookDeliveries(params?: { webhook_id?: number; status?: string; page?: number; per_page?: number }) {
+    const q = new URLSearchParams();
+    if (params?.webhook_id) q.set('webhook_id', String(params.webhook_id));
+    if (params?.status) q.set('status', params.status);
+    if (params?.page) q.set('page', String(params.page));
+    if (params?.per_page) q.set('per_page', String(params.per_page));
+    const qs = q.toString();
+    return this.request<ApiResponse<{ items: MemberWebhookDelivery[]; total: number }>>(
+      `/creator/member-webhook-deliveries${qs ? `?${qs}` : ''}`,
+    );
+  }
+
+  async creatorRetryMemberWebhookDelivery(id: number) {
+    return this.request<ApiResponse<{ message: string }>>(`/creator/member-webhook-deliveries/${id}/retry`, { method: 'POST' });
+  }
+
+  async creatorUpdateMemberSegment(id: number, data: { name: string; rules: Record<string, unknown> }) {
+    return this.request<ApiResponse<MemberSegment>>(`/creator/member-segments/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async creatorCountMemberSegment(id: number) {
+    return this.request<ApiResponse<{ count: number }>>(`/creator/member-segments/${id}/count`);
+  }
+
+  async creatorPreviewMemberSegment(rules: Record<string, unknown>) {
+    return this.request<ApiResponse<{ count: number }>>('/creator/member-segments/preview', {
+      method: 'POST',
+      body: JSON.stringify({ rules }),
+    });
+  }
+
+  async creatorMemberAnalytics(days = 30) {
+    return this.request<ApiResponse<MemberAnalytics>>(`/creator/member-analytics?days=${days}`);
+  }
+
 }
 
 export class ApiError extends Error {
@@ -1706,6 +2250,10 @@ export class ApiError extends Error {
     this.code = code;
     this.errors = errors;
   }
+
+
+
+
 }
 
 export const api = new ApiClient();

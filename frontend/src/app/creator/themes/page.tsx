@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '@/lib/api';
 import type { Tenant, ThemeInstallation, PlatformTheme, ApiResponse } from '@/types';
-import { Loader2, Palette, Check, Trash2, Store } from 'lucide-react';
+import { Loader2, Palette, Check, Trash2, Store, FileCode, Eye } from 'lucide-react';
 import Link from 'next/link';
 
 export default function CreatorThemesPage() {
@@ -97,7 +97,7 @@ export default function CreatorThemesPage() {
           <div className="w-16 h-16 bg-primary/10 rounded-lg flex items-center justify-center">
             <Palette className="w-8 h-8 text-primary" />
           </div>
-          <div>
+          <div className="flex-1">
             {/* Show display name if we can resolve it, otherwise show raw theme_name */}
             <div className="font-medium text-text">
               {site?.theme_mode === 'platform'
@@ -106,6 +106,26 @@ export default function CreatorThemesPage() {
             </div>
             <div className="text-sm text-text-muted">
               模式: {site?.theme_mode || 'platform'} | 路径: {site?.theme_name || 'default'}
+            </div>
+            <div className="flex items-center gap-3 mt-3">
+              <Link
+                href="/creator/templates"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-primary bg-primary/5 hover:bg-primary/10 rounded-lg transition-colors"
+              >
+                <FileCode className="w-3.5 h-3.5" />
+                编辑模板文件
+              </Link>
+              {site?.default_site_url && (
+                <a
+                  href={site.default_site_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-text-secondary hover:text-text bg-bg-secondary rounded-lg transition-colors"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  预览站点
+                </a>
+              )}
             </div>
           </div>
         </div>

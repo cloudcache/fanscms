@@ -2,12 +2,14 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { api } from '@/lib/api';
+import { centsToYuan } from '@/lib/money';
 import type { WithdrawalRequest, ApiResponse } from '@/types';
 import { CheckCircle, XCircle, Clock, AlertCircle } from 'lucide-react';
 
 const STATUS_OPTIONS = [
   { value: '', label: '全部状态' },
   { value: 'pending', label: '待审核' },
+  { value: 'processing', label: '待打款' },
   { value: 'completed', label: '已完成' },
   { value: 'rejected', label: '已拒绝' },
 ];
@@ -34,6 +36,9 @@ export default function AdminWithdrawalsPage() {
   const [actionId, setActionId] = useState<number | null>(null);
   const [rejectNote, setRejectNote] = useState('');
   const [rejectTarget, setRejectTarget] = useState<number | null>(null);
+  const [payTarget, setPayTarget] = useState<number | null>(null);
+  const [payoutRef, setPayoutRef] = useState('');
+  const [payoutProof, setPayoutProof] = useState('');
   const perPage = 20;
 
   const load = useCallback(async () => {
@@ -69,6 +74,23 @@ export default function AdminWithdrawalsPage() {
       await api.adminRejectWithdrawal(rejectTarget, rejectNote);
       setRejectTarget(null);
       setRejectNote('');
+      load();
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : '操作失败');
+    } finally {
+      setActionId(null);
+    }
+  };
+
+  const markPaid = async () => {
+    if (payTarget === null) return;
+    if (!payoutRef.trim()) { alert('请填写打款凭证号'); return; }
+    setActionId(payTarget);
+    try {
+      await api.adminMarkWithdrawalPaid(payTarget, payoutRef.trim(), payoutProof.trim());
+      setPayTarget(null);
+      setPayoutRef('');
+      setPayoutProof('');
       load();
     } catch (err: unknown) {
       alert(err instanceof Error ? err.message : '操作失败');
@@ -116,7 +138,7 @@ export default function AdminWithdrawalsPage() {
                   <td className="px-3 py-3">{w.creator_username ?? w.creator_id}</td>
                   <td className="px-3 py-3 text-gray-500">{w.tenant_slug ?? '-'}</td>
                   <td className="px-3 py-3 font-semibold">{w.ling_amount.toLocaleString()} 灵</td>
-                  <td className="px-3 py-3">¥{w.fiat_amount_net.toFixed(2)}</td>
+                  <td className="px-3 py-3">¥{centsToYuan(w.fiat_amount_net).toFixed(2)}</td>
                   <td className="px-3 py-3 text-xs text-gray-500 max-w-[120px] truncate">
                     {w.payment_channel && <span className="mr-1 font-medium">{w.payment_channel}</span>}
                     {w.payment_account}
@@ -147,10 +169,31 @@ export default function AdminWithdrawalsPage() {
                         </button>
                       </div>
                     )}
-                    {w.status !== 'pending' && (
+                    {w.status === 'processing' && (
+                      <div className="flex gap-1">
+                        <button
+                          onClick={() => setPayTarget(w.id)}
+                          disabled={actionId === w.id}
+                          className="flex items-center gap-1 text-xs text-indigo-600 hover:text-indigo-800 disabled:opacity-50"
+                        >
+                          <CheckCircle className="w-4 h-4" /> 确认打款
+                        </button>
+                        <button
+                          onClick={() => setRejectTarget(w.id)}
+                          disabled={actionId === w.id}
+                          className="flex items-center gap-1 text-xs text-red-600 hover:text-red-800 disabled:opacity-50 ml-2"
+                        >
+                          <XCircle className="w-4 h-4" /> 拒绝
+                        </button>
+                      </div>
+                    )}
+                    {w.status !== 'pending' && w.status !== 'processing' && (
                       <span className="text-gray-300 text-xs flex items-center gap-1">
                         <Clock className="w-3 h-3" /> {fmt(w.processed_at)}
                       </span>
+                    )}
+                    {w.status === 'completed' && w.payout_reference && (
+                      <span className="block text-xs text-gray-400 mt-1">凭证 {w.payout_reference}</span>
                     )}
                   </td>
                 </tr>
@@ -167,6 +210,43 @@ export default function AdminWithdrawalsPage() {
             <button onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page === 1} className="px-3 py-1 rounded border disabled:opacity-40">上一页</button>
             <span>{page} / {totalPages}</span>
             <button onClick={() => setPage((p) => Math.min(totalPages, p + 1))} disabled={page === totalPages} className="px-3 py-1 rounded border disabled:opacity-40">下一页</button>
+          </div>
+        </div>
+      )}
+
+      {/* Mark-paid modal */}
+      {payTarget !== null && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50">
+          <div className="bg-white rounded-xl shadow-xl p-6 w-full max-w-md">
+            <h3 className="font-semibold text-lg mb-3">确认已打款</h3>
+            <input
+              value={payoutRef}
+              onChange={(e) => setPayoutRef(e.target.value)}
+              placeholder="打款凭证号（银行流水 / Stripe transfer id，必填）"
+              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm mb-3 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+            />
+            <textarea
+              value={payoutProof}
+              onChange={(e) => setPayoutProof(e.target.value)}
+              placeholder="打款凭证链接或备注（可选）"
+              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm h-20 resize-none focus:outline-none focus:ring-2 focus:ring-indigo-400"
+            />
+            <p className="text-xs text-gray-400 mt-2">确认后将结算冻结的灵并标记为已完成，请确保款项已真实打出。</p>
+            <div className="flex gap-3 mt-4 justify-end">
+              <button
+                onClick={() => { setPayTarget(null); setPayoutRef(''); setPayoutProof(''); }}
+                className="px-4 py-2 text-sm text-gray-600 hover:bg-gray-100 rounded-lg"
+              >
+                取消
+              </button>
+              <button
+                onClick={markPaid}
+                disabled={actionId !== null || !payoutRef.trim()}
+                className="px-4 py-2 text-sm bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50"
+              >
+                确认打款
+              </button>
+            </div>
           </div>
         </div>
       )}

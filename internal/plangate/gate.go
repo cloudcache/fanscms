@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"time"
 
 	"gorm.io/gorm"
 )
@@ -41,12 +42,23 @@ func NewGate(db *gorm.DB) *Gate {
 // GetTenantPlan returns the active creator plan for a tenant.
 // Falls back to the default (Free) plan if no plan_id is set.
 func (g *Gate) GetTenantPlan(ctx context.Context, tenantID uint64) (*CreatorPlan, error) {
-	var planID *uint
+	var row struct {
+		PlanID        *uint
+		PlanExpiresAt *time.Time
+	}
 	err := g.db.WithContext(ctx).
-		Raw("SELECT plan_id FROM tenants WHERE id = ? AND deleted_at IS NULL", tenantID).
-		Scan(&planID).Error
+		Raw("SELECT plan_id, plan_expires_at FROM tenants WHERE id = ? AND deleted_at IS NULL", tenantID).
+		Scan(&row).Error
 	if err != nil {
 		return nil, fmt.Errorf("查询租户计划失败: %w", err)
+	}
+	planID := row.PlanID
+	// An expired paid plan resolves to the default (free) plan — features and the
+	// reduced earning-fee rate must not persist past plan_expires_at (report 12 §P0-2).
+	// The scheduler also proactively resets tenants.plan_id on expiry; this read-path
+	// guard makes expiry effective immediately regardless of sweep timing.
+	if row.PlanExpiresAt != nil && row.PlanExpiresAt.Before(time.Now()) {
+		return g.getDefaultPlan(ctx)
 	}
 
 	var plan CreatorPlan
@@ -192,8 +204,22 @@ func (g *Gate) getCurrentUsage(ctx context.Context, tenantID uint64, feature str
 		return int(count), err
 
 	case "collaborators":
-		// TODO: implement when collaborator system is built
-		return 0, nil
+		// Active/suspended members + pending invites count toward the quota
+		// (report 11 §B). Tables may be absent in older test schemas — guard.
+		db := g.db.WithContext(ctx)
+		if !db.Migrator().HasTable("tenant_members") {
+			return 0, nil
+		}
+		var members, invites int64
+		if err := db.Raw("SELECT COUNT(*) FROM tenant_members WHERE tenant_id = ? AND status <> 'revoked'", tenantID).
+			Scan(&members).Error; err != nil {
+			return 0, err
+		}
+		if db.Migrator().HasTable("tenant_member_invites") {
+			db.Raw("SELECT COUNT(*) FROM tenant_member_invites WHERE tenant_id = ? AND status = 'pending'", tenantID).
+				Scan(&invites)
+		}
+		return int(members + invites), nil
 
 	case "storage_mb":
 		var totalBytes *int64

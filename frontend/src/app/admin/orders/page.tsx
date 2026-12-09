@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { api } from '@/lib/api';
+import { centsToYuan } from '@/lib/money';
 import type { Order, ApiResponse } from '@/types';
 import {
   Search,
@@ -67,6 +68,23 @@ function OrderStatusBadge({ status }: { status: string }) {
 }
 
 function OrderDetail({ order }: { order: Order }) {
+  const [refunding, setRefunding] = useState(false);
+  const [refundError, setRefundError] = useState('');
+
+  const handleRefund = async () => {
+    if (!window.confirm(`确定要退款订单 ${order.order_no} 吗？将调用原始支付网关并回收权益。`)) return;
+    setRefundError('');
+    setRefunding(true);
+    try {
+      await api.adminRefundOrder(order.order_no);
+      window.location.reload();
+    } catch (err: any) {
+      setRefundError(err?.message || '退款失败');
+    } finally {
+      setRefunding(false);
+    }
+  };
+
   return (
     <div className="px-5 py-4 bg-bg-secondary border-t border-border-light">
       <div className="grid grid-cols-2 md:grid-cols-3 gap-4 text-sm">
@@ -91,7 +109,7 @@ function OrderDetail({ order }: { order: Order }) {
         <div>
           <span className="text-text-muted">金额</span>
           <p className="text-text font-medium mt-0.5">
-            {CURRENCY_SYMBOLS[order.currency] || ''}{order.amount} {order.currency}
+            {CURRENCY_SYMBOLS[order.currency] || ""}{centsToYuan(order.amount)} {order.currency}
           </p>
         </div>
         <div>
@@ -113,6 +131,18 @@ function OrderDetail({ order }: { order: Order }) {
           <p className="text-text mt-0.5">{formatDate(order.created_at)}</p>
         </div>
       </div>
+      {order.status === 'paid' && (
+        <div className="mt-4 flex items-center gap-3">
+          {refundError && <span className="text-sm text-red-600">{refundError}</span>}
+          <button
+            onClick={handleRefund}
+            disabled={refunding}
+            className="px-4 py-1.5 text-sm rounded-full bg-red-600 text-white hover:bg-red-700 transition-colors disabled:opacity-60"
+          >
+            {refunding ? '退款中...' : '退款'}
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -268,7 +298,7 @@ export default function OrdersPage() {
                         <td className="px-3 py-3 text-text-secondary w-20">{order.user_id}</td>
                         <td className="px-3 py-3 text-text">{order.product?.name || `#${order.product_id}`}</td>
                         <td className="px-3 py-3 text-text font-medium w-24">
-                          {CURRENCY_SYMBOLS[order.currency] || ''}{order.amount}
+                          {CURRENCY_SYMBOLS[order.currency] || ""}{centsToYuan(order.amount)}
                         </td>
                         <td className="px-3 py-3 w-20">
                           <OrderStatusBadge status={order.status} />

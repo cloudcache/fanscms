@@ -32,6 +32,7 @@ interface SiteInfo {
   language?: string;
   creator_id: number;
   settings?: string;
+  default_site_url?: string;
 }
 
 interface NavigationItem {
@@ -298,7 +299,12 @@ export default function CreatorSitePage() {
           <>
             <div className="divide-y divide-border-light">
               {contents.map((content) => (
-                <ArticleCard key={content.id} content={content} linkPrefix={`/u/${username}/posts`} />
+                <ArticleCard
+                  key={content.id}
+                  content={content}
+                  linkPrefix={`/u/${username}/posts`}
+                  assetBaseURL={site?.default_site_url}
+                />
               ))}
             </div>
 

@@ -1,15 +1,15 @@
 <header class="site-header">
   <div class="header-inner">
     <div class="header-left">
-      {{ if .Site }}{{ if .Site.Logo }}
-      <a href="/" class="site-logo-img"><img src="{{ .Site.Logo }}" alt="{{ .Site.Title }}" /></a>
+      {{ if .Site }}{{ with .Site.Params.logo }}
+      <a href="/" class="site-logo-img"><img src="{{ . }}" alt="{{ $.Site.Title }}" /></a>
       {{ else }}
       <a href="/" class="site-logo">{{ .Site.Title }}</a>
       {{ end }}{{ else }}
       <a href="/" class="site-logo">Blog</a>
       {{ end }}
-      {{ if .Site }}{{ if .Site.Tagline }}
-      <span class="site-tagline">{{ .Site.Tagline }}</span>
+      {{ if .Site }}{{ with .Site.Params.tagline }}
+      <span class="site-tagline">{{ . }}</span>
       {{ end }}{{ end }}
     </div>
     <nav class="site-nav">
@@ -18,8 +18,8 @@
       {{ if $main }}{{ range $main }}
       <a href="{{ .URL }}" class="nav-link">{{ .Name }}</a>
       {{ end }}{{ else }}
-      {{ range .Site.Categories }}
-      <a href="/category/{{ .Slug }}/" class="nav-link">{{ .Name }}</a>
+      {{ range $term, $pages := .Site.Taxonomies.categories }}
+      <a href="/categories/{{ $term }}/" class="nav-link">{{ $term | humanize | title }}</a>
       {{ end }}
       {{ end }}
       {{ end }}

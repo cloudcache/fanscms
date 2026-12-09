@@ -32,6 +32,7 @@ func (h *UserHandler) RegisterRoutes(authed *gin.RouterGroup, pub *gin.RouterGro
 	authed.GET("/users/me", middleware.RequireRole("member"), h.GetMe)
 	authed.PUT("/users/me", middleware.RequireRole("member"), h.UpdateMe)
 	authed.PUT("/users/me/password", middleware.RequireRole("member"), h.ChangeMyPassword)
+	authed.POST("/users/me/close", middleware.RequireRole("member"), h.CloseMyAccount)
 
 	// Admin endpoints
 	authed.GET("/users", middleware.RequireRole("admin"), h.ListUsers)
@@ -265,6 +266,20 @@ func (h *UserHandler) AdminResetPassword(c *gin.Context) {
 	}
 
 	response.Success(c, gin.H{"message": "password reset successfully"})
+}
+
+// CloseMyAccount handles POST /users/me/close — self-service account closure.
+func (h *UserHandler) CloseMyAccount(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	if err := h.svc.CloseAccount(c.Request.Context(), userID); err != nil {
+		response.InternalError(c, "关闭账户失败")
+		return
+	}
+	response.Success(c, gin.H{"message": "账户已停用，将在保留期后永久删除；如需恢复请联系支持"})
 }
 
 // ChangeMyPassword handles PUT /users/me/password [member+].

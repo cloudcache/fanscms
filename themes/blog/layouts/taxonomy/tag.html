@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="{{ if .Site }}{{ .Site.Language }}{{ else }}zh{{ end }}">
+<html lang="{{ if .Site }}{{ .Site.Language.Lang }}{{ else }}zh{{ end }}">
 <head>
 {{ template "partials/head.html" . }}
 </head>
@@ -13,9 +13,9 @@
         <span class="list-label">Tag</span>
         <h1 class="list-title">#{{ .Term }}</h1>
       </header>
-      {{ if .Pages }}
+      {{ if .Paginator.Pages }}
       <div class="post-list">
-        {{ range .Pages }}
+        {{ range .Paginator.Pages }}
         {{ template "partials/post-item.html" . }}
         {{ end }}
       </div>

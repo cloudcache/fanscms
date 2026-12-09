@@ -35,11 +35,14 @@ func (h *Handler) RegisterRoutes(authedGroup, creatorGroup, adminGroup *gin.Rout
 	creatorGroup.GET("/earnings/records", h.ListMyEarningRecords)
 
 	// Admin read-only listings (mutation endpoints live in their own files).
-	adminGroup.GET("/wallets", h.AdminListWallets)
-	adminGroup.GET("/wallets/:user_id", h.AdminGetWallet)
-	adminGroup.GET("/wallets/:user_id/transactions", h.AdminListWalletTransactions)
-	adminGroup.GET("/creator-earnings", h.AdminListCreatorEarnings)
-	adminGroup.GET("/recharge-orders", h.AdminListRechargeOrders)
+	// Gated by the finance-read capability so the `finance` role can view money data;
+	// admin/super_admin auto-pass (report 11 §A).
+	finRead := middleware.RequireAdminCapability("admin.action.finance.read")
+	adminGroup.GET("/wallets", finRead, h.AdminListWallets)
+	adminGroup.GET("/wallets/:user_id", finRead, h.AdminGetWallet)
+	adminGroup.GET("/wallets/:user_id/transactions", finRead, h.AdminListWalletTransactions)
+	adminGroup.GET("/creator-earnings", finRead, h.AdminListCreatorEarnings)
+	adminGroup.GET("/recharge-orders", finRead, h.AdminListRechargeOrders)
 }
 
 // GetMyWallet handles GET /wallet/me.

@@ -1,11 +1,15 @@
 package block
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"cms/internal/workspace"
+	"cms/pkg/mdrender"
 	"cms/pkg/middleware"
 	"cms/pkg/response"
 
@@ -20,12 +24,14 @@ type SaveMarkdownRequest struct {
 
 // MarkdownHandler holds HTTP handlers for markdown endpoints.
 type MarkdownHandler struct {
-	svc *MarkdownService
+	svc          *MarkdownService
+	publishBuild func(ctx context.Context, tenantID uint64, reason string, contentIDs []uint64, revisionID *uint64)
+	workspaceSvc *workspace.Service
 }
 
 // NewMarkdownHandler creates a new MarkdownHandler.
-func NewMarkdownHandler(svc *MarkdownService) *MarkdownHandler {
-	return &MarkdownHandler{svc: svc}
+func NewMarkdownHandler(svc *MarkdownService, publishBuild func(context.Context, uint64, string, []uint64, *uint64), workspaceSvc *workspace.Service) *MarkdownHandler {
+	return &MarkdownHandler{svc: svc, publishBuild: publishBuild, workspaceSvc: workspaceSvc}
 }
 
 // resolveContentID converts an ID string (numeric or UUID) to numeric content ID.
@@ -47,9 +53,12 @@ func (h *MarkdownHandler) resolveContentID(idStr string) (uint64, error) {
 // admin routes are expected to be behind Auth and RequireRole("author") middleware.
 // pub routes are for public (possibly unauthenticated) access.
 func (h *MarkdownHandler) RegisterRoutes(admin *gin.RouterGroup, pub *gin.RouterGroup) {
-	admin.GET("/contents/:id/markdown", h.GetMarkdown)
-	admin.PUT("/contents/:id/markdown", h.SaveMarkdown)
-	admin.POST("/contents/:id/markdown/upload-image", h.UploadImage)
+	// Shared adminGroup enforces auth only; markdown editing is content authoring → author+.
+	g := admin.Group("")
+	g.Use(middleware.RequireRole("author"))
+	g.GET("/contents/:id/markdown", h.GetMarkdown)
+	g.PUT("/contents/:id/markdown", h.SaveMarkdown)
+	g.POST("/contents/:id/markdown/upload-image", middleware.LimitUploadBody(), h.UploadImage)
 
 	if pub != nil {
 		pub.GET("/contents/:slug/markdown", h.GetPublicMarkdown)
@@ -62,6 +71,9 @@ func (h *MarkdownHandler) GetMarkdown(c *gin.Context) {
 	contentID, err := h.resolveContentID(c.Param("id"))
 	if err != nil {
 		response.BadRequest(c, "invalid content id")
+		return
+	}
+	if !h.authorizeContentAccess(c, contentID) {
 		return
 	}
 
@@ -86,6 +98,9 @@ func (h *MarkdownHandler) SaveMarkdown(c *gin.Context) {
 		response.BadRequest(c, "invalid content id")
 		return
 	}
+	if !h.authorizeContentAccess(c, contentID) {
+		return
+	}
 
 	var req SaveMarkdownRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -98,14 +113,53 @@ func (h *MarkdownHandler) SaveMarkdown(c *gin.Context) {
 		response.Unauthorized(c, "user not authenticated")
 		return
 	}
+	if !h.ensureWorkspaceEditable(c, contentID) {
+		return
+	}
 
 	if err := h.svc.SaveMarkdown(c.Request.Context(), contentID, editorID, req.Content, req.AutoSave); err != nil {
 		if err.Error() == "content not found" {
 			response.NotFound(c, "content not found")
 			return
 		}
+		if errors.Is(err, ErrVersionConflict) {
+			response.Conflict(c, "内容已在其他会话被修改，请刷新后重试")
+			return
+		}
 		response.InternalError(c, "failed to save markdown")
 		return
+	}
+	// Autosave must NOT create/move a workspace revision: moving a published
+	// article onto a pending draft revision detaches it from the active revision
+	// and makes later full rebuilds fail or drop the article. Only an explicit
+	// save binds a revision and publishes.
+	if !req.AutoSave {
+		rev, err := h.bindContentWorkspaceRevision(c, contentID, editorID)
+		if err != nil {
+			response.InternalError(c, "failed to bind workspace revision")
+			return
+		}
+		if rev != nil && h.workspaceSvc != nil {
+			if syncErr := h.workspaceSvc.SyncOverlayContent(c.Request.Context(), rev.ID, contentID, req.Content); syncErr != nil {
+				response.InternalError(c, "failed to sync workspace overlay")
+				return
+			}
+		}
+		if h.publishBuild != nil {
+			var row struct {
+				TenantID uint64 `gorm:"column:tenant_id"`
+				Status   string `gorm:"column:status"`
+			}
+			if qerr := h.svc.db.Table("contents").Select("tenant_id, status").Where("id = ?", contentID).Scan(&row).Error; qerr == nil {
+				if row.TenantID > 0 && row.Status == "published" {
+					var revisionID *uint64
+					if rev != nil {
+						revisionID = &rev.ID
+					}
+					h.publishBuild(c.Request.Context(), row.TenantID, "markdown_save", nil, revisionID)
+				}
+			}
+		}
 	}
 
 	response.Success(c, nil)
@@ -119,6 +173,9 @@ func (h *MarkdownHandler) UploadImage(c *gin.Context) {
 		response.BadRequest(c, "invalid content id")
 		return
 	}
+	if !h.authorizeContentAccess(c, contentID) {
+		return
+	}
 
 	file, header, err := c.Request.FormFile("file")
 	if err != nil {
@@ -126,6 +183,9 @@ func (h *MarkdownHandler) UploadImage(c *gin.Context) {
 		return
 	}
 	defer file.Close()
+	if !h.ensureWorkspaceEditable(c, contentID) {
+		return
+	}
 
 	url, err := h.svc.UploadImage(c.Request.Context(), contentID, file, header)
 	if err != nil {
@@ -157,10 +217,23 @@ func (h *MarkdownHandler) GetPublicMarkdown(c *gin.Context) {
 		return
 	}
 
-	// Look up content by slug.
+	// Only published content is publicly readable. Scope to the active tenant when
+	// one is resolved (slug is unique per tenant, not globally); on the platform
+	// domain fall back to any published tenant, mirroring PublicGetContent.
+	q := h.svc.db.Where("slug = ? AND status = ? AND deleted_at IS NULL", slug, "published")
+	if v, ok := c.Get("tenant_id"); ok {
+		if tid, _ := v.(uint64); tid > 0 {
+			q = q.Where("tenant_id = ?", tid)
+		}
+	}
 	var content Content
-	if err := h.svc.db.Where("slug = ?", slug).Select("id").First(&content).Error; err != nil {
+	if err := q.Select("id").First(&content).Error; err != nil {
 		response.NotFound(c, "content not found")
+		return
+	}
+	// Enforce page-level visibility/schedule/expiry so this endpoint cannot be
+	// used to bypass the paywall (block tags alone are not access control).
+	if !h.enforcePublicAccess(c, content.ID, 0) {
 		return
 	}
 
@@ -191,5 +264,59 @@ func (h *MarkdownHandler) GetPublicMarkdown(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, gin.H{"content": filtered})
+	response.Success(c, gin.H{"content": mdrender.ExpandPlatformShortcodes(filtered)})
+}
+
+func (h *MarkdownHandler) bindContentWorkspaceRevision(c *gin.Context, contentID, editorID uint64) (*workspace.WorkspaceRevision, error) {
+	if h.workspaceSvc == nil || h.svc == nil || h.svc.db == nil || contentID == 0 {
+		return nil, nil
+	}
+	var row struct {
+		TenantID uint64 `gorm:"column:tenant_id"`
+	}
+	if err := h.svc.db.Table("contents").Select("tenant_id").Where("id = ?", contentID).Scan(&row).Error; err != nil {
+		return nil, err
+	}
+	if row.TenantID == 0 {
+		return nil, nil
+	}
+	_, rev, err := h.workspaceSvc.CreateDraftRevisionForTenant(
+		c.Request.Context(),
+		row.TenantID,
+		workspace.RevisionSourceEditor,
+		&editorID,
+	)
+	if err != nil || rev == nil {
+		return nil, err
+	}
+	if err := h.svc.db.Table("contents").Where("id = ?", contentID).Update("workspace_revision_id", rev.ID).Error; err != nil {
+		return nil, err
+	}
+	return rev, nil
+}
+
+func (h *MarkdownHandler) ensureWorkspaceEditable(c *gin.Context, contentID uint64) bool {
+	if h.workspaceSvc == nil || h.svc == nil || h.svc.db == nil || contentID == 0 {
+		return true
+	}
+	var row struct {
+		TenantID uint64 `gorm:"column:tenant_id"`
+	}
+	if err := h.svc.db.Table("contents").Select("tenant_id").Where("id = ?", contentID).Scan(&row).Error; err != nil {
+		response.InternalError(c, "读取 workspace 能力失败")
+		return false
+	}
+	if row.TenantID == 0 {
+		return true
+	}
+	profile, err := h.workspaceSvc.LoadWorkspaceCapabilityProfile(c.Request.Context(), row.TenantID)
+	if err != nil {
+		response.InternalError(c, "读取 workspace 能力失败")
+		return false
+	}
+	if profile != nil && !profile.AllowsPlatformContentEditing() {
+		response.Forbidden(c, "当前导入站点为 site-locked workspace，仅允许预览、构建和发布")
+		return false
+	}
+	return true
 }

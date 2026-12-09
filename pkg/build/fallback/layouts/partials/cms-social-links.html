@@ -1,0 +1,19 @@
+{{- /*
+  Render social link icons from .Site.Params.social.
+  Each entry is an inline SVG sourced from cms-social-icon.html.
+  Hidden silently if no social params are set on the site.
+*/ -}}
+{{- $s := .Site.Params.social -}}
+{{- if $s -}}
+<ul class="cms-social" aria-label="social links">
+  {{- range $platform, $url := $s -}}
+    {{- if $url -}}
+    <li>
+      <a href="{{ $url }}" rel="noopener" target="_blank" aria-label="{{ $platform }}">
+        {{- partial "cms-social-icon.html" $platform -}}
+      </a>
+    </li>
+    {{- end -}}
+  {{- end -}}
+</ul>
+{{- end -}}

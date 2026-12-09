@@ -73,7 +73,7 @@ export default function Header() {
             <>
               {isCreator ? (
                 <Link
-                  href="/creator/contents/new"
+                  href="/creator/contents/new/article"
                   className="flex items-center gap-1.5 text-text-secondary hover:text-text transition-colors text-sm"
                 >
                   <PenLine className="w-5 h-5" />
@@ -224,7 +224,7 @@ export default function Header() {
               <>
                 {isCreator ? (
                   <Link
-                    href="/creator/contents/new"
+                    href="/creator/contents/new/article"
                     onClick={() => setMenuOpen(false)}
                     className="flex items-center gap-2 py-2.5 text-sm text-text-secondary hover:text-text"
                   >

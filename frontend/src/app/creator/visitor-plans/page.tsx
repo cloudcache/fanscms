@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { api, ApiError } from '@/lib/api';
+import { centsToYuan, yuanToCents } from '@/lib/money';
 import type { VisitorPlan, ApiResponse } from '@/types';
 import { Plus, Edit2, Trash2, Users, AlertCircle } from 'lucide-react';
 
@@ -83,7 +84,7 @@ export default function CreatorVisitorPlansPage() {
       name: plan.name,
       slug: plan.slug,
       description: plan.description || '',
-      price: plan.price,
+      price: centsToYuan(plan.price),
       currency: plan.currency,
       billing_cycle: plan.billing_cycle,
       trial_days: plan.trial_days,
@@ -101,9 +102,9 @@ export default function CreatorVisitorPlansPage() {
     setGateError('');
     try {
       if (editingPlan) {
-        await api.creatorUpdateVisitorPlan(editingPlan.id, form);
+        await api.creatorUpdateVisitorPlan(editingPlan.id, { ...form, price: yuanToCents(form.price) });
       } else {
-        await api.creatorCreateVisitorPlan(form);
+        await api.creatorCreateVisitorPlan({ ...form, price: yuanToCents(form.price) });
       }
       setShowModal(false);
       loadPlans();
@@ -153,7 +154,7 @@ export default function CreatorVisitorPlansPage() {
       {/* Header */}
       <div className="flex items-center justify-between mb-6">
         <div>
-          <h1 className="text-2xl font-bold text-text">访客订阅计划</h1>
+          <h1 className="text-2xl font-bold text-text">订阅方案</h1>
           <p className="text-sm text-text-secondary mt-1">
             管理你的读者订阅计划，设置价格和访问权限
           </p>
@@ -210,7 +211,7 @@ export default function CreatorVisitorPlansPage() {
                   <p className="text-sm text-text-secondary mb-2">{plan.description || '暂无描述'}</p>
                   <div className="flex items-baseline gap-1">
                     <span className="text-2xl font-bold text-text">
-                      {plan.price === 0 ? '免费' : `¥${plan.price}`}
+                      {plan.price === 0 ? '免费' : `¥${centsToYuan(plan.price)}`}
                     </span>
                     {plan.price > 0 && (
                       <span className="text-sm text-text-secondary">

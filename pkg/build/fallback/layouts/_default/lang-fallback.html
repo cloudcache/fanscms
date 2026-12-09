@@ -1,0 +1,23 @@
+{{- /*
+  Language fallback page — used when content has no translation in the
+  current language but the site declares this language.
+  noindex is set via front matter.
+*/ -}}
+{{ define "main" }}
+<section class="cms-lang-fb">
+  <div class="cms-lang-fb-icon">🌐</div>
+  <h1>{{ i18n "lang_fallback_title" | default "This content is not available in your language" }}</h1>
+  <p>{{ i18n "lang_fallback_body" | default "Available in:" }}</p>
+
+  <div class="cms-lang-fb-options">
+    {{ $url := .Params.cms_fallback.canonical_url | default "/" }}
+    {{ range .Params.cms_fallback.available_in }}
+    <a class="cms-lang-fb-btn" href="{{ $url }}">
+      {{ i18n (printf "lang_%s" .) | default . }} →
+    </a>
+    {{ end }}
+  </div>
+
+  <a href="/" class="cms-lang-fb-secondary">{{ i18n "home" | default "Home" }}</a>
+</section>
+{{ end }}

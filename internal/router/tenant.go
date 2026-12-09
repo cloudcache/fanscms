@@ -1,6 +1,7 @@
 package router
 
 import (
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -8,8 +9,14 @@ import (
 
 // TenantInfo holds the minimal tenant data needed by the router.
 type TenantInfo struct {
-	ID   uint64
-	Slug string
+	ID     uint64
+	Slug   string
+	Status string // "active" | "suspended" | "blocked" | …
+}
+
+// IsServable returns true when the tenant's site should be served normally.
+func (t *TenantInfo) IsServable() bool {
+	return t != nil && t.Status == "active"
 }
 
 // tenantCache is a simple TTL cache for domain→tenant lookups.
@@ -81,12 +88,18 @@ func (r *Router) queryTenant(host string) *TenantInfo {
 func (r *Router) queryTenantBySubdomain(sub string) *TenantInfo {
 	var info TenantInfo
 	err := r.db.Raw(`
-		SELECT id, slug FROM tenants
+		SELECT id, slug, status FROM tenants
 		WHERE (platform_subdomain = ? OR slug = ?)
-		  AND status = 'active' AND deleted_at IS NULL
+		  AND status IN ('active', 'suspended', 'blocked')
+		  AND deleted_at IS NULL
 		LIMIT 1
 	`, sub, sub).Scan(&info).Error
-	if err != nil || info.ID == 0 {
+	if err != nil {
+		log.Printf("[router] queryTenantBySubdomain failed: sub=%q err=%v", sub, err)
+		return nil
+	}
+	if info.ID == 0 {
+		log.Printf("[router] queryTenantBySubdomain miss: sub=%q", sub)
 		return nil
 	}
 	return &info
@@ -95,18 +108,81 @@ func (r *Router) queryTenantBySubdomain(sub string) *TenantInfo {
 func (r *Router) queryTenantByDomain(domain string) *TenantInfo {
 	var info TenantInfo
 	err := r.db.Raw(`
-		SELECT t.id, t.slug FROM tenant_domains td
+		SELECT t.id, t.slug, t.status FROM tenant_domains td
 		JOIN tenants t ON t.id = td.tenant_id
 		WHERE td.domain = ?
 		  AND td.ssl_status IN ('active', 'verifying')
-		  AND t.status = 'active'
+		  AND t.status IN ('active', 'suspended', 'blocked')
 		  AND t.deleted_at IS NULL
 		LIMIT 1
 	`, domain).Scan(&info).Error
-	if err != nil || info.ID == 0 {
+	if err != nil {
+		log.Printf("[router] queryTenantByDomain failed: domain=%q err=%v", domain, err)
+		return nil
+	}
+	if info.ID == 0 {
+		r.logDomainLookupDiagnostics(domain)
+		log.Printf("[router] queryTenantByDomain miss: domain=%q", domain)
 		return nil
 	}
 	return &info
+}
+
+func (r *Router) logDomainLookupDiagnostics(domain string) {
+	var databaseName string
+	if err := r.db.Raw("SELECT DATABASE()").Scan(&databaseName).Error; err != nil {
+		log.Printf("[router] domain lookup diag failed to read database name: domain=%q err=%v", domain, err)
+	} else {
+		log.Printf("[router] domain lookup diag: domain=%q database=%q", domain, databaseName)
+	}
+
+	var raw struct {
+		ID        uint64
+		TenantID  uint64
+		Domain    string
+		SSLStatus string
+	}
+	rawErr := r.db.Raw(`
+		SELECT id, tenant_id, domain, ssl_status
+		FROM tenant_domains
+		WHERE domain = ?
+		LIMIT 1
+	`, domain).Scan(&raw).Error
+	if rawErr != nil {
+		log.Printf("[router] domain lookup diag raw failed: domain=%q err=%v", domain, rawErr)
+	} else if raw.ID == 0 {
+		log.Printf("[router] domain lookup diag raw miss: domain=%q", domain)
+	} else {
+		log.Printf("[router] domain lookup diag raw hit: domain=%q id=%d tenant_id=%d ssl_status=%q stored_domain=%q", domain, raw.ID, raw.TenantID, raw.SSLStatus, raw.Domain)
+	}
+
+	var joined struct {
+		Domain       string
+		SSLStatus    string
+		TenantID     uint64
+		Slug         string
+		Status       string
+		DeletedAtStr string
+	}
+	joinErr := r.db.Raw(`
+		SELECT td.domain,
+		       td.ssl_status,
+		       t.id AS tenant_id,
+		       t.slug,
+		       t.status,
+		       COALESCE(CAST(t.deleted_at AS CHAR), '') AS deleted_at_str
+		FROM tenant_domains td
+		JOIN tenants t ON t.id = td.tenant_id
+		WHERE td.domain = ?
+		LIMIT 1
+	`, domain).Scan(&joined).Error
+	if joinErr != nil {
+		log.Printf("[router] domain lookup diag join failed: domain=%q err=%v", domain, joinErr)
+	} else if joined.TenantID == 0 {
+		log.Printf("[router] domain lookup diag join miss: domain=%q", domain)
+	} else {
+		log.Printf("[router] domain lookup diag join hit: domain=%q tenant_id=%d slug=%q tenant_status=%q ssl_status=%q deleted_at=%q", domain, joined.TenantID, joined.Slug, joined.Status, joined.SSLStatus, joined.DeletedAtStr)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -143,4 +219,3 @@ func extractSubdomain(host, platformDomain string) string {
 	}
 	return sub
 }
-

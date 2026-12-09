@@ -107,6 +107,11 @@ func (s *ReactionService) CancelReaction(contentID, userID uint64) error {
 	return s.cancelReactionWithCount(existing)
 }
 
+// GetCounts returns the aggregated like/dislike counts for a content item.
+func (s *ReactionService) GetCounts(contentID uint64) (*ReactionCount, error) {
+	return s.repo.GetCount(contentID)
+}
+
 // GetMyReaction returns the user's current reaction on a content item.
 func (s *ReactionService) GetMyReaction(contentID, userID uint64) (*Reaction, error) {
 	r, err := s.repo.FindByContentAndUser(contentID, userID)

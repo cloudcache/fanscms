@@ -5,16 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
+	"cms/internal/payment"
 	"cms/internal/plangate"
 	"cms/internal/wallet"
 	"cms/pkg/middleware"
 	"cms/pkg/response"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 // SetWalletService wires the wallet service for ling-based visitor subscriptions.
@@ -244,25 +247,40 @@ func (h *Handler) AdminAssignPlan(c *gin.Context) {
 	}
 
 	now := time.Now()
+	var expiresAt *time.Time
+	if req.DurationDays != nil && *req.DurationDays > 0 {
+		e := now.AddDate(0, 0, *req.DurationDays)
+		expiresAt = &e
+	}
 
-	// Create subscription record
 	sub := plangate.CreatorPlanSubscription{
 		TenantID:  tenantID,
 		PlanID:    req.PlanID,
 		Status:    "active",
 		StartedAt: now,
+		ExpiresAt: expiresAt,
 	}
-	if err := h.db.Create(&sub).Error; err != nil {
-		response.InternalError(c, "创建订阅记录失败")
+	// One active subscription per tenant: cancel any existing active grant, create
+	// the new one, and sync the tenant plan + expiry — all atomically (report 12 §P1).
+	err = h.db.Transaction(func(tx *gorm.DB) error {
+		if e := tx.Model(&plangate.CreatorPlanSubscription{}).
+			Where("tenant_id = ? AND status IN ('active','trialing','grace_period','past_due')", tenantID).
+			Updates(map[string]interface{}{"status": "canceled", "canceled_at": now}).Error; e != nil {
+			return e
+		}
+		if e := tx.Create(&sub).Error; e != nil {
+			return e
+		}
+		return tx.Model(&Tenant{}).Where("id = ?", tenantID).Updates(map[string]interface{}{
+			"plan":            plan.Slug,
+			"plan_id":         req.PlanID,
+			"plan_expires_at": expiresAt, // nil → permanent grant
+		}).Error
+	})
+	if err != nil {
+		response.InternalError(c, "分配计划失败")
 		return
 	}
-
-	// Update tenant plan fields
-	planIDUint := req.PlanID
-	h.db.Model(&Tenant{}).Where("id = ?", tenantID).Updates(map[string]interface{}{
-		"plan":    plan.Slug,
-		"plan_id": planIDUint,
-	})
 
 	response.Success(c, gin.H{
 		"subscription": sub,
@@ -305,6 +323,198 @@ func (h *Handler) CreatorGetPlan(c *gin.Context) {
 	response.Success(c, result)
 }
 
+// CreatorUpgradePlan handles POST /creator/plan/upgrade.
+func (h *Handler) CreatorUpgradePlan(c *gin.Context) {
+	t, ok := h.getTenant(c)
+	if !ok {
+		return
+	}
+
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+
+	var req struct {
+		PlanID    uint   `json:"plan_id" binding:"required"`
+		ReturnURL string `json:"return_url"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效: "+err.Error())
+		return
+	}
+
+	var plan plangate.CreatorPlan
+	if err := h.db.Where("id = ? AND status = ?", req.PlanID, "active").First(&plan).Error; err != nil {
+		response.NotFound(c, "计划不存在或已停用")
+		return
+	}
+
+	currentPlan, err := h.gate.GetTenantPlan(c.Request.Context(), t.ID)
+	if err != nil || currentPlan == nil {
+		// Do not silently skip the guards below on a lookup failure.
+		response.InternalError(c, "无法获取当前套餐，请稍后重试")
+		return
+	}
+	if currentPlan.ID == plan.ID {
+		response.BadRequest(c, "当前已经是该套餐")
+		return
+	}
+	// Direction guard: there is no proration/credit system yet. A paid plan change
+	// charges the full new-plan price and overwrites plan_expires_at, so moving to a
+	// same-or-cheaper plan (including switching to a free plan) would forfeit remaining
+	// paid time for full price. Until proration exists, only permit upgrades to a
+	// strictly higher-priced plan; downgrades must go through a dedicated flow.
+	if plan.Price <= currentPlan.Price {
+		response.BadRequest(c, "暂不支持降级或平移套餐（仅支持升级到更高价位的套餐）")
+		return
+	}
+
+	now := time.Now()
+	if plan.Price == 0 {
+		sub := plangate.CreatorPlanSubscription{
+			TenantID:  t.ID,
+			PlanID:    plan.ID,
+			Status:    "active",
+			StartedAt: now,
+		}
+		if err := h.db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Model(&plangate.CreatorPlanSubscription{}).
+				Where("tenant_id = ? AND status IN ('active','trialing')", t.ID).
+				Updates(map[string]interface{}{
+					"status":      "cancelled",
+					"canceled_at": now,
+				}).Error; err != nil {
+				return err
+			}
+			if err := tx.Create(&sub).Error; err != nil {
+				return err
+			}
+			return tx.Model(&Tenant{}).
+				Where("id = ? AND deleted_at IS NULL", t.ID).
+				Updates(map[string]interface{}{
+					"plan":            plan.Slug,
+					"plan_id":         plan.ID,
+					"plan_expires_at": nil,
+				}).Error
+		}); err != nil {
+			response.InternalError(c, "升级套餐失败")
+			return
+		}
+
+		response.Success(c, gin.H{
+			"subscription": sub,
+			"plan":         plan,
+			"message":      "套餐已升级",
+		})
+		return
+	}
+
+	channel, gw, err := h.resolvePlatformCheckoutGateway()
+	if err != nil {
+		response.BadRequest(c, "平台支付网关未配置")
+		return
+	}
+
+	orderNo := fmt.Sprintf("CPS-%s", strings.ReplaceAll(time.Now().Format("20060102150405.000"), ".", ""))
+	extraJSON, _ := json.Marshal(map[string]interface{}{
+		"source":    "creator_plan",
+		"plan_id":   plan.ID,
+		"tenant_id": t.ID,
+		"plan_name": plan.Name,
+	})
+	extraStr := string(extraJSON)
+
+	if err := h.db.Exec(
+		`INSERT INTO orders (order_no, user_id, product_id, tenant_id, amount, currency, status, payment_channel, source, extra, created_at, updated_at)
+		 VALUES (?, ?, 0, ?, ?, ?, 'pending', ?, 'platform', ?, NOW(), NOW())`,
+		orderNo, userID, t.ID, plan.Price, plan.Currency, channel, extraStr,
+	).Error; err != nil {
+		response.InternalError(c, "创建订单失败")
+		return
+	}
+
+	successURL := creatorPlanReturnURL(c, orderNo, req.ReturnURL)
+	checkout, checkoutErr := gw.CreateCheckoutSession(&payment.CheckoutParams{
+		OrderNo:       orderNo,
+		Amount:        plan.Price,
+		Currency:      plan.Currency,
+		ProductName:   plan.Name,
+		SuccessURL:    successURL,
+		CancelURL:     successURL,
+		CustomerEmail: "",
+		Metadata: map[string]string{
+			"source":    "creator_plan",
+			"tenant_id": fmt.Sprintf("%d", t.ID),
+			"plan_id":   fmt.Sprintf("%d", plan.ID),
+		},
+	})
+	if checkoutErr != nil || checkout == nil {
+		response.InternalError(c, "创建支付会话失败")
+		return
+	}
+
+	if checkout.ProviderRef != "" {
+		var extra map[string]interface{}
+		if err := json.Unmarshal([]byte(extraStr), &extra); err == nil {
+			extra["provider_ref"] = checkout.ProviderRef
+			if raw, mErr := json.Marshal(extra); mErr == nil {
+				h.db.Exec(`UPDATE orders SET extra = ? WHERE order_no = ?`, string(raw), orderNo)
+			}
+		}
+	}
+
+	response.Success(c, gin.H{
+		"order_no":        orderNo,
+		"amount":          plan.Price,
+		"currency":        plan.Currency,
+		"plan":            plan,
+		"message":         "订单已创建，请完成支付",
+		"checkout_url":    checkout.RedirectURL,
+		"payment_channel": channel,
+	})
+}
+
+func (h *Handler) resolvePlatformCheckoutGateway() (string, payment.Gateway, error) {
+	if h.paymentReg == nil {
+		return "", nil, fmt.Errorf("payment registry not configured")
+	}
+	return h.paymentReg.DefaultPlatformGateway()
+}
+
+func creatorPlanReturnURL(c *gin.Context, orderNo, rawReturnURL string) string {
+	target := strings.TrimSpace(rawReturnURL)
+	if target == "" {
+		target = "/creator/settings/billing"
+	}
+
+	u, err := url.Parse(target)
+	if err != nil || (!u.IsAbs() && !strings.HasPrefix(target, "/")) {
+		u, _ = url.Parse("/creator/settings/billing")
+	}
+	if u == nil {
+		u, _ = url.Parse("/creator/settings/billing")
+	}
+
+	if !u.IsAbs() {
+		scheme := "http"
+		if c.Request.TLS != nil {
+			scheme = "https"
+		}
+		if forwarded := strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")); forwarded != "" {
+			scheme = forwarded
+		}
+		u.Scheme = scheme
+		u.Host = c.Request.Host
+	}
+
+	q := u.Query()
+	q.Set("order_no", orderNo)
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
 // ═══════════════════════════ Creator: Visitor Plans ═══════════════════════════
 
 // CreatorListVisitorPlans handles GET /creator/visitor-plans
@@ -330,8 +540,13 @@ func (h *Handler) CreatorCreateVisitorPlan(c *gin.Context) {
 		return
 	}
 
-	// Plan gate: check visitor_plans quota
-	if result, err := h.gate.CheckQuota(c.Request.Context(), t.ID, "visitor_plans"); err == nil && !result.Allowed {
+	// Plan gate: check visitor_plans quota (fail closed).
+	result, gerr := h.gate.CheckQuota(c.Request.Context(), t.ID, "visitor_plans")
+	if gerr != nil || result == nil {
+		response.InternalError(c, "读取套餐配额失败")
+		return
+	}
+	if !result.Allowed {
 		gateError(c, result)
 		return
 	}
@@ -490,7 +705,7 @@ func (h *Handler) CreatorDeleteVisitorPlan(c *gin.Context) {
 	// Check for active subscribers
 	var activeCount int64
 	h.db.Model(&plangate.VisitorSubscription{}).
-		Where("plan_id = ? AND tenant_id = ? AND status IN ('active','trialing','grace_period')", id, t.ID).
+		Where("plan_id = ? AND tenant_id = ? AND status IN ('active','trialing','grace_period','past_due')", id, t.ID).
 		Count(&activeCount)
 	if activeCount > 0 {
 		response.BadRequest(c, "该计划仍有活跃订阅者，无法删除")
@@ -554,6 +769,15 @@ func (h *Handler) PublicListVisitorPlans(c *gin.Context) {
 
 // ═══════════════════════════ Visitor: Subscriptions ═══════════════════════════
 
+func (h *Handler) visitorPlanName(planID uint) string {
+	if planID == 0 {
+		return ""
+	}
+	var name string
+	h.db.Table("visitor_plans").Select("name").Where("id = ?", planID).Scan(&name)
+	return name
+}
+
 // VisitorSubscribe handles POST /site/:slug/subscribe
 // Creates a visitor subscription (free plans activate immediately; paid plans create order).
 func (h *Handler) VisitorSubscribe(c *gin.Context) {
@@ -576,7 +800,8 @@ func (h *Handler) VisitorSubscribe(c *gin.Context) {
 	}
 
 	var req struct {
-		PlanID uint `json:"plan_id" binding:"required"`
+		PlanID   uint   `json:"plan_id" binding:"required"`
+		ReturnTo string `json:"return_to"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "请求参数无效: "+err.Error())
@@ -593,7 +818,7 @@ func (h *Handler) VisitorSubscribe(c *gin.Context) {
 	// Check if user already has active subscription for this tenant
 	var existingCount int64
 	h.db.Model(&plangate.VisitorSubscription{}).
-		Where("user_id = ? AND tenant_id = ? AND status IN ('active','trialing','grace_period')", userID, t.ID).
+		Where("user_id = ? AND tenant_id = ? AND status IN ('active','trialing','grace_period','past_due')", userID, t.ID).
 		Count(&existingCount)
 	if existingCount > 0 {
 		response.BadRequest(c, "你已订阅该站点，如需更换计划请先取消当前订阅")
@@ -610,16 +835,63 @@ func (h *Handler) VisitorSubscribe(c *gin.Context) {
 			PlanID:    vp.ID,
 			Status:    "active",
 			StartedAt: now,
+			Source:    "free",
 		}
 		if err := h.db.Create(&sub).Error; err != nil {
 			response.InternalError(c, "创建订阅失败")
 			return
+		}
+		if h.memberNotifier != nil {
+			h.memberNotifier.SubscriptionActivated(c.Request.Context(), userID, t.ID, vp.Name, nil)
+		}
+		if h.memberEvents != nil {
+			h.memberEvents.Emit(t.ID, "member.subscribed", map[string]interface{}{"user_id": userID, "plan_id": vp.ID})
 		}
 		response.Success(c, gin.H{
 			"subscription": sub,
 			"message":      "订阅成功",
 		})
 		return
+	}
+
+	// Free trial: grant one trial per member per site (no charge), access until
+	// trial_ends_at; the scheduler expires leftover trials.
+	if vp.TrialDays > 0 {
+		// Only first-time members (no prior subscription history on this site)
+		// qualify for a trial.
+		var usedTrials int64
+		h.db.Model(&plangate.VisitorSubscription{}).
+			Where("tenant_id = ? AND user_id = ?", t.ID, userID).
+			Count(&usedTrials)
+		if usedTrials == 0 {
+			trialEnd := now.AddDate(0, 0, int(vp.TrialDays))
+			sub := plangate.VisitorSubscription{
+				TenantID:    t.ID,
+				UserID:      userID,
+				PlanID:      vp.ID,
+				Status:      "trialing",
+				StartedAt:   now,
+				TrialEndsAt: &trialEnd,
+				ExpiresAt:   &trialEnd,
+				Source:      "trial",
+			}
+			if err := h.db.Create(&sub).Error; err != nil {
+				response.InternalError(c, "创建试用订阅失败")
+				return
+			}
+			if h.memberNotifier != nil {
+				h.memberNotifier.TrialStarted(c.Request.Context(), userID, t.ID, vp.Name, &trialEnd)
+			}
+			if h.memberEvents != nil {
+				h.memberEvents.Emit(t.ID, "member.trial_started", map[string]interface{}{"user_id": userID, "plan_id": vp.ID, "trial_ends_at": trialEnd})
+			}
+			response.Success(c, gin.H{
+				"subscription": sub,
+				"trial":        true,
+				"message":      "已开始免费试用",
+			})
+			return
+		}
 	}
 
 	// ── Ling payment path ─────────────────────────────────────────────────────
@@ -641,6 +913,7 @@ func (h *Handler) VisitorSubscribe(c *gin.Context) {
 				PlanID:    vp.ID,
 				Status:    "pending_payment",
 				StartedAt: now,
+				Source:    "ling",
 			}
 			if err := h.db.Create(&pendingSub).Error; err != nil {
 				response.InternalError(c, "创建订阅记录失败")
@@ -690,6 +963,12 @@ func (h *Handler) VisitorSubscribe(c *gin.Context) {
 				"expires_at": expiresAt,
 			})
 
+			if h.memberNotifier != nil {
+				h.memberNotifier.SubscriptionActivated(c.Request.Context(), userID, t.ID, vp.Name, expiresAt)
+			}
+			if h.memberEvents != nil {
+				h.memberEvents.Emit(t.ID, "member.subscribed", map[string]interface{}{"user_id": userID, "plan_id": vp.ID})
+			}
 			response.Success(c, gin.H{
 				"subscription": pendingSub,
 				"ling_amount":  lingCost,
@@ -702,29 +981,140 @@ func (h *Handler) VisitorSubscribe(c *gin.Context) {
 	// ── Gateway payment path (fallback / ling disabled) ────────────────────────
 	orderNo := fmt.Sprintf("VSO-%s", strings.ReplaceAll(time.Now().Format("20060102150405.000"), ".", ""))
 
-	extraJSON, _ := json.Marshal(map[string]interface{}{
-		"source":    "visitor_plan",
-		"plan_id":   vp.ID,
-		"tenant_id": t.ID,
-		"plan_name": vp.Name,
-	})
+	// Pick the checkout gateway by permission: the creator's own gateway if their plan
+	// grants custom_payment and they've configured one (scope=creator → they're paid
+	// directly, no Ling earnings credit), otherwise the platform gateway (scope=platform →
+	// platform holds funds, earnings credited). The scope is recorded on the order so the
+	// webhook credits earnings and verifies the signature against the correct gateway.
+	if h.paymentReg == nil {
+		response.BadRequest(c, "支付网关未配置")
+		return
+	}
+	allowCustom := false
+	if res, err := h.gate.CanUseFeature(c.Request.Context(), t.ID, "custom_payment"); err == nil && res != nil && res.Allowed {
+		allowCustom = true
+	}
+	channel, gw, scope, gwErr := h.paymentReg.ResolveSalesGateway(t.ID, allowCustom)
+	if gwErr != nil || gw == nil {
+		response.BadRequest(c, "支付网关未配置")
+		return
+	}
+
+	// Stripe supports true recurring subscriptions; other gateways fall back to a
+	// fixed-term one-time checkout.
+	subscriptionMode := strings.EqualFold(channel, "stripe") && isRecurringBillingCycle(vp.BillingCycle)
+	interval, intervalCount := billingInterval(vp.BillingCycle)
+	customerEmail := ""
+	h.db.Table("users").Select("email").Where("id = ?", userID).Scan(&customerEmail)
+
+	extraMap := map[string]interface{}{
+		"source":        "visitor_plan",
+		"plan_id":       vp.ID,
+		"tenant_id":     t.ID,
+		"plan_name":     vp.Name,
+		"gateway_scope": scope,
+	}
+	if subscriptionMode {
+		extraMap["billing_mode"] = "subscription"
+		extraMap["billing_interval"] = interval
+		extraMap["billing_interval_count"] = intervalCount
+	}
+	extraJSON, _ := json.Marshal(extraMap)
 	extraStr := string(extraJSON)
 
-	// Insert order via raw SQL to match existing orders table
+	// Insert order via raw SQL to match existing orders table.
 	h.db.Exec(
-		`INSERT INTO orders (order_no, user_id, product_id, tenant_id, amount, currency, status, source, extra, created_at, updated_at)
-		 VALUES (?, ?, 0, ?, ?, ?, 'pending', 'creator', ?, NOW(), NOW())`,
-		orderNo, userID, t.ID, vp.Price, vp.Currency, extraStr,
+		`INSERT INTO orders (order_no, user_id, product_id, tenant_id, amount, currency, status, payment_channel, source, extra, created_at, updated_at)
+		 VALUES (?, ?, 0, ?, ?, ?, 'pending', ?, 'creator', ?, NOW(), NOW())`,
+		orderNo, userID, t.ID, vp.Price, vp.Currency, channel, extraStr,
 	)
 
+	successURL := visitorSubscribeReturnURL(c, orderNo, req.ReturnTo)
+	checkoutParams := &payment.CheckoutParams{
+		OrderNo:       orderNo,
+		Amount:        vp.Price,
+		Currency:      vp.Currency,
+		ProductName:   vp.Name,
+		SuccessURL:    successURL,
+		CancelURL:     successURL,
+		CustomerEmail: customerEmail,
+		Metadata: map[string]string{
+			"source":    "visitor_plan",
+			"tenant_id": fmt.Sprintf("%d", t.ID),
+			"plan_id":   fmt.Sprintf("%d", vp.ID),
+		},
+	}
+	if subscriptionMode {
+		checkoutParams.Mode = "subscription"
+		checkoutParams.Interval = interval
+		checkoutParams.IntervalCount = intervalCount
+		checkoutParams.Metadata["billing_mode"] = "subscription"
+	}
+	checkout, checkoutErr := gw.CreateCheckoutSession(checkoutParams)
+	if checkoutErr != nil || checkout == nil {
+		response.InternalError(c, "创建支付会话失败")
+		return
+	}
+	if checkout.ProviderRef != "" {
+		var extra map[string]interface{}
+		if err := json.Unmarshal([]byte(extraStr), &extra); err == nil {
+			extra["provider_ref"] = checkout.ProviderRef
+			if raw, mErr := json.Marshal(extra); mErr == nil {
+				extraStr = string(raw)
+				h.db.Exec(`UPDATE orders SET extra = ? WHERE order_no = ?`, extraStr, orderNo)
+			}
+		}
+	}
 	response.Success(c, gin.H{
-		"order_no": orderNo,
-		"amount":   vp.Price,
-		"currency": vp.Currency,
-		"plan":     vp,
-		"message":  "订单已创建，请完成支付",
-		// TODO: return checkout_url when payment gateway is configured
+		"order_no":        orderNo,
+		"amount":          vp.Price,
+		"currency":        vp.Currency,
+		"plan":            vp,
+		"message":         "订单已创建，请完成支付",
+		"checkout_url":    checkout.RedirectURL,
+		"payment_channel": channel,
 	})
+}
+
+func isRecurringBillingCycle(cycle string) bool {
+	switch strings.ToLower(strings.TrimSpace(cycle)) {
+	case "monthly", "quarterly", "yearly":
+		return true
+	}
+	return false
+}
+
+func billingInterval(cycle string) (string, int64) {
+	switch strings.ToLower(strings.TrimSpace(cycle)) {
+	case "quarterly":
+		return "month", 3
+	case "yearly":
+		return "year", 1
+	default:
+		return "month", 1
+	}
+}
+
+func visitorSubscribeReturnURL(c *gin.Context, orderNo, rawReturnTo string) string {
+	scheme := "http"
+	if c.Request.TLS != nil {
+		scheme = "https"
+	}
+	if forwarded := strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")); forwarded != "" {
+		scheme = forwarded
+	}
+	u := url.URL{
+		Scheme: scheme,
+		Host:   c.Request.Host,
+		Path:   "/_cms/subscribe",
+	}
+	q := u.Query()
+	q.Set("order_no", orderNo)
+	if strings.TrimSpace(rawReturnTo) != "" {
+		q.Set("return_to", rawReturnTo)
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 // VisitorMySubscriptions handles GET /my-subscriptions
@@ -742,7 +1132,84 @@ func (h *Handler) VisitorMySubscriptions(c *gin.Context) {
 		response.InternalError(c, "查询订阅失败")
 		return
 	}
-	response.Success(c, subs)
+
+	type orderSummary struct {
+		ID             uint64     `json:"id"`
+		OrderNo        string     `json:"order_no"`
+		Status         string     `json:"status"`
+		PaymentChannel *string    `json:"payment_channel,omitempty"`
+		Amount         int64      `json:"amount"`
+		Currency       string     `json:"currency"`
+		PaidAt         *time.Time `json:"paid_at,omitempty"`
+		CreatedAt      time.Time  `json:"created_at"`
+		UpdatedAt      time.Time  `json:"updated_at"`
+	}
+	orderByID := map[uint64]orderSummary{}
+	orderIDs := make([]uint64, 0, len(subs))
+	for _, sub := range subs {
+		if sub.OrderID != nil && *sub.OrderID > 0 {
+			orderIDs = append(orderIDs, *sub.OrderID)
+		}
+	}
+	if len(orderIDs) > 0 {
+		var rows []orderSummary
+		if err := h.db.Table("orders").
+			Select("id", "order_no", "status", "payment_channel", "amount", "currency", "paid_at", "created_at", "updated_at").
+			Where("id IN ?", orderIDs).
+			Find(&rows).Error; err == nil {
+			for _, row := range rows {
+				orderByID[row.ID] = row
+			}
+		}
+	}
+
+	type subscriptionResponse struct {
+		plangate.VisitorSubscription
+		Order *orderSummary `json:"order,omitempty"`
+	}
+	resp := make([]subscriptionResponse, 0, len(subs))
+	for _, sub := range subs {
+		item := subscriptionResponse{VisitorSubscription: sub}
+		if sub.OrderID != nil {
+			if order, ok := orderByID[*sub.OrderID]; ok {
+				orderCopy := order
+				item.Order = &orderCopy
+			}
+		}
+		resp = append(resp, item)
+	}
+
+	response.Success(c, resp)
+}
+
+// gatewaySubscriptionManager resolves the provider subscription manager for a local
+// visitor subscription (Stripe recurring). Returns false when not a gateway sub.
+func (h *Handler) gatewaySubscriptionManager(subID, tenantID uint64) (payment.SubscriptionManager, string, bool) {
+	if h.paymentReg == nil {
+		return nil, "", false
+	}
+	var row struct {
+		Provider       string `gorm:"column:provider"`
+		SubscriptionID string `gorm:"column:subscription_id"`
+		GatewayScope   string `gorm:"column:gateway_scope"`
+	}
+	h.db.Raw(`SELECT provider, subscription_id, gateway_scope FROM gateway_subscriptions
+		WHERE visitor_subscription_id = ? LIMIT 1`, subID).Scan(&row)
+	if strings.TrimSpace(row.SubscriptionID) == "" {
+		return nil, "", false
+	}
+	var gw payment.Gateway
+	var err error
+	if row.GatewayScope == "creator" {
+		gw, err = h.paymentReg.GetCreatorGateway(tenantID, row.Provider)
+	} else {
+		gw, err = h.paymentReg.GetPlatformGateway(row.Provider)
+	}
+	if err != nil || gw == nil {
+		return nil, "", false
+	}
+	mgr, ok := gw.(payment.SubscriptionManager)
+	return mgr, row.SubscriptionID, ok
 }
 
 // VisitorCancelSubscription handles POST /my-subscriptions/:id/cancel
@@ -765,18 +1232,219 @@ func (h *Handler) VisitorCancelSubscription(c *gin.Context) {
 		return
 	}
 
-	if sub.Status != "active" && sub.Status != "trialing" {
+	if sub.Status != "active" && sub.Status != "trialing" && sub.Status != "grace_period" && sub.Status != "past_due" {
 		response.BadRequest(c, "当前订阅状态无法取消")
 		return
 	}
 
 	now := time.Now()
-	h.db.Model(&sub).Updates(map[string]interface{}{
-		"status":      "canceled",
-		"canceled_at": now,
-	})
+	// Ghost-like cancellation: keep access until the paid period ends. Only when
+	// there is no remaining paid time (free/lifetime or already elapsed) cancel
+	// immediately.
+	if sub.ExpiresAt == nil || !sub.ExpiresAt.After(now) {
+		h.db.Model(&sub).Updates(map[string]interface{}{
+			"status":               "canceled",
+			"cancel_at_period_end": false,
+			"canceled_at":          now,
+		})
+		if h.memberNotifier != nil {
+			h.memberNotifier.SubscriptionCanceled(c.Request.Context(), userID, sub.TenantID, h.visitorPlanName(sub.PlanID), nil)
+		}
+		if h.memberEvents != nil {
+			h.memberEvents.Emit(sub.TenantID, "member.canceled", map[string]interface{}{"user_id": userID})
+		}
+		response.Success(c, gin.H{"message": "订阅已取消"})
+		return
+	}
 
-	response.Success(c, gin.H{"message": "订阅已取消"})
+	if mgr, providerSubID, ok := h.gatewaySubscriptionManager(sub.ID, sub.TenantID); ok {
+		if err := mgr.SetSubscriptionCancelAtPeriodEnd(providerSubID, true); err != nil {
+			response.InternalError(c, "更新支付订阅失败: "+err.Error())
+			return
+		}
+	}
+
+	h.db.Model(&sub).Updates(map[string]interface{}{
+		"cancel_at_period_end": true,
+	})
+	if h.memberNotifier != nil {
+		h.memberNotifier.SubscriptionCanceled(c.Request.Context(), userID, sub.TenantID, h.visitorPlanName(sub.PlanID), sub.ExpiresAt)
+	}
+	if h.memberEvents != nil {
+		h.memberEvents.Emit(sub.TenantID, "member.canceled", map[string]interface{}{"user_id": userID, "access_until": sub.ExpiresAt})
+	}
+	response.Success(c, gin.H{
+		"message":              "已设置在当前周期结束后取消，到期前仍可正常访问",
+		"cancel_at_period_end": true,
+		"expires_at":           sub.ExpiresAt,
+	})
+}
+
+// VisitorResumeSubscription reverses a pending period-end cancellation.
+func (h *Handler) VisitorResumeSubscription(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "请先登录")
+		return
+	}
+	subID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		response.BadRequest(c, "无效的订阅 ID")
+		return
+	}
+	var sub plangate.VisitorSubscription
+	if err := h.db.Where("id = ? AND user_id = ?", subID, userID).First(&sub).Error; err != nil {
+		response.NotFound(c, "订阅不存在")
+		return
+	}
+	if !sub.CancelAtPeriodEnd {
+		response.BadRequest(c, "该订阅未设置到期取消")
+		return
+	}
+	if sub.Status != "active" && sub.Status != "trialing" && sub.Status != "grace_period" && sub.Status != "past_due" {
+		response.BadRequest(c, "当前订阅状态无法恢复")
+		return
+	}
+	if sub.ExpiresAt != nil && !sub.ExpiresAt.After(time.Now()) {
+		response.BadRequest(c, "订阅已到期，请重新订阅")
+		return
+	}
+	if mgr, providerSubID, ok := h.gatewaySubscriptionManager(sub.ID, sub.TenantID); ok {
+		if err := mgr.SetSubscriptionCancelAtPeriodEnd(providerSubID, false); err != nil {
+			response.InternalError(c, "更新支付订阅失败: "+err.Error())
+			return
+		}
+	}
+
+	h.db.Model(&sub).Update("cancel_at_period_end", false)
+	if h.memberNotifier != nil {
+		h.memberNotifier.SubscriptionResumed(c.Request.Context(), userID, sub.TenantID, h.visitorPlanName(sub.PlanID), sub.ExpiresAt)
+	}
+	if h.memberEvents != nil {
+		h.memberEvents.Emit(sub.TenantID, "member.resumed", map[string]interface{}{"user_id": userID})
+	}
+	response.Success(c, gin.H{"message": "已恢复订阅自动续期（到期前有效）", "cancel_at_period_end": false})
+}
+
+// VisitorSetAutoRenew toggles opt-in automatic renewal (Ling) for a subscription.
+func (h *Handler) VisitorSetAutoRenew(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "请先登录")
+		return
+	}
+	subID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		response.BadRequest(c, "无效的订阅 ID")
+		return
+	}
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求参数无效")
+		return
+	}
+	var sub plangate.VisitorSubscription
+	if err := h.db.Where("id = ? AND user_id = ?", subID, userID).First(&sub).Error; err != nil {
+		response.NotFound(c, "订阅不存在")
+		return
+	}
+	if sub.Status != "active" && sub.Status != "trialing" && sub.Status != "grace_period" && sub.Status != "past_due" {
+		response.BadRequest(c, "当前订阅状态无法修改自动续费")
+		return
+	}
+	var gatewaySubs int64
+	h.db.Table("gateway_subscriptions").Where("visitor_subscription_id = ?", sub.ID).Count(&gatewaySubs)
+	if gatewaySubs > 0 {
+		response.BadRequest(c, "该订阅通过支付网关自动续费，请在账单门户中管理")
+		return
+	}
+	if req.Enabled {
+		cfg := wallet.LoadConfig(h.db)
+		if !cfg.VisitorPayWithLing || wallet.IsLingDisabledForTenant(h.db, sub.TenantID) {
+			response.BadRequest(c, "该站点未开通灵自动续费")
+			return
+		}
+	}
+	updates := map[string]interface{}{"auto_renew": req.Enabled}
+	// Enabling auto-renew cancels a pending period-end cancellation.
+	if req.Enabled {
+		updates["cancel_at_period_end"] = false
+	}
+	if err := h.db.Model(&sub).Updates(updates).Error; err != nil {
+		response.InternalError(c, "更新自动续费失败")
+		return
+	}
+	response.Success(c, gin.H{"auto_renew": req.Enabled})
+}
+
+// VisitorBillingPortal opens the gateway's hosted billing portal (invoices,
+// payment method update, cancellation) for a member who paid online.
+func (h *Handler) VisitorBillingPortal(c *gin.Context) {
+	userID, ok := middleware.GetUserID(c)
+	if !ok {
+		response.Unauthorized(c, "请先登录")
+		return
+	}
+	slug := c.Param("slug")
+	var t Tenant
+	if err := h.db.Where("slug = ? AND deleted_at IS NULL", slug).First(&t).Error; err != nil {
+		response.NotFound(c, "站点不存在")
+		return
+	}
+	if t.Status == "suspended" || t.Status == "closed" {
+		response.BadRequest(c, "该站点已暂停服务")
+		return
+	}
+	if h.paymentReg == nil {
+		response.BadRequest(c, "支付网关未配置")
+		return
+	}
+	allowCustom := false
+	if h.gate != nil {
+		if res, err := h.gate.CanUseFeature(c.Request.Context(), t.ID, "custom_payment"); err == nil && res != nil && res.Allowed {
+			allowCustom = true
+		}
+	}
+	channel, gw, _, gwErr := h.paymentReg.ResolveSalesGateway(t.ID, allowCustom)
+	if gwErr != nil || gw == nil {
+		response.BadRequest(c, "支付网关未配置")
+		return
+	}
+	portal, ok := gw.(payment.BillingPortalProvider)
+	if !ok {
+		response.BadRequest(c, "该支付渠道不支持账单门户")
+		return
+	}
+	var customerID string
+	h.db.Raw(
+		`SELECT customer_id FROM member_billing_customers WHERE tenant_id = ? AND user_id = ? AND provider = ?`,
+		t.ID, userID, channel,
+	).Scan(&customerID)
+	if strings.TrimSpace(customerID) == "" {
+		response.BadRequest(c, "没有可管理的在线账单（例如使用灵支付的订阅没有发票）")
+		return
+	}
+
+	scheme := "https"
+	if p := c.GetHeader("X-Forwarded-Proto"); p != "" {
+		scheme = p
+	} else if c.Request.TLS == nil {
+		scheme = "http"
+	}
+	host := c.GetHeader("X-Forwarded-Host")
+	if host == "" {
+		host = c.Request.Host
+	}
+	returnURL := scheme + "://" + host + "/_cms/account/subscriptions"
+
+	url, err := portal.CreateBillingPortalSession(customerID, returnURL)
+	if err != nil {
+		response.InternalError(c, "打开账单门户失败: "+err.Error())
+		return
+	}
+	response.Success(c, gin.H{"url": url})
 }
 
 // ═══════════════════════════ Creator: Payment Settings ═══════════════════════════
@@ -809,8 +1477,13 @@ func (h *Handler) CreatorGetPaymentSettings(c *gin.Context) {
 		return
 	}
 
-	// Plan gate: check custom_payment
-	if result, err := h.gate.CanUseFeature(c.Request.Context(), t.ID, "custom_payment"); err == nil && !result.Allowed {
+	// Plan gate: check custom_payment (fail closed on lookup errors).
+	result, gerr := h.gate.CanUseFeature(c.Request.Context(), t.ID, "custom_payment")
+	if gerr != nil || result == nil {
+		response.InternalError(c, "读取套餐能力失败")
+		return
+	}
+	if !result.Allowed {
 		gateError(c, result)
 		return
 	}
@@ -822,14 +1495,14 @@ func (h *Handler) CreatorGetPaymentSettings(c *gin.Context) {
 
 	pg, _ := settings["payment_gateway"]
 	if pg == nil {
-		response.Success(c, gin.H{"configured": false})
+		response.Success(c, gin.H{"configured": false, "tenant_id": t.ID})
 		return
 	}
 
 	// Mask sensitive keys for display
 	pgMap, ok := pg.(map[string]interface{})
 	if !ok {
-		response.Success(c, gin.H{"configured": false})
+		response.Success(c, gin.H{"configured": false, "tenant_id": t.ID})
 		return
 	}
 
@@ -842,7 +1515,7 @@ func (h *Handler) CreatorGetPaymentSettings(c *gin.Context) {
 			masked[k] = v
 		}
 	}
-	response.Success(c, gin.H{"configured": true, "payment_gateway": masked})
+	response.Success(c, gin.H{"configured": true, "payment_gateway": masked, "tenant_id": t.ID})
 }
 
 // CreatorUpdatePaymentSettings handles PUT /creator/payment-settings
@@ -852,8 +1525,13 @@ func (h *Handler) CreatorUpdatePaymentSettings(c *gin.Context) {
 		return
 	}
 
-	// Plan gate: check custom_payment
-	if result, err := h.gate.CanUseFeature(c.Request.Context(), t.ID, "custom_payment"); err == nil && !result.Allowed {
+	// Plan gate: check custom_payment (fail closed on lookup errors).
+	result, gerr := h.gate.CanUseFeature(c.Request.Context(), t.ID, "custom_payment")
+	if gerr != nil || result == nil {
+		response.InternalError(c, "读取套餐能力失败")
+		return
+	}
+	if !result.Allowed {
 		gateError(c, result)
 		return
 	}

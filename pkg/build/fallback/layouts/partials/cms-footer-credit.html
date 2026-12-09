@@ -1,0 +1,12 @@
+{{- if not .Site.Params.cms_hide_credit -}}
+<div class="cms-credit text-center small text-muted py-2" style="opacity:.5">
+  {{ .Site.Title }} · Powered by
+  {{- with .Site.Data.platform.platform_url }}
+    <a href="{{ . }}" rel="noopener" class="text-muted text-decoration-none">
+      {{- $.Site.Data.platform.platform_name | default "CMS" -}}
+    </a>
+  {{- else }}
+    {{ $.Site.Data.platform.platform_name | default "CMS" }}
+  {{- end -}}
+</div>
+{{- end -}}

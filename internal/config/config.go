@@ -23,10 +23,10 @@ type Config struct {
 	RabbitMQ    RabbitMQConfig    `yaml:"rabbitmq"`
 	Git         GitConfig         `yaml:"git"`
 	Caddy       CaddyConfig       `yaml:"caddy"`
+	Email       EmailConfig       `yaml:"email"`
 	// Payment gateway configuration is managed by admin via /admin/configs (site_configs table).
 	// Do NOT configure payment credentials in config.yaml.
 }
-
 
 type CaddyConfig struct {
 	AdminAPI            string               `yaml:"admin_api"`              // Caddy admin API URL
@@ -57,6 +57,23 @@ type GitConfig struct {
 	RepoBasePath string `yaml:"repo_base_path"`
 }
 
+// EmailConfig holds SMTP settings for transactional mail (password reset,
+// verification, notifications). Host empty ⇒ mailer disabled (log fallback).
+type EmailConfig struct {
+	// Provider selects the transport: "smtp" (default) or "resend".
+	Provider string `yaml:"provider"`
+	Host     string `yaml:"host"`
+	Port     int    `yaml:"port"`
+	Username string `yaml:"username"`
+	Password string `yaml:"password"`
+	From     string `yaml:"from"`
+	FromName string `yaml:"from_name"`
+	TLS      string `yaml:"tls"` // starttls (default) | tls | none
+	// Resend API (used when provider=resend). From/FromName are shared above.
+	ResendAPIKey  string `yaml:"resend_api_key"`
+	ResendBaseURL string `yaml:"resend_base_url"`
+}
+
 type TemplateConfig struct {
 	Engine      string `yaml:"engine"`       // "go" (only Go html/template supported)
 	Theme       string `yaml:"theme"`        // active theme name
@@ -69,8 +86,9 @@ type TemplateConfig struct {
 
 // TenantDataConfig controls per-tenant isolated data directories.
 // Layout: {TenantDataRoot}/{slug}/themes/{theme_name}/layouts/
-//         {TenantDataRoot}/{slug}/public/   (build output)
-//         {TenantDataRoot}/{slug}/uploads/  (media)
+//
+//	{TenantDataRoot}/{slug}/public/   (build output)
+//	{TenantDataRoot}/{slug}/uploads/  (media)
 type TenantDataConfig struct {
 	TenantDataRoot string `yaml:"tenant_data_root"` // default "./data/tenants"
 }
@@ -79,7 +97,7 @@ type ServerConfig struct {
 	Port           int    `yaml:"port"`
 	Mode           string `yaml:"mode"`
 	PlatformDomain string `yaml:"platform_domain"` // e.g. "example.com" for subdomain tenant resolution
-	InternalKey    string `yaml:"internal_key"`     // shared secret for internal API calls (e.g. router→server)
+	InternalKey    string `yaml:"internal_key"`    // shared secret for internal API calls (e.g. router→server)
 }
 
 type DatabaseConfig struct {
@@ -187,7 +205,10 @@ func setDefaults(cfg *Config) {
 		cfg.Security.AccountLockMinutes = 15
 	}
 	if cfg.Media.MaxImageSize == 0 {
-		cfg.Media.MaxImageSize = 10 * 1024 * 1024
+		cfg.Media.MaxImageSize = 200 * 1024 * 1024
+	}
+	if cfg.Media.MaxVideoSize == 0 {
+		cfg.Media.MaxVideoSize = 200 * 1024 * 1024
 	}
 	if cfg.ContentFile.BasePath == "" {
 		cfg.ContentFile.BasePath = "./content-files"
